@@ -27,6 +27,40 @@ class TestMainWindow(unittest.TestCase):
         icon_path = Path(__file__).resolve().parent.parent / "src" / "reims_gui" / "assets" / "reims-logo.png"
         self.assertTrue(icon_path.exists(), "reims-logo.png asset must exist in reims_gui/assets")
 
+    def test_refresh_data_resumes_desktop_when_active_vm_exits(self):
+        from unittest import mock
+        from reims_gui.core.models import VmInfo, VmStatus, GraphicsType
+        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
+            app = QtWidgets.QApplication.instance()
+            if not app:
+                app = QtWidgets.QApplication([])
+
+        client = ReimsCtlClient(mock=True)
+        client.mock = False
+        window = MainWindow(client=client)
+        window._active_vm_name = "My-VM"
+        stopped_vm = VmInfo(
+            name="My-VM",
+            status=VmStatus.STOPPED,
+            cpus=4,
+            memory_mib=8192,
+            disk_path="/tmp/disk.qcow2",
+            graphics=GraphicsType.REIMS_VGPU,
+        )
+        with mock.patch.object(client, "run_doctor", return_value=ReimsCtlClient(mock=True).run_doctor()), \
+             mock.patch.object(client, "list_vms", return_value=[stopped_vm]), \
+             mock.patch("reims_gui.core.ctl_client.resume_desktop_after_vm") as resume_mock:
+            window.refresh_data()
+            import time
+            deadline = time.time() + 2
+            while time.time() < deadline and not resume_mock.called:
+                time.sleep(0.02)
+            self.assertTrue(resume_mock.called)
+            self.assertIsNone(window._active_vm_name)
+        if hasattr(window, "close"):
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -155,9 +155,22 @@ class TestWebApiWithAuth(unittest.TestCase):
         res = self.tc.get("/api/stats", headers=self.headers)
         self.assertEqual(res.status_code, 200)
         data = res.json()
-        for field in ("cpu_percent", "ram_percent", "ram_used_gb", "ram_total_gb"):
+        for field in (
+            "cpu_percent",
+            "ram_percent",
+            "ram_used_gb",
+            "ram_total_gb",
+            "disk_io_mbps",
+            "net_mbps",
+            "cpu_temp_celsius",
+            "gpu_percent",
+            "gpu_temp_celsius",
+        ):
             self.assertIn(field, data)
         self.assertGreaterEqual(data["cpu_percent"], 0.0)
+        self.assertIsNotNone(data["cpu_temp_celsius"])
+        self.assertIsNotNone(data["disk_io_mbps"])
+        self.assertIsNotNone(data["net_mbps"])
 
     def test_i18n_endpoint_switches_language(self):
         res = self.tc.get("/api/i18n", params={"lang": "en_US"})

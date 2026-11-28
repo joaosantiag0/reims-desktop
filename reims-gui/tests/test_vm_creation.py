@@ -5,6 +5,7 @@ import unittest
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import GpuDevice, NewVmRequest
 from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog, compute_ram_bounds_gb
 from reims_gui.ui.dialogs.vm_creation_dialog import VmCreationDialog, VmCreationWorker
 
 
@@ -96,6 +97,30 @@ class TestVmCreation(unittest.TestCase):
         # Verify dialog accept
         if hasattr(dlg, "accept"):
             dlg.accept()
+
+    def test_compute_ram_bounds_prevents_oom(self):
+        # 15 GiB host (e.g. 16 GB laptop): must not default to 16 GB or allow >= 15 GB
+        min_gb, max_gb, default_gb = compute_ram_bounds_gb(15.3)
+        self.assertEqual(min_gb, 4)
+        self.assertEqual(max_gb, 12)
+        self.assertEqual(default_gb, 8)
+
+        # 32 GiB host: allows up to 29 GB, defaults to 16 GB
+        self.assertEqual(compute_ram_bounds_gb(32.0), (4, 29, 16))
+
+        # Small 8 GiB host: clamps safely to 4 GB
+        self.assertEqual(compute_ram_bounds_gb(7.8), (4, 4, 4))
+
+        # Unknown host RAM: safe 8 GB fallback
+        self.assertEqual(compute_ram_bounds_gb(None), (4, 32, 8))
+
+    def test_new_vm_dialog_ram_defaults_below_host_ram(self):
+        dlg = NewVmDialog(available_gpus=[], host_ram_gb=15.3)
+        self.assertAlmostEqual(dlg.host_ram_gb, 15.3)
+        if QT_BACKEND != "MockQt":
+            self.assertEqual(dlg.slider_ram.maximum(), 12)
+            req = dlg.get_request()
+            self.assertEqual(req.memory_mib, 8192)
 
 
 if __name__ == "__main__":

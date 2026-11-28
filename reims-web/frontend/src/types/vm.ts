@@ -77,7 +77,9 @@ export interface StatsSample {
   ram_percent: number;
   ram_used_gb: number;
   ram_total_gb: number;
-  // Optional telemetry (null when backend does not expose it):
+  // Optional telemetry (null when backend/sensor does not expose it):
+  cpu_temp_celsius: number | null;
+  gpu_temp_celsius: number | null;
   gpu_percent: number | null;
   disk_io_mbps: number | null;
   net_mbps: number | null;
@@ -140,7 +142,20 @@ export interface VmSnapshot {
   name: string;
   created_at: string;
   size_gb: number;
+  size_bytes?: number;
   description: string;
+  method?: "qmp" | "qemu-img" | "mock";
+  mocked: boolean;
+}
+
+export interface VmBackup {
+  id: string;
+  vm_name: string;
+  label: string;
+  created_at: string;
+  size_gb: number;
+  size_bytes?: number;
+  path: string;
   mocked: boolean;
 }
 

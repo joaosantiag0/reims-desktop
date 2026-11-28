@@ -186,11 +186,16 @@ class MainWindow(QMainWindow):
         vms = self.client.list_vms()
         self._render_vms(vms)
 
-        # 4. Restore window when the started VM exits
+        # 4. Restore window (and desktop, as a safety net if watch-pid missed it)
+        # when the started VM exits
         if self._active_vm_name:
             active_vm = next((v for v in vms if v.name == self._active_vm_name), None)
             if active_vm is None or active_vm.status != VmStatus.RUNNING:
                 self._active_vm_name = None
+                if not getattr(self.client, "mock", False):
+                    import threading
+                    from reims_gui.core.ctl_client import resume_desktop_after_vm
+                    threading.Thread(target=resume_desktop_after_vm, daemon=True).start()
                 if hasattr(self, "showNormal"):
                     self.showNormal()
                 if hasattr(self, "raise_"):

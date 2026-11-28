@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Activity, AlertTriangle, BellRing, Cpu, HardDrive, MemoryStick, Server } from "lucide-react";
+import { Activity, AlertTriangle, BellRing, Cpu, HardDrive, MemoryStick, Server, Thermometer } from "lucide-react";
 import {
   CartesianGrid,
   Line,
@@ -49,6 +49,8 @@ export function MonitoringPage({
     api.saveAlertRules(next);
   };
 
+  const liveCpuTemp = latest?.cpu_temp_celsius ?? host?.cpu.temp_celsius ?? null;
+
   const chartData = statsHistory.map((s) => ({
     time: new Date(s.timestamp).toLocaleTimeString("pt-BR", {
       hour: "2-digit",
@@ -57,7 +59,9 @@ export function MonitoringPage({
     }),
     cpu: Number(s.cpu_percent.toFixed(1)),
     ram: Number(s.ram_percent.toFixed(1)),
+    temp: s.cpu_temp_celsius !== null ? Number(s.cpu_temp_celsius.toFixed(1)) : undefined,
   }));
+  const hasTempSeries = chartData.some((d) => d.temp !== undefined);
 
   const activeAlerts: string[] = [];
   for (const r of rules) {
@@ -71,6 +75,9 @@ export function MonitoringPage({
     if (r.metric === "storage" && diskPct >= r.threshold) {
       activeAlerts.push(`Armazenamento em ${diskPct}% (limite ${r.threshold}%)`);
     }
+    if (r.metric === "temp" && liveCpuTemp !== null && liveCpuTemp >= r.threshold) {
+      activeAlerts.push(`Temperatura CPU em ${liveCpuTemp.toFixed(1)} °C (limite ${r.threshold} °C)`);
+    }
   }
 
   return (
@@ -82,7 +89,7 @@ export function MonitoringPage({
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>CPU Global</span>
@@ -90,6 +97,15 @@ export function MonitoringPage({
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
             {latest ? `${latest.cpu_percent.toFixed(1)}%` : "—"}
+          </div>
+        </Card>
+        <Card className="p-4">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Temperatura CPU</span>
+            <Thermometer className="h-4 w-4 text-amber-400" />
+          </div>
+          <div className="mt-2 text-2xl font-bold text-white">
+            {liveCpuTemp !== null ? `${liveCpuTemp.toFixed(1)} °C` : "—"}
           </div>
         </Card>
         <Card className="p-4">
@@ -139,7 +155,7 @@ export function MonitoringPage({
       <Card className="p-5">
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
           <Activity className="h-4 w-4 text-violet-400" />
-          Histórico CPU & RAM
+          {hasTempSeries ? "Histórico CPU, RAM & Temperatura" : "Histórico CPU & RAM"}
         </div>
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
@@ -157,6 +173,9 @@ export function MonitoringPage({
               />
               <Line type="monotone" dataKey="cpu" name="CPU %" stroke="#8B5CF6" strokeWidth={2} dot={false} isAnimationActive={false} />
               <Line type="monotone" dataKey="ram" name="RAM %" stroke="#3B82F6" strokeWidth={2} dot={false} isAnimationActive={false} />
+              {hasTempSeries && (
+                <Line type="monotone" dataKey="temp" name="Temp (°C)" stroke="#F59E0B" strokeWidth={2} dot={false} isAnimationActive={false} />
+              )}
             </LineChart>
           </ResponsiveContainer>
         </div>

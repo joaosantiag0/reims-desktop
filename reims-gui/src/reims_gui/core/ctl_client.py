@@ -384,6 +384,27 @@ class ReimsCtlClient:
             logger.error(f"Error listing GPUs: {e}")
             return self._mock_gpus
 
+    def _upstream_vm_runtime(self, name: str) -> Tuple[Optional[str], Optional[int]]:
+        """Query `reims-ctl list --json` for a running upstream VM's dir and PID."""
+        try:
+            res = subprocess.run(
+                [self.binary_path, "list", "--json"],
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=5,
+            )
+            data = json.loads(res.stdout)
+            for item in data:
+                if item.get("name") == name:
+                    vm_dir = item.get("dir") or None
+                    pid_val = item.get("pid") if item.get("state") == "running" else None
+                    pid = int(pid_val) if isinstance(pid_val, (int, str)) and str(pid_val).isdigit() else None
+                    return vm_dir, pid
+        except Exception as e:
+            logger.debug(f"Could not resolve upstream VM runtime for {name}: {e}")
+        return None, None
+
     def _upstream_show(self, name: str) -> Dict[str, str]:
         cached = self._show_cache.get(name)
         if cached is not None:
@@ -486,9 +507,25 @@ class ReimsCtlClient:
                 if started:
                     suspend_bin = find_suspend_binary()
                     if suspend_bin:
-                        pidfile = Path.home() / ".local" / "share" / "reims-ctl" / "vms" / name / "qemu.pid"
+                        vm_dir, vm_pid = self._upstream_vm_runtime(name)
+                        pidfile = (
+                            Path(vm_dir) / "qemu.pid"
+                            if vm_dir
+                            else Path.home() / ".local" / "share" / "reims-ctl" / "vms" / name / "qemu.pid"
+                        )
+                        watch_cmd = [
+                            suspend_bin,
+                            "watch-pid",
+                            str(pidfile),
+                            "--vm",
+                            name,
+                            "--ctl",
+                            self.binary_path,
+                        ]
+                        if vm_pid:
+                            watch_cmd += ["--pid", str(vm_pid)]
                         subprocess.Popen(
-                            [suspend_bin, "watch-pid", str(pidfile)],
+                            watch_cmd,
                             stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,
                             env=env,

@@ -224,7 +224,7 @@ stop_user_services() {
 # relançados morrem na hora por não acharem o display.
 import_session_env() {
     local src pid key kv
-    if [[ -n "${DISPLAY:-}" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    if [[ -n "${DISPLAY:-}" ]] && [[ -n "${XAUTHORITY:-}" ]] && [[ -n "${XDG_RUNTIME_DIR:-}" ]] && [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
         return 0
     fi
     for src in lxqt-session openbox sddm Xorg; do
@@ -469,27 +469,101 @@ _pid_alive() {
 }
 
 do_watch_pid() {
-    local pidfile="${1:-}"
-    if [[ -z "${pidfile}" ]]; then
-        echo "uso: reims-desktop-suspend watch-pid <pidfile>" >&2
+    local pidfile="" pid="" vm_name="" ctl_bin=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --pid)
+                pid="${2:-}"
+                shift 2
+                ;;
+            --vm)
+                vm_name="${2:-}"
+                shift 2
+                ;;
+            --ctl)
+                ctl_bin="${2:-}"
+                shift 2
+                ;;
+            -*)
+                echo "opção desconhecida para watch-pid: $1" >&2
+                exit 2
+                ;;
+            *)
+                if [[ -z "${pidfile}" ]]; then
+                    if [[ "$1" =~ ^[0-9]+$ ]]; then
+                        pid="$1"
+                    else
+                        pidfile="$1"
+                    fi
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    if [[ -z "${pidfile}" && -z "${pid}" && -z "${vm_name}" ]]; then
+        echo "uso: reims-desktop-suspend watch-pid <pidfile|pid> [--pid <pid>] [--vm <nome>] [--ctl <reims-ctl>]" >&2
         exit 2
     fi
-    local wait_s=0 pid=""
-    while (( wait_s < 15 )); do
-        if [[ -s "${pidfile}" ]]; then
-            pid="$(tr -d '[:space:]' < "${pidfile}" 2>/dev/null || true)"
-            if [[ "${pid}" =~ ^[0-9]+$ ]] && _pid_alive "${pid}"; then
-                break
+
+    # Se não recebemos o PID direto, aguarda o pidfile ou o `reims-ctl list --json`
+    # reportar um PID vivo (até 30s, cobrindo inicializações lentas).
+    if [[ -z "${pid}" ]] || ! _pid_alive "${pid}"; then
+        local wait_s=0 cand=""
+        while (( wait_s < 30 )); do
+            if [[ -n "${pidfile}" && -s "${pidfile}" ]]; then
+                cand="$(tr -d '[:space:]' < "${pidfile}" 2>/dev/null || true)"
+                if [[ "${cand}" =~ ^[0-9]+$ ]] && _pid_alive "${cand}"; then
+                    pid="${cand}"
+                    break
+                fi
             fi
-        fi
-        sleep 1
-        wait_s=$((wait_s + 1))
-    done
+            if [[ -n "${vm_name}" && -n "${ctl_bin}" && -x "${ctl_bin}" ]]; then
+                cand="$(
+                    "${ctl_bin}" list --json 2>/dev/null \
+                    | python3 -c 'import json,sys
+name=sys.argv[1]
+try:
+    items=json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for it in items:
+    if it.get("name")==name and it.get("state")=="running" and it.get("pid"):
+        print(it["pid"])
+        break
+' "${vm_name}" 2>/dev/null || true
+                )"
+                if [[ "${cand}" =~ ^[0-9]+$ ]] && _pid_alive "${cand}"; then
+                    pid="${cand}"
+                    break
+                fi
+            fi
+            if [[ -n "${vm_name}" ]]; then
+                cand="$(pgrep -u "$(id -u)" -f "qemu.*${vm_name}" 2>/dev/null | head -n1 || true)"
+                if [[ "${cand}" =~ ^[0-9]+$ ]] && _pid_alive "${cand}"; then
+                    pid="${cand}"
+                    break
+                fi
+            fi
+            sleep 1
+            wait_s=$((wait_s + 1))
+        done
+    fi
+
     if [[ "${pid}" =~ ^[0-9]+$ ]]; then
         while _pid_alive "${pid}"; do
             sleep 1
         done
     fi
+
+    # Garante que nenhum processo QEMU da VM ainda esteja finalizando antes de
+    # restaurar o desktop (evita disputa de tela/recursos no shutdown do guest).
+    if [[ -n "${vm_name}" ]]; then
+        while pgrep -u "$(id -u)" -f "qemu.*${vm_name}" >/dev/null 2>&1; do
+            sleep 1
+        done
+    fi
+
     do_resume
 }
 

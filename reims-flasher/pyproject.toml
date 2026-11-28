@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reims-flasher"
+version = "0.1.0"
+description = "Cross-platform Bootable USB Creator for Reims Desktop and hybrid ISOs (Windows, macOS, Linux)"
+readme = "README.md"
+authors = [
+    { name = "Reims Desktop Team" }
+]
+license = { text = "GPL-2.0-or-later" }
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+reims-flasher = "reims_flasher.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+reims_flasher = ["i18n/locales/*.json"]

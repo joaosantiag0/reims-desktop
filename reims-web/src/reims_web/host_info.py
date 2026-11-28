@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
 from reims_gui.core.models import VmInfo
+from reims_gui.core.system_stats import read_cpu_temp_celsius
 
 
 def _read_cpu_model() -> Optional[str]:
@@ -34,22 +35,7 @@ def _read_cpu_model() -> Optional[str]:
 
 
 def _read_cpu_temp_celsius() -> Optional[float]:
-    thermal_root = Path("/sys/class/thermal")
-    if not thermal_root.is_dir():
-        return None
-    best: Optional[float] = None
-    for zone in sorted(thermal_root.glob("thermal_zone*")):
-        temp_file = zone / "temp"
-        if not temp_file.is_file():
-            continue
-        try:
-            raw = int(temp_file.read_text().strip())
-            c = raw / 1000.0 if raw > 200 else float(raw)
-            if 0 < c < 130 and (best is None or c > best):
-                best = round(c, 1)
-        except Exception:
-            continue
-    return best
+    return read_cpu_temp_celsius()
 
 
 def _vms_root() -> Path:

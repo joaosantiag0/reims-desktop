@@ -207,9 +207,13 @@ export function App() {
               onRestartVm={(n) => runVmAction(n, "restart", () => api.restartVm(n), `VM "${n}" reiniciada`)}
               onSuspendVm={(n) => runVmAction(n, "suspend", () => api.suspendVm(n), `VM "${n}" suspensa`)}
               onOpenConsole={handleOpenConsole}
-              onSnapshotVm={(n) => {
-                api.createSnapshot(n, `snap-${Date.now()}`, "Snapshot rápido");
-                addToast("info", `Snapshot criado para "${n}" (mock local)`);
+              onSnapshotVm={async (n) => {
+                try {
+                  const snap = await api.createSnapshot(n, `snap-${Date.now()}`, "Snapshot rápido");
+                  addToast("success", `Snapshot "${snap.name}" criado para "${n}"`);
+                } catch (e) {
+                  addToast("error", `Erro ao criar snapshot para "${n}"`, String(e));
+                }
               }}
               onCloneVm={(n) =>
                 addToast("info", `Clonagem de "${n}"`, "Operação ainda não integrada ao reims-ctl.")
@@ -229,9 +233,13 @@ export function App() {
               onRestartVm={(n) => runVmAction(n, "restart", () => api.restartVm(n), `VM "${n}" reiniciada`)}
               onSuspendVm={(n) => runVmAction(n, "suspend", () => api.suspendVm(n), `VM "${n}" suspensa`)}
               onOpenConsole={handleOpenConsole}
-              onSnapshotVm={(n) => {
-                api.createSnapshot(n, `snap-${Date.now()}`, "Snapshot rápido");
-                addToast("info", `Snapshot criado para "${n}" (mock local)`);
+              onSnapshotVm={async (n) => {
+                try {
+                  const snap = await api.createSnapshot(n, `snap-${Date.now()}`, "Snapshot rápido");
+                  addToast("success", `Snapshot "${snap.name}" criado para "${n}"`);
+                } catch (e) {
+                  addToast("error", `Erro ao criar snapshot para "${n}"`, String(e));
+                }
               }}
               onCloneVm={(n) =>
                 addToast("info", `Clonagem de "${n}"`, "Operação ainda não integrada ao reims-ctl.")

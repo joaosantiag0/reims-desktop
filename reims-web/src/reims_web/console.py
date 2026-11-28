@@ -13,10 +13,16 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+_INPUT_LOCK = threading.Lock()
+_SCREEN_CACHE: Optional[Tuple[float, Tuple[int, int]]] = None
+_SCREEN_CACHE_TTL_SECS = 5.0
 
 _KEY_MAP: Dict[str, str] = {
     "Enter": "Return",
@@ -61,8 +67,12 @@ def is_console_available(mock: bool = False) -> bool:
 
 
 def get_screen_size(mock: bool = False) -> Tuple[int, int]:
+    global _SCREEN_CACHE
     if mock:
         return (1920, 1080)
+    now = time.monotonic()
+    if _SCREEN_CACHE is not None and (now - _SCREEN_CACHE[0]) < _SCREEN_CACHE_TTL_SECS:
+        return _SCREEN_CACHE[1]
     xwininfo = shutil.which("xwininfo")
     if xwininfo:
         try:
@@ -76,7 +86,9 @@ def get_screen_size(mock: bool = False) -> Tuple[int, int]:
             w = re.search(r"Width:\s+(\d+)", res.stdout)
             h = re.search(r"Height:\s+(\d+)", res.stdout)
             if w and h:
-                return (int(w.group(1)), int(h.group(1)))
+                size = (int(w.group(1)), int(h.group(1)))
+                _SCREEN_CACHE = (now, size)
+                return size
         except Exception as e:
             logger.debug("xwininfo failed: %s", e)
     return (1920, 1080)
@@ -146,16 +158,17 @@ def send_input(event: Dict[str, Any], mock: bool = False) -> bool:
         if kind == "mousemove":
             args = [xdotool, "mousemove", px, py]
         elif kind == "mousedown":
-            args = [xdotool, "mousemove", "--sync", px, py, "mousedown", btn]
+            args = [xdotool, "mousemove", px, py, "mousedown", btn]
         elif kind == "mouseup":
-            args = [xdotool, "mousemove", "--sync", px, py, "mouseup", btn]
+            args = [xdotool, "mousemove", px, py, "mouseup", btn]
         elif kind == "click":
-            args = [xdotool, "mousemove", "--sync", px, py, "click", btn]
+            args = [xdotool, "mousemove", px, py, "click", btn]
         else:
             delta_y = float(event.get("deltaY", 0))
             wheel_btn = "4" if delta_y < 0 else "5"
-            args = [xdotool, "mousemove", "--sync", px, py, "click", wheel_btn]
-        res = subprocess.run(args, env=env, capture_output=True, timeout=3)
+            args = [xdotool, "mousemove", px, py, "click", wheel_btn]
+        with _INPUT_LOCK:
+            res = subprocess.run(args, env=env, capture_output=True, timeout=3)
         return res.returncode == 0
 
     if kind in ("keydown", "keyup", "key"):

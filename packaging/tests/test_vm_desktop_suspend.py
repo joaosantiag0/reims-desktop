@@ -497,6 +497,48 @@ class TestCTLStartScriptSoloMode(unittest.TestCase):
                 proc.terminate()
             proc.wait(timeout=10)
 
+    def test_watch_pid_with_direct_pid_flag(self):
+        proc = subprocess.Popen(["python3", "-c", "import time; time.sleep(0.8)"])
+        try:
+            with tempfile.TemporaryDirectory() as state_dir:
+                res_pause = run_suspend(["pause"], state_dir=state_dir)
+                self.assertEqual(res_pause.returncode, 0)
+                res_watch = run_suspend(
+                    ["watch-pid", str(Path(state_dir) / "missing.pid"), "--pid", str(proc.pid)],
+                    state_dir=state_dir,
+                )
+                self.assertEqual(res_watch.returncode, 0, res_watch.stderr)
+                self.assertIn("restaurado", res_watch.stdout)
+                self.assertFalse((Path(state_dir) / "reims-vm-desktop.state").exists())
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+
+    def test_watch_pid_falls_back_to_ctl_list_json(self):
+        proc = subprocess.Popen(["python3", "-c", "import time; time.sleep(3)"])
+        try:
+            with tempfile.TemporaryDirectory() as state_dir:
+                fake_ctl = Path(state_dir) / "fake-ctl"
+                fake_ctl.write_text(
+                    f"#!/usr/bin/env bash\n"
+                    f"echo '[{{\"name\":\"TestVM\",\"state\":\"running\",\"pid\":{proc.pid}}}]'\n"
+                )
+                fake_ctl.chmod(0o755)
+                res_pause = run_suspend(["pause"], state_dir=state_dir)
+                self.assertEqual(res_pause.returncode, 0)
+                res_watch = run_suspend(
+                    ["watch-pid", str(Path(state_dir) / "nonexistent.pid"), "--vm", "TestVM", "--ctl", str(fake_ctl)],
+                    state_dir=state_dir,
+                )
+                self.assertEqual(res_watch.returncode, 0, res_watch.stderr)
+                self.assertIn("restaurado", res_watch.stdout)
+                self.assertFalse((Path(state_dir) / "reims-vm-desktop.state").exists())
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

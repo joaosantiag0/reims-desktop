@@ -50,6 +50,9 @@ MEMORY_MIB="$(grep -o '"memory_mib": [0-9]*' "${CONFIG_FILE}" 2>/dev/null | awk 
 DISK_PATH="${VM_DIR}/disk.qcow2"
 INSTALLER_PATH="$(grep -o '"installer": "[^"]*"' "${CONFIG_FILE}" 2>/dev/null | cut -d'"' -f4 || true)"
 
+QMP_SOCK="${VM_DIR}/qmp.sock"
+rm -f "${QMP_SOCK}"
+
 QEMU_ARGS=(
     -name "${VM_NAME}"
     -enable-kvm
@@ -57,6 +60,7 @@ QEMU_ARGS=(
     -smp "${CPUS}"
     -vga virtio
     --full-screen
+    -qmp "unix:${QMP_SOCK},server,nowait"
     -drive "file=${DISK_PATH},format=qcow2,if=virtio"
 )
 

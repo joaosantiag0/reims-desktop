@@ -7,6 +7,7 @@ import {
   Info,
   Play,
   RefreshCw,
+  RotateCcw,
   Save,
   Settings,
   Square,
@@ -45,8 +46,9 @@ export function VmDetailPage({
 }) {
   const [tab, setTab] = useState<DetailTab>("overview");
   const [logs, setLogs] = useState<string[]>([]);
-  const [snapshots, setSnapshots] = useState<VmSnapshot[]>(() => api.listSnapshots(vm.name));
+  const [snapshots, setSnapshots] = useState<VmSnapshot[]>([]);
   const [snapName, setSnapName] = useState("");
+  const [snapBusy, setSnapBusy] = useState(false);
   const [settings, setSettings] = useState<VmSettings | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const meta = STATUS_META[vm.status] || STATUS_META.stopped;
@@ -69,9 +71,19 @@ export function VmDetailPage({
     }
   };
 
+  const loadSnapshots = async () => {
+    try {
+      const list = await api.listSnapshots(vm.name);
+      setSnapshots(list);
+    } catch {
+      setSnapshots([]);
+    }
+  };
+
   useEffect(() => {
     if (tab === "logs") loadLogs();
     if (tab === "settings") loadSettings();
+    if (tab === "snapshots") loadSnapshots();
   }, [tab, vm.name]);
 
   const handleSaveSettings = async (e: React.FormEvent) => {
@@ -94,17 +106,44 @@ export function VmDetailPage({
     }
   };
 
-  const handleCreateSnap = () => {
+  const handleCreateSnap = async () => {
     if (!snapName.trim()) return;
-    api.createSnapshot(vm.name, snapName.trim(), "Snapshot criado pelo painel web");
-    setSnapshots(api.listSnapshots(vm.name));
-    setSnapName("");
-    onToast("info", "Snapshot registrado (mock local)", "Backend QMP savevm ainda não integrado.");
+    setSnapBusy(true);
+    try {
+      const created = await api.createSnapshot(vm.name, snapName.trim(), "Snapshot criado pelo painel web");
+      await loadSnapshots();
+      setSnapName("");
+      onToast("success", `Snapshot "${created.name}" criado`);
+    } catch (e) {
+      onToast("error", "Erro ao criar snapshot", String(e));
+    } finally {
+      setSnapBusy(false);
+    }
   };
 
-  const handleDeleteSnap = (id: string) => {
-    api.deleteSnapshot(id);
-    setSnapshots(api.listSnapshots(vm.name));
+  const handleRestoreSnap = async (snapId: string) => {
+    setSnapBusy(true);
+    try {
+      await api.restoreSnapshot(vm.name, snapId);
+      onToast("success", `Snapshot "${snapId}" restaurado`);
+    } catch (e) {
+      onToast("error", "Erro ao restaurar snapshot", String(e));
+    } finally {
+      setSnapBusy(false);
+    }
+  };
+
+  const handleDeleteSnap = async (snapId: string) => {
+    setSnapBusy(true);
+    try {
+      await api.deleteSnapshot(vm.name, snapId);
+      await loadSnapshots();
+      onToast("success", `Snapshot "${snapId}" removido`);
+    } catch (e) {
+      onToast("error", "Erro ao remover snapshot", String(e));
+    } finally {
+      setSnapBusy(false);
+    }
   };
 
   const latest = statsHistory[statsHistory.length - 1];
@@ -244,8 +283,8 @@ export function VmDetailPage({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-semibold text-white">Snapshots da VM</h3>
-              <p className="text-xs text-amber-300/80">
-                Persistência simulada no navegador (integração QMP savevm pendente no backend).
+              <p className="text-xs text-slate-400">
+                Pontos de restauração QCOW2/QMP armazenados no disco da VM.
               </p>
             </div>
             <div className="flex gap-2">
@@ -256,7 +295,7 @@ export function VmDetailPage({
                 placeholder="Nome do snapshot..."
                 className="rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-1.5 text-xs text-white"
               />
-              <Button variant="primary" size="sm" onClick={handleCreateSnap}>
+              <Button variant="primary" size="sm" loading={snapBusy} disabled={snapBusy || !snapName.trim()} onClick={handleCreateSnap}>
                 Criar Snapshot
               </Button>
             </div>
@@ -277,9 +316,14 @@ export function VmDetailPage({
                     <div className="font-medium text-white">{s.name}</div>
                     <div className="text-slate-400">{new Date(s.created_at).toLocaleString("pt-BR")}</div>
                   </div>
-                  <Button variant="danger" size="sm" onClick={() => handleDeleteSnap(s.id)}>
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button variant="secondary" size="sm" disabled={snapBusy} onClick={() => handleRestoreSnap(s.id)}>
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button variant="danger" size="sm" disabled={snapBusy} onClick={() => handleDeleteSnap(s.id)}>
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
               ))}
             </div>

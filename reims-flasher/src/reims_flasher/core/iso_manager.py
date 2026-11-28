@@ -1,0 +1,242 @@
+"""ISO discovery, download (with resume), and SHA-256 verification."""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, List, Optional
+
+from reims_flasher.core.models import FlashProgress, FlashStage, IsoRelease
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_GITHUB_REPO = "joaosantiag0/reims-desktop"
+CHUNK_SIZE = 1024 * 1024  # 1 MiB
+
+
+class IsoManager:
+    """Manages fetching, downloading, and verifying ISO images."""
+
+    def __init__(self, repo: Optional[str] = None) -> None:
+        self.repo = repo or os.environ.get("REIMS_GITHUB_REPO", DEFAULT_GITHUB_REPO)
+
+    def fetch_releases(self, timeout: float = 10.0) -> List[IsoRelease]:
+        """Fetch available ISO releases from GitHub Releases API."""
+        if os.environ.get("REIMS_FLASHER_MOCK") == "1":
+            return [
+                IsoRelease(
+                    tag_name="v0.1.0",
+                    name="Reims Desktop 0.1.0 (Mock)",
+                    asset_name="reims-desktop-0.1.0-amd64.iso",
+                    download_url="https://example.invalid/reims-desktop-0.1.0-amd64.iso",
+                    size_bytes=2 * 1024 * 1024 * 1024,
+                    expected_sha256="0" * 64,
+                    published_at="2026-11-28T00:00:00Z",
+                )
+            ]
+
+        url = f"https://api.github.com/repos/{self.repo}/releases"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "reims-flasher/0.1.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            logger.error("Failed to fetch releases from %s: %s", url, exc)
+            raise RuntimeError(f"Failed to fetch releases: {exc}") from exc
+
+        return self.parse_releases_json(payload)
+
+    @staticmethod
+    def parse_releases_json(payload: Any) -> List[IsoRelease]:
+        """Parse GitHub releases JSON list into IsoRelease entries."""
+        if not isinstance(payload, list):
+            return []
+
+        releases: List[IsoRelease] = []
+        for item in payload:
+            if not isinstance(item, dict):
+                continue
+            assets = item.get("assets") or []
+            if not isinstance(assets, list):
+                continue
+
+            sha_map: dict[str, str] = {}
+            for asset in assets:
+                name = str(asset.get("name", ""))
+                dl = str(asset.get("browser_download_url", ""))
+                if name.endswith(".sha256") and dl:
+                    base_name = name[: -len(".sha256")]
+                    sha_map[base_name] = dl
+
+            for asset in assets:
+                name = str(asset.get("name", ""))
+                if not name.lower().endswith((".iso", ".img")):
+                    continue
+                dl = str(asset.get("browser_download_url", ""))
+                if not dl:
+                    continue
+                releases.append(
+                    IsoRelease(
+                        tag_name=str(item.get("tag_name", "")),
+                        name=str(item.get("name") or item.get("tag_name") or name),
+                        asset_name=name,
+                        download_url=dl,
+                        size_bytes=int(asset.get("size", 0) or 0),
+                        sha256_url=sha_map.get(name),
+                        published_at=str(item.get("published_at", "")),
+                    )
+                )
+        return releases
+
+    @staticmethod
+    def compute_sha256(
+        file_path: Path,
+        progress_cb: Optional[Callable[[int, int], None]] = None,
+    ) -> str:
+        """Compute SHA-256 hex digest of a local file."""
+        total = file_path.stat().st_size
+        hasher = hashlib.sha256()
+        done = 0
+        with open(file_path, "rb") as f:
+            while True:
+                chunk = f.read(CHUNK_SIZE)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                done += len(chunk)
+                if progress_cb:
+                    progress_cb(done, total)
+        return hasher.hexdigest()
+
+    @staticmethod
+    def parse_sha256_text(text: str) -> Optional[str]:
+        """Extract a 64-char hex SHA-256 digest from a .sha256 checksum file."""
+        for token in text.strip().split():
+            cleaned = token.strip().lower()
+            if len(cleaned) == 64 and all(c in "0123456789abcdef" for c in cleaned):
+                return cleaned
+        return None
+
+    def fetch_expected_sha256(self, sha256_url: str, timeout: float = 10.0) -> Optional[str]:
+        """Download and parse a .sha256 sidecar file."""
+        req = urllib.request.Request(sha256_url, headers={"User-Agent": "reims-flasher/0.1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            content = resp.read().decode("utf-8", errors="replace")
+        return self.parse_sha256_text(content)
+
+    def download_iso(
+        self,
+        release: IsoRelease,
+        dest_dir: Path,
+        progress_cb: Optional[Callable[[FlashProgress], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        timeout: float = 30.0,
+    ) -> tuple[Path, str]:
+        """Download an ISO release with HTTP Range resume support and SHA-256 verification."""
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        final_path = dest_dir / release.asset_name
+        part_path = dest_dir / f"{release.asset_name}.part"
+
+        expected_sha = release.expected_sha256
+        if not expected_sha and release.sha256_url:
+            try:
+                expected_sha = self.fetch_expected_sha256(release.sha256_url, timeout=timeout)
+            except Exception as exc:
+                logger.warning("Could not fetch .sha256 sidecar (%s): %s", release.sha256_url, exc)
+
+        existing_bytes = part_path.stat().st_size if part_path.exists() else 0
+        headers = {"User-Agent": "reims-flasher/0.1.0"}
+        if existing_bytes > 0:
+            headers["Range"] = f"bytes={existing_bytes}-"
+
+        req = urllib.request.Request(release.download_url, headers=headers)
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and existing_bytes > 0:
+                # Range not satisfiable; restart cleanly
+                part_path.unlink(missing_ok=True)
+                existing_bytes = 0
+                req = urllib.request.Request(
+                    release.download_url, headers={"User-Agent": "reims-flasher/0.1.0"}
+                )
+                resp = urllib.request.urlopen(req, timeout=timeout)
+            else:
+                raise RuntimeError(f"HTTP error downloading ISO: {exc.code} {exc.reason}") from exc
+
+        with resp:
+            status = getattr(resp, "status", 200)
+            resuming = status == 206 and existing_bytes > 0
+            mode = "ab" if resuming else "wb"
+            bytes_done = existing_bytes if resuming else 0
+
+            content_len = resp.headers.get("Content-Length")
+            total_bytes = (
+                bytes_done + int(content_len)
+                if content_len and content_len.isdigit()
+                else release.size_bytes
+            )
+
+            start_t = time.monotonic()
+            session_bytes = 0
+            with open(part_path, mode) as out_f:
+                while True:
+                    if cancel_check and cancel_check():
+                        raise RuntimeError("Download cancelled by user")
+                    chunk = resp.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    bytes_done += len(chunk)
+                    session_bytes += len(chunk)
+                    elapsed = max(0.001, time.monotonic() - start_t)
+                    if progress_cb:
+                        progress_cb(
+                            FlashProgress(
+                                stage=FlashStage.DOWNLOADING,
+                                bytes_done=bytes_done,
+                                bytes_total=max(total_bytes, bytes_done),
+                                speed_bps=session_bytes / elapsed,
+                            )
+                        )
+
+        part_path.replace(final_path)
+
+        if progress_cb:
+            progress_cb(
+                FlashProgress(
+                    stage=FlashStage.VERIFYING_DOWNLOAD,
+                    bytes_done=0,
+                    bytes_total=final_path.stat().st_size,
+                )
+            )
+
+        actual_sha = self.compute_sha256(final_path)
+        if expected_sha and actual_sha.lower() != expected_sha.lower():
+            raise RuntimeError(
+                f"SHA-256 mismatch for {final_path.name}: expected {expected_sha}, got {actual_sha}"
+            )
+
+        return final_path, actual_sha
+
+    @staticmethod
+    def validate_local_iso(iso_path: Path) -> tuple[int, str]:
+        """Validate a local ISO/IMG file exists and return (size_bytes, sha256)."""
+        if not iso_path.exists() or not iso_path.is_file():
+            raise FileNotFoundError(f"ISO file not found: {iso_path}")
+        size = iso_path.stat().st_size
+        if size == 0:
+            raise ValueError(f"ISO file is empty: {iso_path}")
+        digest = IsoManager.compute_sha256(iso_path)
+        return size, digest

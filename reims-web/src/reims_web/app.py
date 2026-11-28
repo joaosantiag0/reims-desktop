@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -39,6 +40,7 @@ from reims_gui.i18n.translator import Translator
 from reims_web import console as vm_console
 from reims_web import host_info
 from reims_web.auth import AuthManager, read_password_from_sources
+from reims_web.snapshots import SnapshotManager
 
 logger = logging.getLogger(__name__)
 
@@ -157,11 +159,13 @@ def create_app(
     mock: bool = False,
     auth_manager: Optional[AuthManager] = None,
     client: Optional[ReimsCtlClient] = None,
+    snapshot_manager: Optional[SnapshotManager] = None,
 ) -> FastAPI:
     auth = auth_manager or AuthManager(read_password_from_sources())
     ctl = client or ReimsCtlClient(mock=mock)
     sampler = SystemStatsSampler()
     tasks = CreateTaskRegistry()
+    snapshots = snapshot_manager or SnapshotManager(mock=mock)
 
     app = FastAPI(title="Reims Web", version="0.1.0", docs_url=None, redoc_url=None)
 
@@ -195,6 +199,8 @@ def create_app(
 
     @app.get("/api/i18n")
     def i18n(lang: str = Query(default="", pattern=r"^[a-z]{2}(_[A-Z]{2})?$")) -> Dict[str, Any]:
+        if lang and not re.match(r"^[a-z]{2}(_[A-Z]{2})?$", lang):
+            raise HTTPException(status_code=422, detail="invalid_lang")
         translator = Translator.get_instance()
         if lang and lang in translator._translations:
             translator.set_language(lang)
@@ -349,17 +355,123 @@ def create_app(
         except Exception as e:
             raise HTTPException(status_code=400, detail=str(e))
 
-    @app.get("/api/stats", dependencies=[Depends(require_auth)])
-    def stats() -> Dict[str, Any]:
-        sample = sampler.sample()
-        if sample is None:
-            raise HTTPException(status_code=503, detail="stats_unavailable")
+    def _find_vm(name: str) -> Optional[VmInfo]:
+        return next((v for v in ctl.list_vms() if v.name == name), None)
+
+    @app.get("/api/snapshots", dependencies=[Depends(require_auth)])
+    def list_snapshots(vm_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        try:
+            return snapshots.list_snapshots(ctl.list_vms(), vm_name=vm_name)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
+    @app.post("/api/vms/{name}/snapshots", dependencies=[Depends(require_auth)])
+    def create_snapshot(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        snap_name = str(body.get("name", "")).strip()
+        description = str(body.get("description", "Snapshot manual")).strip()
+        try:
+            return snapshots.create_snapshot(name, snap_name, description, _find_vm(name))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    @app.post("/api/vms/{name}/snapshots/{snap_id}/restore", dependencies=[Depends(require_auth)])
+    def restore_snapshot(name: str, snap_id: str) -> Dict[str, Any]:
+        try:
+            return snapshots.restore_snapshot(name, snap_id, _find_vm(name))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    @app.delete("/api/vms/{name}/snapshots/{snap_id}", dependencies=[Depends(require_auth)])
+    def delete_snapshot(name: str, snap_id: str) -> Dict[str, bool]:
+        try:
+            snapshots.delete_snapshot(name, snap_id, _find_vm(name))
+            return {"ok": True}
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    @app.get("/api/backups", dependencies=[Depends(require_auth)])
+    def list_backups(vm_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        try:
+            return snapshots.list_backups(vm_name=vm_name)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+
+    @app.post("/api/vms/{name}/backups", dependencies=[Depends(require_auth)])
+    def create_backup(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        label = str(body.get("label", "")).strip()
+        try:
+            return snapshots.create_backup(name, label, _find_vm(name))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    @app.post("/api/vms/{name}/backups/{backup_id}/restore", dependencies=[Depends(require_auth)])
+    def restore_backup(name: str, backup_id: str) -> Dict[str, Any]:
+        try:
+            return snapshots.restore_backup(name, backup_id, _find_vm(name))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+
+    @app.delete("/api/vms/{name}/backups/{backup_id}", dependencies=[Depends(require_auth)])
+    def delete_backup(name: str, backup_id: str) -> Dict[str, bool]:
+        try:
+            snapshots.delete_backup(name, backup_id)
+            return {"ok": True}
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+    def _serialize_stats(sample: Any) -> Dict[str, Any]:
+        disk_io = sample.disk_io_mbps
+        net = sample.net_mbps
+        cpu_temp = sample.cpu_temp_celsius
+        gpu_pct = sample.gpu_percent
+        gpu_temp = sample.gpu_temp_celsius
+        if mock:
+            if disk_io is None:
+                disk_io = 12.4
+            if net is None:
+                net = 4.8
+            if cpu_temp is None:
+                cpu_temp = 54.2
         return {
             "cpu_percent": sample.cpu_percent,
             "ram_percent": sample.ram_percent,
             "ram_used_gb": sample.ram_used_gb,
             "ram_total_gb": sample.ram_total_gb,
+            "disk_io_mbps": disk_io,
+            "net_mbps": net,
+            "cpu_temp_celsius": cpu_temp,
+            "gpu_percent": gpu_pct,
+            "gpu_temp_celsius": gpu_temp,
         }
+
+    @app.get("/api/stats", dependencies=[Depends(require_auth)])
+    def stats() -> Dict[str, Any]:
+        sample = sampler.sample()
+        if sample is None:
+            raise HTTPException(status_code=503, detail="stats_unavailable")
+        return _serialize_stats(sample)
 
     @app.websocket("/api/ws/stats")
     async def ws_stats(websocket: WebSocket, token: str = "") -> None:
@@ -371,14 +483,7 @@ def create_app(
             while True:
                 sample = sampler.sample()
                 if sample is not None:
-                    await websocket.send_json(
-                        {
-                            "cpu_percent": sample.cpu_percent,
-                            "ram_percent": sample.ram_percent,
-                            "ram_used_gb": sample.ram_used_gb,
-                            "ram_total_gb": sample.ram_total_gb,
-                        }
-                    )
+                    await websocket.send_json(_serialize_stats(sample))
                 await asyncio.sleep(STATS_INTERVAL_SECONDS)
         except WebSocketDisconnect:
             logger.debug("stats websocket client disconnected")

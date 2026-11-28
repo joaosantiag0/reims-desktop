@@ -7,8 +7,10 @@ import {
   HardDrive,
   MemoryStick,
   MonitorPlay,
+  Network,
   Plus,
   Server,
+  Thermometer,
 } from "lucide-react";
 import {
   Area,
@@ -89,6 +91,9 @@ export function OverviewPage({
   const diskPct =
     diskTotal && diskUsed !== null ? Math.round((diskUsed / diskTotal) * 100) : 0;
 
+  const liveCpuTemp = latest?.cpu_temp_celsius ?? host?.cpu.temp_celsius ?? null;
+  const liveGpuTemp = latest?.gpu_temp_celsius ?? null;
+
   const chartData = statsHistory.map((s) => ({
     time: new Date(s.timestamp).toLocaleTimeString("pt-BR", {
       hour: "2-digit",
@@ -97,7 +102,9 @@ export function OverviewPage({
     }),
     cpu: Number(s.cpu_percent.toFixed(1)),
     ram: Number(s.ram_percent.toFixed(1)),
+    temp: s.cpu_temp_celsius !== null ? Number(s.cpu_temp_celsius.toFixed(1)) : undefined,
   }));
+  const hasTempSeries = chartData.some((d) => d.temp !== undefined);
 
   return (
     <div className="space-y-6">
@@ -205,9 +212,7 @@ export function OverviewPage({
               <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
                 <span>Temperatura</span>
                 <span className="text-slate-200">
-                  {host?.cpu.temp_celsius !== null && host?.cpu.temp_celsius !== undefined
-                    ? `${host.cpu.temp_celsius} °C`
-                    : "Não disponível"}
+                  {liveCpuTemp !== null ? `${liveCpuTemp.toFixed(1)} °C` : "Não disponível"}
                 </span>
               </div>
             </>
@@ -283,8 +288,14 @@ export function OverviewPage({
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>VRAM / Uso GPU</span>
-                  <span className="text-slate-500">Não disponível</span>
+                  <span>Uso / Temp GPU</span>
+                  <span className={latest?.gpu_percent !== null || liveGpuTemp !== null ? "text-slate-200" : "text-slate-500"}>
+                    {latest?.gpu_percent !== null && latest?.gpu_percent !== undefined
+                      ? `${latest.gpu_percent.toFixed(0)}%${liveGpuTemp !== null ? ` • ${liveGpuTemp.toFixed(1)} °C` : ""}`
+                      : liveGpuTemp !== null
+                        ? `${liveGpuTemp.toFixed(1)} °C`
+                        : "Não disponível"}
+                  </span>
                 </div>
                 <div className="flex justify-between text-slate-400">
                   <span>VMs com GPU</span>
@@ -369,7 +380,9 @@ export function OverviewPage({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="rounded-xl border border-[#292A3A]/80 bg-[#0D0E17] p-4">
             <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-300">CPU & Memória (%)</span>
+              <span className="font-medium text-slate-300">
+                {hasTempSeries ? "CPU, Memória (%) & Temperatura (°C)" : "CPU & Memória (%)"}
+              </span>
               <span className="text-slate-500">Janela: {timeWindow}</span>
             </div>
             <div className="h-52 w-full">
@@ -383,6 +396,10 @@ export function OverviewPage({
                     <linearGradient id="ramGrad" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#3B82F6" stopOpacity={0.3} />
                       <stop offset="95%" stopColor="#3B82F6" stopOpacity={0} />
+                    </linearGradient>
+                    <linearGradient id="tempGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#F59E0B" stopOpacity={0.25} />
+                      <stop offset="95%" stopColor="#F59E0B" stopOpacity={0} />
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke="#292A3A" vertical={false} />
@@ -414,30 +431,102 @@ export function OverviewPage({
                     strokeWidth={2}
                     isAnimationActive={false}
                   />
+                  {hasTempSeries && (
+                    <Area
+                      type="monotone"
+                      dataKey="temp"
+                      name="Temp (°C)"
+                      stroke="#F59E0B"
+                      fill="url(#tempGrad)"
+                      strokeWidth={2}
+                      isAnimationActive={false}
+                    />
+                  )}
                 </AreaChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-1">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
             {[
-              { title: "Utilização da GPU", detail: "Não suportado pelo driver NVK/nouveau atual" },
-              { title: "I/O de Disco", detail: "Não disponível na API de telemetria atual" },
-              { title: "Tráfego de Rede", detail: "Não disponível na API de telemetria atual" },
-            ].map((item) => (
-              <div
-                key={item.title}
-                className="flex items-center justify-between rounded-xl border border-dashed border-[#292A3A] bg-[#0D0E17]/60 px-4 py-3.5"
-              >
-                <div>
-                  <div className="text-xs font-medium text-slate-300">{item.title}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">{item.detail}</div>
+              {
+                title: "Temperatura do Host",
+                icon: Thermometer,
+                iconClass:
+                  liveCpuTemp !== null && liveCpuTemp >= 85
+                    ? "text-rose-400"
+                    : liveCpuTemp !== null && liveCpuTemp >= 70
+                      ? "text-amber-400"
+                      : "text-emerald-400",
+                detail:
+                  liveGpuTemp !== null
+                    ? `CPU em tempo real • GPU: ${liveGpuTemp.toFixed(1)} °C`
+                    : "Sensor térmico da CPU (hwmon / thermal_zone)",
+                value: liveCpuTemp !== null ? `${liveCpuTemp.toFixed(1)} °C` : null,
+              },
+              {
+                title: "I/O de Disco",
+                icon: HardDrive,
+                iconClass: "text-emerald-400",
+                detail: "Leitura + escrita agregada em dispositivos de bloco",
+                value:
+                  latest?.disk_io_mbps !== null && latest?.disk_io_mbps !== undefined
+                    ? `${latest.disk_io_mbps.toFixed(2)} MB/s`
+                    : null,
+              },
+              {
+                title: "Tráfego de Rede",
+                icon: Network,
+                iconClass: "text-blue-400",
+                detail: "RX + TX agregado nas interfaces de rede",
+                value:
+                  latest?.net_mbps !== null && latest?.net_mbps !== undefined
+                    ? `${latest.net_mbps.toFixed(2)} Mbps`
+                    : null,
+              },
+              {
+                title: "Utilização da GPU",
+                icon: MonitorPlay,
+                iconClass: "text-fuchsia-400",
+                detail:
+                  latest?.gpu_percent !== null && latest?.gpu_percent !== undefined
+                    ? "Uso em tempo real via DRM / nvidia-smi"
+                    : "Não exposto pelo driver NVK/nouveau atual",
+                value:
+                  latest?.gpu_percent !== null && latest?.gpu_percent !== undefined
+                    ? `${latest.gpu_percent.toFixed(0)}%`
+                    : null,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.title}
+                  className={`flex items-center justify-between rounded-xl px-4 py-3 ${
+                    item.value !== null
+                      ? "border border-[#292A3A] bg-[#0D0E17]"
+                      : "border border-dashed border-[#292A3A] bg-[#0D0E17]/60"
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Icon className={`h-4 w-4 shrink-0 ${item.iconClass}`} />
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-slate-200">{item.title}</div>
+                      <div className="mt-0.5 truncate text-[11px] text-slate-500">{item.detail}</div>
+                    </div>
+                  </div>
+                  <span
+                    className={`ml-3 shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold ${
+                      item.value !== null
+                        ? "border border-[#292A3A] bg-[#141520] text-white"
+                        : "border border-[#292A3A] bg-[#141520] text-[11px] font-normal text-slate-400"
+                    }`}
+                  >
+                    {item.value ?? "Não disponível"}
+                  </span>
                 </div>
-                <span className="rounded-md border border-[#292A3A] bg-[#141520] px-2 py-1 text-[11px] text-slate-400">
-                  Não disponível
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </Card>

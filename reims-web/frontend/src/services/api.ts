@@ -7,6 +7,7 @@ import type {
   GpuDevice,
   HostOverview,
   StatsSample,
+  VmBackup,
   VmInfo,
   VmSettings,
   VmSnapshot,
@@ -128,20 +129,28 @@ export async function listGpus(): Promise<GpuDevice[]> {
   return request("/api/gpus");
 }
 
-export async function getStats(): Promise<StatsSample> {
-  const raw = await request<{
-    cpu_percent: number;
-    ram_percent: number;
-    ram_used_gb: number;
-    ram_total_gb: number;
-  }>("/api/stats");
+function toOptionalNumber(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function normalizeStatsSample(raw: Record<string, unknown>): StatsSample {
   return {
-    ...raw,
     timestamp: Date.now(),
-    gpu_percent: null,
-    disk_io_mbps: null,
-    net_mbps: null,
+    cpu_percent: Number(raw.cpu_percent ?? 0),
+    ram_percent: Number(raw.ram_percent ?? 0),
+    ram_used_gb: Number(raw.ram_used_gb ?? 0),
+    ram_total_gb: Number(raw.ram_total_gb ?? 0),
+    cpu_temp_celsius: toOptionalNumber(raw.cpu_temp_celsius),
+    gpu_temp_celsius: toOptionalNumber(raw.gpu_temp_celsius),
+    gpu_percent: toOptionalNumber(raw.gpu_percent),
+    disk_io_mbps: toOptionalNumber(raw.disk_io_mbps),
+    net_mbps: toOptionalNumber(raw.net_mbps),
   };
+}
+
+export async function getStats(): Promise<StatsSample> {
+  const raw = await request<Record<string, unknown>>("/api/stats");
+  return normalizeStatsSample(raw);
 }
 
 export async function getVmLogs(name: string, tail = 120): Promise<string[]> {
@@ -203,17 +212,8 @@ export function openStatsSocket(
     ws.onopen = () => onStatusChange(true);
     ws.onmessage = (ev) => {
       try {
-        const d = JSON.parse(ev.data);
-        onSample({
-          timestamp: Date.now(),
-          cpu_percent: Number(d.cpu_percent ?? 0),
-          ram_percent: Number(d.ram_percent ?? 0),
-          ram_used_gb: Number(d.ram_used_gb ?? 0),
-          ram_total_gb: Number(d.ram_total_gb ?? 0),
-          gpu_percent: null,
-          disk_io_mbps: null,
-          net_mbps: null,
-        });
+        const d = JSON.parse(ev.data) as Record<string, unknown>;
+        onSample(normalizeStatsSample(d));
       } catch {
         // ignore malformed frames
       }
@@ -234,11 +234,66 @@ export function openStatsSocket(
   };
 }
 
+export async function listSnapshots(vmName?: string): Promise<VmSnapshot[]> {
+  const qs = vmName ? `?vm_name=${encodeURIComponent(vmName)}` : "";
+  return request(`/api/snapshots${qs}`);
+}
+
+export async function createSnapshot(
+  vmName: string,
+  name: string,
+  description: string
+): Promise<VmSnapshot> {
+  return request(`/api/vms/${encodeURIComponent(vmName)}/snapshots`, {
+    method: "POST",
+    body: JSON.stringify({ name, description }),
+  });
+}
+
+export async function restoreSnapshot(vmName: string, snapId: string): Promise<void> {
+  await request(
+    `/api/vms/${encodeURIComponent(vmName)}/snapshots/${encodeURIComponent(snapId)}/restore`,
+    { method: "POST" }
+  );
+}
+
+export async function deleteSnapshot(vmName: string, snapId: string): Promise<void> {
+  await request(
+    `/api/vms/${encodeURIComponent(vmName)}/snapshots/${encodeURIComponent(snapId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function listBackups(vmName?: string): Promise<VmBackup[]> {
+  const qs = vmName ? `?vm_name=${encodeURIComponent(vmName)}` : "";
+  return request(`/api/backups${qs}`);
+}
+
+export async function createBackup(vmName: string, label: string): Promise<VmBackup> {
+  return request(`/api/vms/${encodeURIComponent(vmName)}/backups`, {
+    method: "POST",
+    body: JSON.stringify({ label }),
+  });
+}
+
+export async function restoreBackup(vmName: string, backupId: string): Promise<void> {
+  await request(
+    `/api/vms/${encodeURIComponent(vmName)}/backups/${encodeURIComponent(backupId)}/restore`,
+    { method: "POST" }
+  );
+}
+
+export async function deleteBackup(vmName: string, backupId: string): Promise<void> {
+  await request(
+    `/api/vms/${encodeURIComponent(vmName)}/backups/${encodeURIComponent(backupId)}`,
+    { method: "DELETE" }
+  );
+}
+
 // ============================================================================
 // NOT YET INTEGRATED WITH BACKEND (explicit client-side mocks / localStorage)
 // ============================================================================
 
-const SNAPSHOTS_KEY = "reims.mock.snapshots";
 const ALERTS_KEY = "reims.mock.alerts";
 
 export async function restartVm(name: string): Promise<void> {
@@ -251,39 +306,6 @@ export async function suspendVm(name: string): Promise<void> {
   // NOT INTEGRATED IN BACKEND: reims-ctl does not yet expose `pause/suspend`
   // via QMP; falls back to graceful stop until QMP savevm is wired.
   await stopVm(name, false);
-}
-
-export function listSnapshots(vmName?: string): VmSnapshot[] {
-  // NOT INTEGRATED IN BACKEND: persisted in localStorage for UI workflow.
-  try {
-    const raw = localStorage.getItem(SNAPSHOTS_KEY);
-    const items: VmSnapshot[] = raw ? JSON.parse(raw) : [];
-    return vmName ? items.filter((s) => s.vm_name === vmName) : items;
-  } catch {
-    return [];
-  }
-}
-
-export function createSnapshot(vmName: string, name: string, description: string): VmSnapshot {
-  // NOT INTEGRATED IN BACKEND: mock snapshot record.
-  const all = listSnapshots();
-  const snap: VmSnapshot = {
-    id: `snap-${Date.now()}`,
-    vm_name: vmName,
-    name,
-    description,
-    created_at: new Date().toISOString(),
-    size_gb: 1.4,
-    mocked: true,
-  };
-  localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify([snap, ...all]));
-  return snap;
-}
-
-export function deleteSnapshot(id: string): void {
-  // NOT INTEGRATED IN BACKEND: mock snapshot removal.
-  const all = listSnapshots().filter((s) => s.id !== id);
-  localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(all));
 }
 
 export function getAlertRules(): AlertRule[] {

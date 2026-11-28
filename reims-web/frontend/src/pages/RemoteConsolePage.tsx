@@ -11,6 +11,7 @@ import {
 import { Button, Card } from "@/components/ui/Primitives";
 import * as api from "@/services/api";
 import type { ConsoleInfo, VmInfo } from "@/types/vm";
+import { computeNormalizedImageCoords } from "@/utils/consoleCoords";
 
 export function RemoteConsolePage({
   vms,
@@ -31,10 +32,19 @@ export function RemoteConsolePage({
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
   const [textInput, setTextInput] = useState("");
   const [streamKey, setStreamKey] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const lastMoveRef = useRef<number>(0);
+  const inputQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const activeButtonRef = useRef<{ button: number; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
   useEffect(() => {
     if (initialVmName) setSelectedVm(initialVmName);
@@ -74,16 +84,33 @@ export function RemoteConsolePage({
 
   const sendInput = (payload: Record<string, unknown>) => {
     if (!info?.input_url || !connected) return;
-    api.sendConsoleInput(info.input_url, payload).catch(() => {});
+    const url = info.input_url;
+    inputQueueRef.current = inputQueueRef.current
+      .then(() => api.sendConsoleInput(url, payload).then(() => undefined))
+      .catch(() => undefined);
   };
 
-  const normCoords = (ev: React.MouseEvent<HTMLImageElement>) => {
-    const rect = ev.currentTarget.getBoundingClientRect();
-    if (!rect.width || !rect.height) return { x: 0.5, y: 0.5 };
-    return {
-      x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)),
+  useEffect(() => {
+    const releaseActiveButton = () => {
+      const active = activeButtonRef.current;
+      if (!active) return;
+      activeButtonRef.current = null;
+      sendInput({ type: "mouseup", x: active.x, y: active.y, button: active.button });
     };
+    window.addEventListener("mouseup", releaseActiveButton);
+    window.addEventListener("blur", releaseActiveButton);
+    return () => {
+      window.removeEventListener("mouseup", releaseActiveButton);
+      window.removeEventListener("blur", releaseActiveButton);
+    };
+  }, [info?.input_url, connected]);
+
+  const normCoords = (ev: React.MouseEvent<HTMLImageElement>) => {
+    const img = ev.currentTarget;
+    const rect = img.getBoundingClientRect();
+    const natW = img.naturalWidth || info?.width || 0;
+    const natH = img.naturalHeight || info?.height || 0;
+    return computeNormalizedImageCoords(ev.clientX, ev.clientY, rect, natW, natH);
   };
 
   const handleSendText = (e: React.FormEvent) => {
@@ -231,12 +258,15 @@ export function RemoteConsolePage({
                 e.currentTarget.focus();
                 const { x, y } = normCoords(e);
                 const button = e.button === 2 ? 3 : e.button === 1 ? 2 : 1;
+                activeButtonRef.current = { button, x, y };
                 sendInput({ type: "mousedown", x, y, button });
               }}
               onMouseUp={(e) => {
                 e.preventDefault();
+                e.stopPropagation();
                 const { x, y } = normCoords(e);
                 const button = e.button === 2 ? 3 : e.button === 1 ? 2 : 1;
+                activeButtonRef.current = null;
                 sendInput({ type: "mouseup", x, y, button });
               }}
               onMouseMove={(e) => {
@@ -259,7 +289,11 @@ export function RemoteConsolePage({
                 e.preventDefault();
                 sendInput({ type: "keyup", key: e.key });
               }}
-              className="max-h-[75vh] w-full object-contain cursor-crosshair outline-none select-none"
+              className={
+                isFullscreen
+                  ? "h-screen w-screen max-h-none object-contain cursor-crosshair outline-none select-none"
+                  : "max-h-[75vh] w-full object-contain cursor-crosshair outline-none select-none"
+              }
             />
           ) : (
             <div className="p-8 text-center">

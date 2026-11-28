@@ -326,14 +326,35 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             client = self._make_client()
             self.assertTrue(client.start_vm("Some-VM"))
         self.assertGreaterEqual(popen_mock.call_count, 2)
-        start_call, watch_call = popen_mock.call_args_list[-2:]
+        popen_cmds = [c for c in popen_mock.call_args_list if c.args and c.args[0][1] != "list"]
+        start_call, watch_call = popen_cmds[-2:]
         self.assertEqual(start_call.args[0], [client.binary_path, "start", "Some-VM"])
         self.assertTrue(start_call.kwargs.get("start_new_session"))
         watch_cmd = watch_call.args[0]
         self.assertEqual(watch_cmd[0], self.fake_bin)
         self.assertEqual(watch_cmd[1], "watch-pid")
         self.assertTrue(watch_cmd[2].endswith("Some-VM/qemu.pid"))
+        self.assertIn("--vm", watch_cmd)
+        self.assertIn("Some-VM", watch_cmd)
+        self.assertIn("--ctl", watch_cmd)
         self.assertTrue(watch_call.kwargs.get("start_new_session"))
+
+    def test_start_vm_upstream_passes_resolved_pid_and_dir(self):
+        """When list --json reports dir and pid, watch-pid receives them directly."""
+        with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+             mock.patch.object(ctl_client.subprocess, "Popen") as popen_mock, \
+             mock.patch.object(
+                 ctl_client.ReimsCtlClient,
+                 "_upstream_vm_runtime",
+                 return_value=("/custom/vms/Some-VM", 4242),
+             ):
+            popen_mock.return_value = mock.Mock(wait=mock.Mock(return_value=0))
+            client = self._make_client()
+            self.assertTrue(client.start_vm("Some-VM"))
+        watch_cmd = popen_mock.call_args_list[-1].args[0]
+        self.assertEqual(watch_cmd[2], "/custom/vms/Some-VM/qemu.pid")
+        self.assertIn("--pid", watch_cmd)
+        self.assertEqual(watch_cmd[watch_cmd.index("--pid") + 1], "4242")
 
 
 if __name__ == "__main__":

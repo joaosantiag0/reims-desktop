@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from reims_gui.qt_compat import Qt, QtWidgets
 QComboBox = QtWidgets.QComboBox
@@ -14,15 +14,43 @@ QSpinBox = QtWidgets.QSpinBox
 QVBoxLayout = QtWidgets.QVBoxLayout
 
 from reims_gui.core.models import GpuDevice, NewVmRequest
+from reims_gui.core.system_stats import SystemStatsSampler
 from reims_gui.i18n.translator import t
+
+
+def compute_ram_bounds_gb(host_ram_gb: Optional[float]) -> Tuple[int, int, int]:
+    """Return (min_gb, max_gb, default_gb) capped to avoid host OOM kills.
+
+    QEMU allocates guest RAM with memfd + prealloc, so assigning >= 100% of host
+    RAM causes the Linux OOM killer to terminate QEMU mid-installation.
+    """
+    min_gb = 4
+    if host_ram_gb is None or host_ram_gb <= 0:
+        return min_gb, 32, 8
+
+    # Leave ~3 GiB for the Linux host, Xorg/desktop, and Vulkan/udmabuf buffers.
+    max_gb = max(min_gb, min(32, int(host_ram_gb) - 3))
+    default_gb = max(min_gb, min(16, max_gb, int(round(host_ram_gb / 2.0))))
+    return min_gb, max_gb, default_gb
+
+
+def _detect_host_ram_gb() -> Optional[float]:
+    sample = SystemStatsSampler().sample()
+    return sample.ram_total_gb if sample is not None else None
 
 
 class NewVmDialog(QDialog):
     """Dialog wizard to create and configure a new macOS Virtual Machine."""
 
-    def __init__(self, available_gpus: List[GpuDevice], parent=None):
+    def __init__(
+        self,
+        available_gpus: List[GpuDevice],
+        parent=None,
+        host_ram_gb: Optional[float] = None,
+    ):
         super().__init__(parent)
         self.available_gpus = available_gpus
+        self.host_ram_gb = host_ram_gb if host_ram_gb is not None else _detect_host_ram_gb()
         self.setWindowTitle(t("wizard.title"))
         self.setMinimumWidth(440)
         self._init_ui()
@@ -69,11 +97,12 @@ class NewVmDialog(QDialog):
         form.addRow(t("wizard.field.cpus"), cpu_layout)
 
         # RAM Memory
+        min_ram_gb, max_ram_gb, default_ram_gb = compute_ram_bounds_gb(self.host_ram_gb)
         ram_layout = QHBoxLayout()
         self.slider_ram = QSlider(Qt.Orientation.Horizontal)
-        self.slider_ram.setRange(4, 32)
-        self.slider_ram.setValue(16)
-        self.lbl_ram_val = QLabel("16 GB")
+        self.slider_ram.setRange(min_ram_gb, max_ram_gb)
+        self.slider_ram.setValue(default_ram_gb)
+        self.lbl_ram_val = QLabel(f"{default_ram_gb} GB")
         self.lbl_ram_val.setStyleSheet("font-weight: 600; min-width: 60px;")
         self.slider_ram.valueChanged.connect(lambda v: self.lbl_ram_val.setText(f"{v} GB"))
         ram_layout.addWidget(self.slider_ram)

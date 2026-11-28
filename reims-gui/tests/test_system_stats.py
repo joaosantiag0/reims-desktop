@@ -146,6 +146,98 @@ class TestSampler(unittest.TestCase):
             mock_uname.return_value.sysname = "UnknownOS"
             self.assertIsNone(sampler.sample())
 
+    def test_parse_proc_diskstats_skips_partitions_and_virtual(self):
+        from reims_gui.core.system_stats import parse_proc_diskstats
+
+        text = (
+            "   7       0 loop0 0 0 100 0 0 0 100 0 0 0 0\n"
+            " 259       0 nvme0n1 10 0 1000 0 5 0 2000 0 0 0 0\n"
+            " 259       1 nvme0n1p1 10 0 1000 0 5 0 2000 0 0 0 0\n"
+            "   8       0 sda 2 0 100 0 1 0 200 0 0 0 0\n"
+            "   8       1 sda1 2 0 100 0 1 0 200 0 0 0 0\n"
+        )
+        # nvme0n1 (3000) + sda (300) = 3300 sectors * 512 bytes
+        self.assertEqual(parse_proc_diskstats(text), 3300 * 512)
+        self.assertEqual(parse_proc_diskstats(text, block_devices={"nvme0n1"}), 3000 * 512)
+
+    def test_parse_proc_net_dev_skips_loopback(self):
+        from reims_gui.core.system_stats import parse_proc_net_dev
+
+        text = (
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n"
+            "    lo: 999999  100    0    0    0     0          0         0  999999  100    0    0    0     0       0          0\n"
+            "  eth0: 100000   10    0    0    0     0          0         0   50000   10    0    0    0     0       0          0\n"
+        )
+        self.assertEqual(parse_proc_net_dev(text), 150000)
+
+    def test_parse_netstat_ib_macos(self):
+        from reims_gui.core.system_stats import parse_netstat_ib_macos
+
+        text = (
+            "Name  Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll\n"
+            "lo0   16384 <Link#1>                        1000     0     500000     1000     0     500000     0\n"
+            "en0   1500  <Link#6>      aa:bb:cc:dd:ee:ff  200     0    1000000      100     0     250000     0\n"
+            "en0   1500  192.168.1/24  192.168.1.10       200     -    1000000      100     -     250000     -\n"
+        )
+        self.assertEqual(parse_netstat_ib_macos(text), 1250000)
+
+    def test_read_cpu_temp_celsius_hwmon_and_thermal_fallback(self):
+        import tempfile
+        from pathlib import Path
+        from reims_gui.core.system_stats import read_cpu_temp_celsius
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hwmon = root / "hwmon"
+            thermal = root / "thermal"
+            # GPU hwmon should be ignored for CPU temp; k10temp should be preferred
+            gpu_hw = hwmon / "hwmon0"
+            gpu_hw.mkdir(parents=True)
+            (gpu_hw / "name").write_text("amdgpu\n")
+            (gpu_hw / "temp1_input").write_text("88000\n")
+
+            cpu_hw = hwmon / "hwmon1"
+            cpu_hw.mkdir(parents=True)
+            (cpu_hw / "name").write_text("k10temp\n")
+            (cpu_hw / "temp1_input").write_text("61500\n")
+
+            self.assertEqual(read_cpu_temp_celsius(hwmon_root=hwmon, thermal_root=thermal), 61.5)
+
+            # Without hwmon, fall back to thermal_zone
+            (thermal / "thermal_zone0").mkdir(parents=True)
+            (thermal / "thermal_zone0" / "type").write_text("x86_pkg_temp\n")
+            (thermal / "thermal_zone0" / "temp").write_text("57200\n")
+            self.assertEqual(
+                read_cpu_temp_celsius(hwmon_root=root / "missing", thermal_root=thermal),
+                57.2,
+            )
+
+    def test_read_gpu_telemetry_sysfs(self):
+        import tempfile
+        from pathlib import Path
+        from reims_gui.core.system_stats import read_gpu_telemetry
+
+        with tempfile.TemporaryDirectory() as tmp:
+            drm = Path(tmp) / "drm"
+            hw = drm / "card0" / "device" / "hwmon" / "hwmon0"
+            hw.mkdir(parents=True)
+            (drm / "card0" / "device" / "gpu_busy_percent").write_text("42\n")
+            (hw / "temp1_input").write_text("64000\n")
+            with mock.patch("shutil.which", return_value=None):
+                pct, temp = read_gpu_telemetry(drm_root=drm)
+            self.assertEqual(pct, 42.0)
+            self.assertEqual(temp, 64.0)
+
+    def test_compute_rate_mbps(self):
+        sampler = SystemStatsSampler()
+        rate, prev = sampler._compute_rate_mbps(None, 10.0, 1_000_000, bits=False)
+        self.assertEqual(rate, 0.0)
+        rate2, _ = sampler._compute_rate_mbps(prev, 12.0, 1_000_000 + 2 * 1024 * 1024, bits=False)
+        self.assertEqual(rate2, 1.0)
+        net_rate, _ = sampler._compute_rate_mbps((10.0, 0), 12.0, 2_000_000, bits=True)
+        self.assertEqual(net_rate, 8.0)
+
 
 def _fake_proc(cpu_percent: float):
     from reims_gui.core.system_stats import SystemSample
