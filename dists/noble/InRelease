@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Sat, 28 Nov 2026 13:18:52 UTC
+Date: Sat, 28 Nov 2026 18:35:29 UTC
 MD5Sum:
- cecff76a015536142896e4d4ae1ddd3d 2244 main/binary-amd64/Packages
- ea18e90b5b408ba604e2e06396d3859f 1067 main/binary-amd64/Packages.gz
- cecff76a015536142896e4d4ae1ddd3d 2244 main/binary-all/Packages
- ea18e90b5b408ba604e2e06396d3859f 1067 main/binary-all/Packages.gz
+ 73b13c0b71b2dac32e36dbf881f85e7c 2245 main/binary-amd64/Packages
+ 6bd8af8400212eb755f9781e65fe78e5 1066 main/binary-amd64/Packages.gz
+ 73b13c0b71b2dac32e36dbf881f85e7c 2245 main/binary-all/Packages
+ 6bd8af8400212eb755f9781e65fe78e5 1066 main/binary-all/Packages.gz
 SHA256:
- ec70cd01384c1c80f38fd46288167852cb662b42c001b024c0b0b1310e7f8219 2244 main/binary-amd64/Packages
- 594e25015f31a101df24b4d0321cf49be0f7483e4a1be21de276bb5081dd20ec 1067 main/binary-amd64/Packages.gz
- ec70cd01384c1c80f38fd46288167852cb662b42c001b024c0b0b1310e7f8219 2244 main/binary-all/Packages
- 594e25015f31a101df24b4d0321cf49be0f7483e4a1be21de276bb5081dd20ec 1067 main/binary-all/Packages.gz
+ f35ed7a3f2d1dc69383b0b534a6e842050866d365d1408d06d9d6025282373f8 2245 main/binary-amd64/Packages
+ ab3521bdfbeda6b4689a4d64e4ff1e4be963fc8def3a70f2bc89d9bf720c3ebf 1066 main/binary-amd64/Packages.gz
+ f35ed7a3f2d1dc69383b0b534a6e842050866d365d1408d06d9d6025282373f8 2245 main/binary-all/Packages
+ ab3521bdfbeda6b4689a4d64e4ff1e4be963fc8def3a70f2bc89d9bf720c3ebf 1066 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsK1LwACgkQ3iA/ySEd
-mNWEzhAAsWcEv4IPPVXOmMecSFHygHGsX70N1ZyskIpBqGqxIE40ZSJKq2PF81Jm
-OZCuJ9tzY9Wq0lw66gAGWJ1wQy4nanyA8l6JgdcqUtec7/hB5f9N21tDRKl8eOPD
-QAgZn3a6VkSZheQIg2gZ8iS3SbAeHfH03HetyWTo0OfsVOMOYk+k8m5Ne11L9i8A
-LF8kZsZ6HkuGH0DvPJV1WzSjC/pm+mZl3GG1VlHZC34W3j0yFD3yYq8obwofqxto
-WHlXKBCuljEmWNcN/D2s5h+U/xKjwjnGLiN6nboILMTLdKO2zgjhr7oZNnDRGO4W
-8d3/Bld4Kzu7NTIXpBLUJ07L62zuHxu/Rdm91wmd7RnTK2J20TLAf0saq8c0N+q3
-JYpVzNftBgt6/6irgrgRcWlMq+yFUyjX5pBtnxP/rIx22z5ay7xTWlOqAGOLxG+D
-E+q/cvH+Zsifkj4Of+PDtcPeO8MZyYVNFOJPwZus+4Y+x7T6VnrgWv3k7ibID0Nb
-ezbw5RV03unH3cTuB0Mn2f1gY6+/FKAMDtnVJW0bo01qrboYo5cJojkwdvjo+0Tp
-B1Os5h5AE9XO+EkX0Psp+KQSnVb15laLvvXsLtG6TbwKRZ/e0S+DPvZLyzaBORNm
-Ni9zFasQXGLi+ks1uxh8UD5iFD1/huRbLFeRrNlmaFcjKdqTcdA=
-=uoBP
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsLHvEACgkQ3iA/ySEd
+mNVJIg/+KJBT2ey28j8JTlZ73YDAl0OsGDPHpXOjSpJHOxcqhy5+4mJPH1lHJMfC
+NzR9vyVmuu4UblvR+9fcGzapgI71GIrB97GDmGxLW8Kvl+swwj+EFvHuTaLB3jei
+6sPSPV4ii4gfbj0pEGpnCx/YpoJT8KxKHUqkmebmCf9VGOaUcTIwTNI9qZ7DxnVb
+Ma73F2isFaP6zjekWk5XXQan3tQQyZYzTYpRMgXhHNSYomkRVdrNsS5cz7RRFg/e
+tms4Hj+vRDPdK0EFD19ER/dPAZddUxTDz0oHBj7rzyeo2EfnuxePAz73McBNAn2J
+j0PhNu3KqNXk1ZaWRmbXUIBWBv9LhSySlEM7Q4n27MOlmqNbeh0D7Jwwvyr52p/Y
++Mbyg24OVqUrkPaim8sokEIAJoBKp+7ULByD62VWP4QZ7DZDZ0CJx38B6+/DEIts
+lq5cgXXYB+SBTdm4yOArlUe52TCxs6XySp0w5U2jVSKfRmZ1s6fA/Mi0tGQMUPEk
+Spyww+0wqrrPdoK1etLxzHXE1DV7yWuwOZDCvFc6iCPy4CuFDn5L7UUqSTOsloD2
+yVmAoIidabltLNWoW9b9xygb20noYFbREyxgY1jXSVPmRS9l1Sywrh+ZKMtUvy/h
+vcZpY95ybvzdDnBkhWq0kjt+96LtjzR4jEQNU6mjKm6/anHlx1Y=
+=dbiN
 -----END PGP SIGNATURE-----
