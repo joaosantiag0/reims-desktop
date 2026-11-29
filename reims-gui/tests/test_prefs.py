@@ -72,6 +72,13 @@ class TestPrefs(PrefsEnvTestCase):
         self.assertEqual(prefs.get_keep_services(), ["bluetooth.service", "cups.service"])
         self.assertIn("ssh.service", prefs.PROTECTED_VM_SERVICES)
 
+    def test_ai_worker_services_are_stoppable_and_listed(self):
+        # The AI worker services installed on Reims Desktop must be visible
+        # (and user-controllable) in the VM Services tab.
+        for svc in ("qwen-satellite.service", "comfyui.service"):
+            self.assertIn(svc, prefs.VM_STOPPABLE_SERVICES)
+            self.assertNotIn(svc, prefs.PROTECTED_VM_SERVICES)
+
 
 if __name__ == "__main__":
     unittest.main()

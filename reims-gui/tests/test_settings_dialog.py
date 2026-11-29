@@ -7,7 +7,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.qt_compat import QtWidgets
+from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsPanel
 from reims_gui.ui.dialogs.settings_dialog import SettingsDialog
+from reims_gui.ui.dialogs.web_security_dialog import WebSecurityPanel
 from reims_gui.ui.main_window import MainWindow
 
 
@@ -39,3 +41,37 @@ def test_settings_dialog_tabs_and_retranslate() -> None:
     assert dlg.tabs is not None
     dlg.retranslate()
     dlg.close()
+
+
+def test_settings_dialog_embeds_power_and_web_panels() -> None:
+    _get_app()
+    dlg = SettingsDialog(mock=True)
+    try:
+        # Panels live inside the tabs (no nested windows opened).
+        assert isinstance(dlg.power_panel, PowerSettingsPanel)
+        assert isinstance(dlg.web_panel, WebSecurityPanel)
+        assert dlg.power_panel.parent() is dlg.tabs.widget(1)
+        assert dlg.web_panel.parent() is dlg.tabs.widget(2)
+        # Inline panels have a save button and no "open dialog" buttons.
+        assert not hasattr(dlg, "btn_open_power")
+        assert not hasattr(dlg, "btn_open_web")
+        assert dlg.power_panel.btn_save is not None
+        assert dlg.web_panel.btn_save is not None
+    finally:
+        dlg.close()
+
+
+def test_settings_dialog_services_list_includes_ai_workers() -> None:
+    _get_app()
+    dlg = SettingsDialog(mock=True)
+    try:
+        labels = [
+            dlg.list_vm_services.item(i).text()
+            for i in range(dlg.list_vm_services.count())
+        ]
+        assert any("qwen-satellite.service" in txt for txt in labels)
+        assert any("comfyui.service" in txt for txt in labels)
+        # Protected services stay listed as always protected.
+        assert any("ssh.service" in txt for txt in labels)
+    finally:
+        dlg.close()

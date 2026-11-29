@@ -1,4 +1,9 @@
-"""Dialog for configuring the Reims Web interface (enable/disable, auth, 2FA)."""
+"""Web interface settings: embeddable panel plus dialog wrapper.
+
+The panel (WebSecurityPanel) is embedded directly in the Settings dialog
+"Interface Web" tab. The dialog wrapper (WebSecurityDialog) keeps the
+standalone-window behavior for compatibility.
+"""
 from __future__ import annotations
 
 import logging
@@ -17,7 +22,6 @@ from reims_gui.i18n.translator import t
 from reims_gui.qt_compat import QtWidgets
 
 QCheckBox = QtWidgets.QCheckBox
-QDialog = QtWidgets.QDialog
 QFrame = QtWidgets.QFrame
 QHBoxLayout = QtWidgets.QHBoxLayout
 QLabel = QtWidgets.QLabel
@@ -25,12 +29,13 @@ QLineEdit = QtWidgets.QLineEdit
 QMessageBox = QtWidgets.QMessageBox
 QPushButton = QtWidgets.QPushButton
 QVBoxLayout = QtWidgets.QVBoxLayout
+QWidget = QtWidgets.QWidget
 
 logger = logging.getLogger(__name__)
 
 
-class WebSecurityDialog(QDialog):
-    """Manage Reims Web service state, password auth, and TOTP 2FA."""
+class WebSecurityPanel(QWidget):
+    """Reims Web service state, password auth, and TOTP 2FA controls."""
 
     def __init__(self, mock: bool = False, parent=None):
         super().__init__(parent)
@@ -38,9 +43,6 @@ class WebSecurityDialog(QDialog):
         self._config: WebSecurityConfig = web_security.load_web_security_config()
         self._service_status: WebServiceStatus = web_security.get_web_service_status(mock=mock)
         self._pending_totp_secret: Optional[str] = None
-
-        self.setWindowTitle(t("web_sec.title"))
-        self.setMinimumWidth(480)
         self._init_ui()
         self._sync_ui_state()
 
@@ -145,16 +147,12 @@ class WebSecurityDialog(QDialog):
         totp_layout.addWidget(self.totp_setup_box)
         layout.addWidget(totp_frame)
 
-        # Footer buttons
+        # Actions (inline, like the VM Services tab)
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        self.btn_cancel = QPushButton(t("vm_settings.btn_cancel") if False else "Cancelar")
-        self.btn_cancel.setText(t("web_sec.btn_cancel"))
-        self.btn_cancel.clicked.connect(self.reject)
         self.btn_save = QPushButton(t("web_sec.btn_save"))
         self.btn_save.setObjectName("primaryBtn")
         self.btn_save.clicked.connect(self._handle_save)
-        btn_row.addWidget(self.btn_cancel)
         btn_row.addWidget(self.btn_save)
         layout.addLayout(btn_row)
 
@@ -234,4 +232,57 @@ class WebSecurityDialog(QDialog):
                 QMessageBox.warning(self, t("web_sec.title"), detail)
                 return
 
-        self.accept()
+        self._service_status = web_security.get_web_service_status(mock=self.mock)
+        self._on_saved()
+
+    def _on_saved(self) -> None:
+        """Hook called after a successful save (dialog wrapper closes itself)."""
+
+    def retranslate(self) -> None:
+        self.lbl_service_status.setText(
+            t("web_sec.service_active" if self._service_status.active else "web_sec.service_inactive")
+        )
+        self.chk_service_enabled.setText(t("web_sec.service_enabled"))
+        self.chk_auth_enabled.setText(t("web_sec.auth_enabled"))
+        self.lbl_password.setText(t("web_sec.password_label"))
+        self.txt_password.setPlaceholderText(
+            t("web_sec.password_keep_placeholder")
+            if self._config.password_hash
+            else t("web_sec.password_new_placeholder")
+        )
+        self.lbl_password_confirm.setText(t("web_sec.password_confirm_label"))
+        self.btn_setup_totp.setText(t("web_sec.totp_setup_btn"))
+        self.btn_disable_totp.setText(t("web_sec.totp_disable_btn"))
+        self.lbl_totp_secret.setText(t("web_sec.totp_secret_label"))
+        self.lbl_totp_uri.setText(t("web_sec.totp_uri_label"))
+        self.btn_confirm_totp.setText(t("web_sec.totp_confirm_btn"))
+        self.btn_save.setText(t("web_sec.btn_save"))
+        self._sync_ui_state()
+
+
+class WebSecurityDialog(QtWidgets.QDialog):
+    """Standalone window wrapping WebSecurityPanel (compatibility wrapper)."""
+
+    def __init__(self, mock: bool = False, parent=None):
+        super().__init__(parent)
+        self.mock = mock
+        self.setWindowTitle(t("web_sec.title"))
+        self.setMinimumWidth(480)
+        self.panel = WebSecurityPanel(mock=mock, parent=self)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.panel)
+        self.panel._on_saved = self.accept
+
+    def __getattr__(self, name: str):
+        """Delegate panel widget/handler access (dlg.chk_*, dlg._handle_save, ...)."""
+        try:
+            panel = object.__getattribute__(self, "panel")
+        except AttributeError:
+            raise AttributeError(name) from None
+        return getattr(panel, name)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    app = QtWidgets.QApplication([])
+    dlg = WebSecurityDialog()
+    dlg.exec()

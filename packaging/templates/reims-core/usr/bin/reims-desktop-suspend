@@ -52,8 +52,13 @@ TARGETS="${REIMS_SUSPEND_TARGETS:-${DEFAULT_TARGETS}}"
 # Requires=<unidade>.socket (ex.: snapd.service Requires=snapd.socket), e parar
 # o socket primeiro derruba o serviço sem registrá-lo no state (o resume não
 # o religaria). Descoberto no Reims Desktop real.
-DEFAULT_SYSTEM_SERVICES="snapd snapd.socket bluetooth.service ModemManager.service avahi-daemon.service cups.service cups-browsed.service udisks2.service upower.service accounts-daemon.service packagekit.service power-profiles-daemon.service thermald.service networkd-dispatcher.service kerneloops.service unattended-upgrades.service fwupd.service switcheroo-control.service bolt.service rsyslog.service apt-daily.timer apt-daily-upgrade.timer motd-news.timer man-db.timer e2scrub_all.timer fstrim.timer"
+DEFAULT_SYSTEM_SERVICES="qwen-satellite.service comfyui.service snapd snapd.socket bluetooth.service ModemManager.service avahi-daemon.service cups.service cups-browsed.service udisks2.service upower.service accounts-daemon.service packagekit.service power-profiles-daemon.service thermald.service networkd-dispatcher.service kerneloops.service unattended-upgrades.service fwupd.service switcheroo-control.service bolt.service rsyslog.service apt-daily.timer apt-daily-upgrade.timer motd-news.timer man-db.timer e2scrub_all.timer fstrim.timer"
 SYSTEM_SERVICES="${REIMS_SYSTEM_SERVICES:-${DEFAULT_SYSTEM_SERVICES}}"
+
+# Unidades críticas que NUNCA podem ser paradas pelo Modo VM, mesmo se
+# listadas em REIMS_SYSTEM_SERVICES.
+PROTECTED_SYSTEM_SERVICES="ssh ssh.service ssh.socket sshd sshd.service openssh-server.service dbus dbus.service systemd-logind systemd-logind.service systemd-udevd systemd-udevd.service systemd-resolved systemd-resolved.service systemd-journald systemd-journald.service NetworkManager NetworkManager.service wpa_supplicant wpa_supplicant.service sddm sddm.service polkit polkit.service"
+KEEP_SERVICES_FILE="${REIMS_KEEP_SERVICES_FILE:-${XDG_CONFIG_HOME:-${HOME}/.config}/reims-desktop/keep-services.conf}"
 
 # Unidades systemd --user (portais/gvfs). NÃO parar PipeWire/WirePlumber/Pulse:
 # o QEMU do upstream reims-ctl usa `-audiodev pipewire,id=snd0` e falha ao
@@ -142,6 +147,31 @@ run_priv() {
     fi
 }
 
+is_protected_service() {
+    local unit="$1" base
+    base="${unit%.service}"
+    local prot=" ${PROTECTED_SYSTEM_SERVICES} "
+    [[ "${prot}" == *" ${unit} "* ]] || [[ "${prot}" == *" ${base} "* ]] || [[ "${prot}" == *" ${base}.service "* ]]
+}
+
+load_keep_services() {
+    local out=" ${REIMS_KEEP_SERVICES:-} " line
+    if [[ -r "${KEEP_SERVICES_FILE}" ]]; then
+        while IFS= read -r line || [[ -n "${line}" ]]; do
+            line="${line%%#*}"
+            line="${line//[[:space:]]/}"
+            [[ -n "${line}" ]] && out+="${line} "
+        done < "${KEEP_SERVICES_FILE}"
+    fi
+    printf '%s' "${out}"
+}
+
+is_kept_service() {
+    local unit="$1" keep_list="$2" base
+    base="${unit%.service}"
+    [[ "${keep_list}" == *" ${unit} "* ]] || [[ "${keep_list}" == *" ${base} "* ]] || [[ "${keep_list}" == *" ${base}.service "* ]]
+}
+
 # Helper privilegiado chamado via sudoers (NOPASSWD). Aceita APENAS unidades
 # presentes na lista interna de serviços — nunca unidades críticas.
 as_root_helper() {
@@ -160,6 +190,10 @@ as_root_helper() {
     esac
     local unit list=" ${SYSTEM_SERVICES} "
     for unit in "$@"; do
+        if is_protected_service "${unit}"; then
+            echo "unidade não autorizada (protegida): ${unit}" >&2
+            exit 3
+        fi
         if [[ "${list}" != *" ${unit} "* ]] && [[ "${list}" != *" ${unit}.service "* ]]; then
             echo "unidade não autorizada: ${unit}" >&2
             exit 3
@@ -174,7 +208,7 @@ system_services_enabled() {
 
 # Para as unidades systemd de sistema ativas, registrando só as que paramos.
 stop_system_services() {
-    local services_list="" unit
+    local services_list="" unit keep_list
     if ! system_services_enabled; then
         return 0
     fi
@@ -182,7 +216,11 @@ stop_system_services() {
         echo "==> Aviso: sem 'sudo -n' para gerenciar serviços do sistema; fase de serviços ignorada." >&2
         return 0
     fi
+    keep_list="$(load_keep_services)"
     for unit in ${SYSTEM_SERVICES}; do
+        if is_protected_service "${unit}" || is_kept_service "${unit}" "${keep_list}"; then
+            continue
+        fi
         if "${SYSTEMCTL_BIN}" is-active --quiet "${unit}" 2>/dev/null; then
             if run_priv stop "${unit}" >/dev/null 2>&1; then
                 services_list+="${unit} "

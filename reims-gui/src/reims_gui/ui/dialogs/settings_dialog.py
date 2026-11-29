@@ -12,9 +12,9 @@ from reims_gui.core.prefs import (
 from reims_gui.core.updater import SystemUpdater
 from reims_gui.i18n.translator import Translator, t
 from reims_gui.qt_compat import QtCore, QtWidgets
-from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsDialog
+from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsPanel
 from reims_gui.ui.dialogs.update_dialog import UpdateDialog
-from reims_gui.ui.dialogs.web_security_dialog import WebSecurityDialog
+from reims_gui.ui.dialogs.web_security_dialog import WebSecurityPanel
 
 logger = logging.getLogger(__name__)
 
@@ -84,30 +84,20 @@ class SettingsDialog(QtWidgets.QDialog):
         general_layout.addStretch()
         self.tabs.addTab(general_tab, t("settings.dialog.tab_general"))
 
-        # --- Tab 2: Power & Display ---
+        # --- Tab 2: Power & Display (inline panel, like the Services tab) ---
         power_tab = QtWidgets.QWidget()
         power_layout = QtWidgets.QVBoxLayout(power_tab)
         power_layout.setSpacing(12)
-        self.lbl_power_desc = QtWidgets.QLabel(t("settings.dialog.power_desc"))
-        self.lbl_power_desc.setWordWrap(True)
-        power_layout.addWidget(self.lbl_power_desc)
-        self.btn_open_power = QtWidgets.QPushButton(t("header.power_settings"))
-        self.btn_open_power.clicked.connect(self._handle_open_power)
-        power_layout.addWidget(self.btn_open_power)
-        power_layout.addStretch()
+        self.power_panel = PowerSettingsPanel(mock=self.mock)
+        power_layout.addWidget(self.power_panel)
         self.tabs.addTab(power_tab, t("settings.dialog.tab_power"))
 
-        # --- Tab 3: Web Interface ---
+        # --- Tab 3: Web Interface (inline panel, like the Services tab) ---
         web_tab = QtWidgets.QWidget()
         web_layout = QtWidgets.QVBoxLayout(web_tab)
         web_layout.setSpacing(12)
-        self.lbl_web_desc = QtWidgets.QLabel(t("settings.dialog.web_desc"))
-        self.lbl_web_desc.setWordWrap(True)
-        web_layout.addWidget(self.lbl_web_desc)
-        self.btn_open_web = QtWidgets.QPushButton(t("header.web_settings"))
-        self.btn_open_web.clicked.connect(self._handle_open_web)
-        web_layout.addWidget(self.btn_open_web)
-        web_layout.addStretch()
+        self.web_panel = WebSecurityPanel(mock=self.mock)
+        web_layout.addWidget(self.web_panel)
         self.tabs.addTab(web_tab, t("settings.dialog.tab_web"))
 
         # --- Tab 4: VM Services ---
@@ -193,14 +183,6 @@ class SettingsDialog(QtWidgets.QDialog):
                 t("update.dialog.up_to_date_msg", version=self.updater.current_version),
             )
 
-    def _handle_open_power(self) -> None:
-        dlg = PowerSettingsDialog(mock=self.mock, parent=self)
-        dlg.exec()
-
-    def _handle_open_web(self) -> None:
-        dlg = WebSecurityDialog(mock=self.mock, parent=self)
-        dlg.exec()
-
     def retranslate(self) -> None:
         self.setWindowTitle(t("settings.dialog.title"))
         self.tabs.setTabText(0, t("settings.dialog.tab_general"))
@@ -214,8 +196,6 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_update.setText(t("header.check_updates"))
         if self.btn_refresh is not None:
             self.btn_refresh.setText(t("header.refresh"))
-        self.lbl_power_desc.setText(t("settings.dialog.power_desc"))
-        self.btn_open_power.setText(t("header.power_settings"))
-        self.lbl_web_desc.setText(t("settings.dialog.web_desc"))
-        self.btn_open_web.setText(t("header.web_settings"))
+        self.power_panel.retranslate()
+        self.web_panel.retranslate()
         self.btn_close.setText(t("common.close"))

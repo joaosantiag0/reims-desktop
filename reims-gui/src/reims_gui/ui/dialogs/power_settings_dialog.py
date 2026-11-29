@@ -1,4 +1,9 @@
-"""Dialog for configuring power and display settings (screensaver & lid close)."""
+"""Power & display settings: embeddable panel plus dialog wrapper.
+
+The panel (PowerSettingsPanel) is embedded directly in the Settings dialog
+"Energia e Tela" tab. The dialog wrapper (PowerSettingsDialog) keeps the
+standalone-window behavior for compatibility.
+"""
 from __future__ import annotations
 
 import logging
@@ -13,7 +18,6 @@ from reims_gui.i18n.translator import t
 from reims_gui.qt_compat import QtWidgets
 
 QCheckBox = QtWidgets.QCheckBox
-QDialog = QtWidgets.QDialog
 QFrame = QtWidgets.QFrame
 QHBoxLayout = QtWidgets.QHBoxLayout
 QLabel = QtWidgets.QLabel
@@ -21,20 +25,18 @@ QMessageBox = QtWidgets.QMessageBox
 QPushButton = QtWidgets.QPushButton
 QSpinBox = QtWidgets.QSpinBox
 QVBoxLayout = QtWidgets.QVBoxLayout
+QWidget = QtWidgets.QWidget
 
 logger = logging.getLogger(__name__)
 
 
-class PowerSettingsDialog(QDialog):
-    """Manage screensaver enable/timeout and lid-close shutdown behavior."""
+class PowerSettingsPanel(QWidget):
+    """Screensaver enable/timeout and lid-close shutdown controls."""
 
     def __init__(self, mock: bool = False, parent=None):
         super().__init__(parent)
         self.mock = mock
         self._settings: PowerSettings = power_settings.load_power_settings()
-
-        self.setWindowTitle(t("power.title"))
-        self.setMinimumWidth(440)
         self._init_ui()
         self._sync_ui_state()
 
@@ -86,13 +88,9 @@ class PowerSettingsDialog(QDialog):
 
         layout.addWidget(lid_frame)
 
-        # Buttons
+        # Actions (inline, like the VM Services tab)
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-
-        self.btn_cancel = QPushButton(t("power.cancel"))
-        self.btn_cancel.clicked.connect(self.reject)
-        btn_row.addWidget(self.btn_cancel)
 
         self.btn_save = QPushButton(t("power.save"))
         self.btn_save.setObjectName("primaryBtn")
@@ -119,4 +117,45 @@ class PowerSettingsDialog(QDialog):
         if not ok:
             QMessageBox.warning(self, t("power.title"), err or t("power.save_error"))
             return
-        self.accept()
+        self._on_saved()
+
+    def _on_saved(self) -> None:
+        """Hook called after a successful save (dialog wrapper closes itself)."""
+
+    def retranslate(self) -> None:
+        lbl_subtitle = self.findChild(QLabel)
+        if lbl_subtitle is not None:
+            lbl_subtitle.setText(t("power.subtitle"))
+        self.chk_screensaver_enabled.setText(t("power.screensaver_enabled"))
+        self.lbl_timeout.setText(t("power.screensaver_timeout"))
+        self.spn_screensaver_timeout.setSuffix(f" {t('power.minutes_suffix')}")
+        self.chk_shutdown_lid.setText(t("power.shutdown_on_lid_close"))
+        self.btn_save.setText(t("power.save"))
+
+
+class PowerSettingsDialog(QtWidgets.QDialog):
+    """Standalone window wrapping PowerSettingsPanel (compatibility wrapper)."""
+
+    def __init__(self, mock: bool = False, parent=None):
+        super().__init__(parent)
+        self.mock = mock
+        self.setWindowTitle(t("power.title"))
+        self.setMinimumWidth(440)
+        self.panel = PowerSettingsPanel(mock=mock, parent=self)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.panel)
+        self.panel._on_saved = self.accept
+
+    def __getattr__(self, name: str):
+        """Delegate panel widget/handler access (dlg.chk_*, dlg._handle_save, ...)."""
+        try:
+            panel = object.__getattribute__(self, "panel")
+        except AttributeError:
+            raise AttributeError(name) from None
+        return getattr(panel, name)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    app = QtWidgets.QApplication([])
+    dlg = PowerSettingsDialog()
+    dlg.exec()

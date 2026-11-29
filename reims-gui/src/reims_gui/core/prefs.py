@@ -111,6 +111,8 @@ PROTECTED_VM_SERVICES: tuple[str, ...] = (
 # Services that VM Mode stops by default to free CPU/RAM, unless the user
 # selects them to stay alive in keep-services.conf.
 VM_STOPPABLE_SERVICES: tuple[str, ...] = (
+    "qwen-satellite.service",
+    "comfyui.service",
     "snapd",
     "snapd.socket",
     "bluetooth.service",
