@@ -100,3 +100,83 @@ def set_last_vm_policy(policy: str) -> None:
 
 def get_last_vm_policy() -> str:
     return load_prefs().get(KEY_LAST_VM_POLICY, POLICY_ASK)
+
+
+# Services that are NEVER stopped by VM Mode (always kept alive).
+PROTECTED_VM_SERVICES: tuple[str, ...] = (
+    "ssh.service",
+    "NetworkManager.service",
+)
+
+# Services that VM Mode stops by default to free CPU/RAM, unless the user
+# selects them to stay alive in keep-services.conf.
+VM_STOPPABLE_SERVICES: tuple[str, ...] = (
+    "snapd",
+    "snapd.socket",
+    "bluetooth.service",
+    "ModemManager.service",
+    "avahi-daemon.service",
+    "cups.service",
+    "cups-browsed.service",
+    "udisks2.service",
+    "upower.service",
+    "accounts-daemon.service",
+    "packagekit.service",
+    "power-profiles-daemon.service",
+    "thermald.service",
+    "networkd-dispatcher.service",
+    "kerneloops.service",
+    "unattended-upgrades.service",
+    "fwupd.service",
+    "switcheroo-control.service",
+    "bolt.service",
+    "rsyslog.service",
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "motd-news.timer",
+    "man-db.timer",
+    "e2scrub_all.timer",
+    "fstrim.timer",
+)
+
+
+def keep_services_file() -> Path:
+    return config_dir() / "keep-services.conf"
+
+
+def get_keep_services() -> list[str]:
+    """Return the list of systemd units the user chose NOT to stop during VM Mode."""
+    path = keep_services_file()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            units: list[str] = []
+            for raw in f:
+                line = raw.split("#", 1)[0].strip()
+                if line and line not in units:
+                    units.append(line)
+            return units
+    except FileNotFoundError:
+        return []
+    except Exception as e:
+        logger.warning(f"Could not read keep-services file {path}: {e}")
+        return []
+
+
+def set_keep_services(services: list[str]) -> bool:
+    """Persist the list of systemd units that must NOT be stopped during VM Mode."""
+    path = keep_services_file()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cleaned = []
+        for s in services:
+            unit = str(s).strip()
+            if unit and unit not in cleaned:
+                cleaned.append(unit)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# Services kept alive during Reims VM Mode (one unit per line)\n")
+            for unit in cleaned:
+                f.write(f"{unit}\n")
+        return True
+    except Exception as e:
+        logger.warning(f"Could not write keep-services file {path}: {e}")
+        return False

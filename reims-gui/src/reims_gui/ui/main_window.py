@@ -23,8 +23,9 @@ from reims_gui.core.models import DoctorHealth, GpuDevice, VmInfo, VmStatus
 from reims_gui.core.updater import SystemUpdater
 from reims_gui.i18n.translator import Translator, t
 from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
-from reims_gui.ui.dialogs.update_dialog import UpdateDialog
+from reims_gui.ui.dialogs.settings_dialog import SettingsDialog
 from reims_gui.ui.dialogs.vm_creation_dialog import VmCreationDialog
+from reims_gui.ui.dialogs.vm_settings_dialog import VmSettingsDialog
 from reims_gui.ui.widgets.doctor_bar import DoctorBar
 from reims_gui.ui.widgets.resource_chart import ResourceMonitorBar
 from reims_gui.ui.widgets.vm_card import VmCard
@@ -99,29 +100,10 @@ class MainWindow(QMainWindow):
 
         header_layout.addStretch()
 
-        # Language Selector
-        self.cmb_lang = QComboBox()
-        self.cmb_lang.addItem("🇧🇷 Português (BR)", "pt_BR")
-        self.cmb_lang.addItem("🇺🇸 English (US)", "en_US")
-        self.cmb_lang.addItem("🇪🇸 Español", "es_ES")
-
-        # Set active index based on current language
-        curr_idx = self.cmb_lang.findData(self.translator.current_language)
-        if isinstance(curr_idx, int) and curr_idx >= 0:
-            self.cmb_lang.setCurrentIndex(curr_idx)
-        self.cmb_lang.currentIndexChanged.connect(self._handle_language_selection)
-        header_layout.addWidget(self.cmb_lang)
-
-        # Refresh Button
-        self.btn_refresh = QPushButton(t("header.refresh"))
-        self.btn_refresh.clicked.connect(self.refresh_data)
-        header_layout.addWidget(self.btn_refresh)
-
-        # Update Button
-        self.btn_update = QPushButton(t("header.check_updates"))
-        self.btn_update.setObjectName("updateBtn")
-        self.btn_update.clicked.connect(self._handle_check_updates)
-        header_layout.addWidget(self.btn_update)
+        # Settings Button
+        self.btn_settings = QPushButton(t("header.settings"))
+        self.btn_settings.clicked.connect(self._handle_settings)
+        header_layout.addWidget(self.btn_settings)
 
         # New VM Button
         self.btn_new_vm = QPushButton(t("header.new_vm"))
@@ -223,6 +205,7 @@ class MainWindow(QMainWindow):
                 on_stop=self._handle_stop_vm,
                 on_view=self._handle_view_vm,
                 on_delete=self._handle_delete_vm,
+                on_settings=self._handle_settings_vm,
             )
             self.cards.append(card)
             row = i // cols
@@ -246,6 +229,28 @@ class MainWindow(QMainWindow):
 
     def _handle_view_vm(self, name: str):
         logger.info(f"Opening view for VM: {name}")
+
+    def _handle_settings_vm(self, name: str):
+        try:
+            current = self.client.get_vm_settings(name)
+            gpus = self.client.list_gpus()
+            vm_match = next((v for v in self.client.list_vms() if v.name == name), None)
+            dlg = VmSettingsDialog(
+                vm_name=name,
+                settings=current,
+                available_gpus=gpus,
+                client=self.client,
+                parent=self,
+                disk_size_gb=vm_match.disk_size_gb if vm_match else None,
+            )
+            if dlg.exec():
+                updated = dlg.get_settings()
+                self.client.update_vm_settings(name, updated)
+                self.refresh_data()
+            elif getattr(dlg, "disk_resized", False):
+                self.refresh_data()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm.actions.settings"), str(e))
 
     def _handle_delete_vm(self, name: str):
         confirm = QMessageBox.question(
@@ -337,30 +342,20 @@ class MainWindow(QMainWindow):
             if creation_dlg.exec():
                 self.refresh_data()
 
-    def _handle_check_updates(self):
-        logger.info("Verificando atualizações no GitHub...")
-        release = self.updater.check_for_updates()
-        if release:
-            dlg = UpdateDialog(release=release, updater=self.updater, parent=self)
-            dlg.exec()
-        else:
-            QMessageBox.information(
-                self,
-                t("update.dialog.up_to_date_title"),
-                t("update.dialog.up_to_date_msg", version=self.updater.current_version),
-            )
-
-    def _handle_language_selection(self, index: int):
-        lang_code = self.cmb_lang.itemData(index)
-        if lang_code:
-            self.translator.set_language(lang_code)
+    def _handle_settings(self):
+        dlg = SettingsDialog(
+            mock=getattr(self.client, "mock", False),
+            updater=self.updater,
+            on_refresh=self.refresh_data,
+            parent=self,
+        )
+        dlg.exec()
 
     def _on_language_changed(self, lang_code: str):
         self.setWindowTitle(t("app.title"))
         self.lbl_brand_title.setText(t("app.title"))
         self.lbl_brand_subtitle.setText(t("app.subtitle"))
-        self.btn_refresh.setText(t("header.refresh"))
-        self.btn_update.setText(t("header.check_updates"))
+        self.btn_settings.setText(t("header.settings"))
         self.btn_new_vm.setText(t("header.new_vm"))
         self.lbl_empty_title.setText(t("vm.empty.title"))
         self.lbl_empty_desc.setText(t("vm.empty.desc"))

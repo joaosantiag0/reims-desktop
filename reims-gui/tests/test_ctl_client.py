@@ -1,5 +1,6 @@
 """Unit tests for ReimsCtlClient and core models."""
 
+import json
 import os
 import subprocess
 import tempfile
@@ -14,6 +15,7 @@ from reims_gui.core.models import (
     GpuDevice,
     GraphicsType,
     NewVmRequest,
+    VmInfo,
     VmStatus,
 )
 
@@ -355,6 +357,180 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertEqual(watch_cmd[2], "/custom/vms/Some-VM/qemu.pid")
         self.assertIn("--pid", watch_cmd)
         self.assertEqual(watch_cmd[watch_cmd.index("--pid") + 1], "4242")
+
+    def test_build_upstream_create_cmd_extended_flags(self):
+        req = NewVmRequest(
+            name="Tahoe-Pro",
+            macos_release="tahoe",
+            cpus=8,
+            memory_mib=16384,
+            disk_size_gb=128,
+            offline_installer=True,
+            graphics="vmware-svga",
+            displays=2,
+            resolution="2560x1440",
+            borderless=True,
+            audio_enabled=False,
+            network_enabled=False,
+            ssh_port=2222,
+            mac_address="52:54:00:11:22:33",
+            logs_enabled=True,
+        )
+        cmd = ctl_client.build_upstream_create_cmd("/usr/bin/reims-ctl", req)
+        for flag in (
+            "--offline",
+            "--graphics",
+            "vmware-svga",
+            "--displays",
+            "2",
+            "--resolution",
+            "2560x1440",
+            "--borderless",
+            "--audio",
+            "--network",
+            "--ssh-port",
+            "2222",
+            "--mac",
+            "52:54:00:11:22:33",
+            "--logs",
+        ):
+            self.assertIn(flag, cmd)
+
+    def test_build_upstream_set_cmd_and_parse_toml(self):
+        from reims_gui.core.models import VmSettings
+
+        data = {
+            "cpus": 6,
+            "memory_mib": 12288,
+            "graphics": "reims-vgpu",
+            "stop_timeout_secs": 45,
+            "extra_args": ["-device", "virtio-rng-pci"],
+            "extra_env": {"REIMS_VGPU_WINDOW": "0"},
+            "display": {
+                "count": 3,
+                "resolution": "3840x2160",
+                "borderless": True,
+                "capture": False,
+            },
+            "gpu": {"name": "RTX 4070"},
+            "audio": {"enabled": True, "backend": "none"},
+            "network": {"enabled": True, "ssh_port": 2222, "mac": "52:54:00:aa:bb:cc"},
+            "logs": {"enabled": True, "level": "debug"},
+            "q35": {"disk_controller": "nvme"},
+        }
+        settings = ctl_client.parse_vm_toml_data(data)
+        self.assertEqual(settings.displays, 3)
+        self.assertFalse(settings.capture)
+        self.assertEqual(settings.audio_backend, "none")
+        self.assertEqual(settings.log_level, "debug")
+        self.assertEqual(settings.mac_address, "52:54:00:aa:bb:cc")
+        self.assertEqual(settings.stop_timeout_secs, 45)
+        self.assertEqual(settings.extra_env, {"REIMS_VGPU_WINDOW": "0"})
+
+        cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        self.assertIn("--displays", cmd)
+        self.assertIn("3", cmd)
+        self.assertIn("--capture", cmd)
+        self.assertIn("--audio-backend", cmd)
+        self.assertIn("none", cmd)
+        self.assertIn("--log-level", cmd)
+        self.assertIn("debug", cmd)
+        self.assertIn("--mac", cmd)
+        self.assertIn("--stop-timeout", cmd)
+        self.assertIn("--extra-args", cmd)
+        self.assertIn("--env", cmd)
+        self.assertIn("REIMS_VGPU_WINDOW=0", cmd)
+
+    def test_mock_maintenance_and_passthrough_methods(self):
+        client = ReimsCtlClient(mock=True)
+        settings = client.get_vm_settings("macOS-Tahoe-Dev")
+        settings.displays = 2
+        settings.capture = False
+        settings.audio_backend = "none"
+        updated = client.update_vm_settings("macOS-Tahoe-Dev", settings)
+        self.assertEqual(updated.displays, 2)
+        self.assertFalse(updated.capture)
+
+        self.assertIn("attached", client.insert_installer("macOS-Tahoe-Dev", "/tmp/BaseSystem.dmg"))
+        self.assertIn("removed", client.eject_installer("macOS-Tahoe-Dev"))
+        self.assertIn("OpenCore", client.update_opencore("macOS-Tahoe-Dev", boot_selection=True))
+        self.assertTrue(client.generate_report("macOS-Tahoe-Dev").endswith(".zip"))
+
+        usbs = client.list_usb_devices("macOS-Tahoe-Dev")
+        self.assertGreaterEqual(len(usbs), 1)
+        client.change_usb_devices("macOS-Tahoe-Dev", add=[usbs[0]["id"]])
+        self.assertTrue(client.list_usb_devices("macOS-Tahoe-Dev")[0]["attached"])
+
+        disks = client.list_host_disks("macOS-Tahoe-Dev")
+        self.assertGreaterEqual(len(disks), 1)
+        client.change_host_disks("macOS-Tahoe-Dev", add=[disks[0]["path"]])
+        self.assertTrue(client.list_host_disks("macOS-Tahoe-Dev")[0]["attached"])
+
+        dls = client.list_downloads()
+        self.assertGreaterEqual(len(dls), 1)
+        client.delete_download(dls[0]["name"])
+        self.assertEqual(len(client.list_downloads()), 0)
+
+    def test_resize_vm_disk_mock(self):
+        client = ReimsCtlClient(mock=True)
+        # macOS-Sequoia-Test is stopped at 80.0 GB by default
+        new_size = client.resize_vm_disk("macOS-Sequoia-Test", add_gb=40)
+        self.assertEqual(new_size, 120.0)
+        vm = next(v for v in client.list_vms() if v.name == "macOS-Sequoia-Test")
+        self.assertEqual(vm.disk_size_gb, 120.0)
+
+        # Target total size works when larger
+        new_size2 = client.resize_vm_disk("macOS-Sequoia-Test", new_size_gb=200)
+        self.assertEqual(new_size2, 200.0)
+
+        # Shrinking is rejected
+        with self.assertRaises(ValueError):
+            client.resize_vm_disk("macOS-Sequoia-Test", new_size_gb=100)
+
+        # Running VM cannot be resized
+        with self.assertRaises(RuntimeError):
+            client.resize_vm_disk("macOS-Tahoe-Dev", add_gb=20)
+
+        # Unknown VM raises FileNotFoundError
+        with self.assertRaises(FileNotFoundError):
+            client.resize_vm_disk("No-Such-VM", add_gb=20)
+
+    def test_resize_vm_disk_real_with_qemu_img(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            disk_file = Path(tmpdir) / "disk.qcow2"
+            disk_file.write_bytes(b"qcow2")
+            cfg_file = Path(tmpdir) / "config.json"
+            cfg_file.write_text(json.dumps({"disk_size_gb": 80.0}), encoding="utf-8")
+
+            client = ReimsCtlClient(binary_path="/usr/bin/reims-ctl", mock=False)
+            client.mock = False
+            vm = VmInfo(
+                name="Tahoe-Test",
+                status=VmStatus.STOPPED,
+                cpus=4,
+                memory_mib=8192,
+                disk_path=str(disk_file),
+                disk_size_gb=80.0,
+            )
+            info_proc = mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"virtual-size": 80 * (1024 ** 3)}),
+                stderr="",
+            )
+            resize_proc = mock.Mock(returncode=0, stdout="Image resized.", stderr="")
+
+            with (
+                mock.patch.object(client, "list_vms", return_value=[vm]),
+                mock.patch("reims_gui.core.ctl_client.shutil.which", return_value="/usr/bin/qemu-img"),
+                mock.patch("reims_gui.core.ctl_client.subprocess.run", side_effect=[info_proc, resize_proc]) as run_mock,
+            ):
+                result = client.resize_vm_disk("Tahoe-Test", add_gb=50)
+
+            self.assertEqual(result, 130.0)
+            self.assertEqual(run_mock.call_count, 2)
+            self.assertEqual(run_mock.call_args_list[1].args[0], ["/usr/bin/qemu-img", "resize", str(disk_file), "+50G"])
+            updated_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.assertEqual(updated_cfg["disk_size_gb"], 130.0)
 
 
 if __name__ == "__main__":

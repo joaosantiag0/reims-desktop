@@ -6,7 +6,12 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+try:
+    import tomllib  # Python 3.11+
+except ImportError:  # pragma: no cover
+    tomllib = None  # type: ignore[assignment]
 
 from reims_gui.core.models import (
     DoctorHealth,
@@ -14,8 +19,10 @@ from reims_gui.core.models import (
     GraphicsType,
     NewVmRequest,
     VmInfo,
+    VmSettings,
     VmStatus,
 )
+from reims_gui.core.vm_network import resolve_vm_ip
 from reims_gui.i18n.translator import t
 
 logger = logging.getLogger(__name__)
@@ -27,6 +34,7 @@ UPSTREAM_HELP_MARKER = "reims-vgpu"
 # GUI release names -> values upstream `create --macos` accepts (a name like
 # "tahoe", or a number: Sequoia is 15, Sonoma is 14, Ventura is 13).
 MACOS_RELEASE_MAP: Dict[str, str] = {
+    "latest": "latest",
     "tahoe": "tahoe",
     "26": "tahoe",
     "sequoia": "15",
@@ -220,6 +228,41 @@ def parse_upstream_show(text: str) -> Dict[str, str]:
     return fields
 
 
+def _read_upstream_network_info(directory: str) -> Tuple[bool, Optional[int], Optional[str]]:
+    """Read network settings (enabled, ssh_port, mac) from `vm.toml` if present."""
+    if not directory:
+        return True, None, None
+    toml_path = os.path.join(directory, "vm.toml")
+    if not os.path.isfile(toml_path):
+        return True, None, None
+    try:
+        if tomllib is not None:
+            with open(toml_path, "rb") as fh:
+                data = tomllib.load(fh)
+            net = data.get("network", {})
+            if not isinstance(net, dict):
+                return True, None, None
+            enabled = bool(net.get("enabled", True))
+            raw_ssh = net.get("ssh_port")
+            ssh_port = int(raw_ssh) if raw_ssh else None
+            mac = str(net.get("mac") or "").strip() or None
+            return enabled, ssh_port, mac
+
+        # Minimal fallback for Python < 3.11 when tomllib is unavailable.
+        text = Path(toml_path).read_text(encoding="utf-8", errors="replace")
+        net_section = re.search(r"(?ms)^\[network\]\s*(.*?)(?:^\[|\Z)", text)
+        block = net_section.group(1) if net_section else ""
+        enabled_m = re.search(r"^\s*enabled\s*=\s*(true|false)\b", block, re.MULTILINE)
+        ssh_m = re.search(r"^\s*ssh_port\s*=\s*(\d+)\b", block, re.MULTILINE)
+        mac_m = re.search(r'^\s*mac\s*=\s*"([^"]+)"', block, re.MULTILINE)
+        enabled = enabled_m.group(1) != "false" if enabled_m else True
+        ssh_port = int(ssh_m.group(1)) if ssh_m and int(ssh_m.group(1)) > 0 else None
+        mac = mac_m.group(1).strip() if mac_m else None
+        return enabled, ssh_port, mac
+    except Exception:
+        return True, None, None
+
+
 def vm_info_from_upstream(item: dict, show_fields: Optional[Dict[str, str]] = None) -> VmInfo:
     """Build a VmInfo from an upstream `list --json` item plus `show` details."""
     state = str(item.get("state", "stopped"))
@@ -234,6 +277,18 @@ def vm_info_from_upstream(item: dict, show_fields: Optional[Dict[str, str]] = No
         gpu = "Auto"
     cpus = int(fields["cpus"]) if fields.get("cpus", "").isdigit() else 4
     memory_mib = _parse_mib(fields.get("memory", "")) or 8192
+    pid = item.get("pid") if status == VmStatus.RUNNING else None
+    net_enabled, ssh_port, mac_addr = _read_upstream_network_info(directory)
+    if not mac_addr and fields.get("mac"):
+        mac_addr = fields.get("mac")
+    ip_address = resolve_vm_ip(
+        is_running=(status == VmStatus.RUNNING),
+        vm_dir=directory or None,
+        mac_address=mac_addr,
+        network_enabled=net_enabled,
+        ssh_port=ssh_port,
+        pid=int(pid) if isinstance(pid, (int, str)) and str(pid).isdigit() else None,
+    )
     return VmInfo(
         name=str(item.get("name", "Unknown")),
         status=status,
@@ -244,28 +299,147 @@ def vm_info_from_upstream(item: dict, show_fields: Optional[Dict[str, str]] = No
         graphics=GraphicsType.VMWARE_SVGA if "vmware" in graphics else GraphicsType.REIMS_VGPU,
         gpu_name=gpu or "Auto",
         macos_version="macOS",
-        pid=item.get("pid") if status == VmStatus.RUNNING else None,
+        ssh_port=ssh_port,
+        pid=pid,
+        ip_address=ip_address,
     )
 
 
 def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
     """Map a NewVmRequest onto upstream `reims-ctl create` flags."""
     cmd = [binary_path, "create", req.name]
+    if req.vm_dir:
+        cmd += ["--dir", str(req.vm_dir)]
     cmd += ["--cpus", str(req.cpus)]
     memory_mib = int(req.memory_mib)
     if memory_mib % 1024 == 0:
         cmd += ["--memory", f"{memory_mib // 1024}G"]
     else:
         cmd += ["--memory", f"{memory_mib}M"]
-    cmd += ["--disk-size", f"{int(req.disk_size_gb)}G"]
-    if req.custom_installer_path:
-        cmd += ["--installer", str(req.custom_installer_path)]
+
+    if req.ipsw:
+        cmd += ["--ipsw", str(req.ipsw)]
     else:
-        macos = MACOS_RELEASE_MAP.get(str(req.macos_release).lower(), "latest")
-        cmd += ["--macos", macos]
+        if req.existing_disk_path:
+            cmd += ["--disk", str(req.existing_disk_path)]
+            if req.disk_mode in ("copy", "in-place"):
+                cmd += ["--disk-mode", req.disk_mode]
+        else:
+            cmd += ["--disk-size", f"{int(req.disk_size_gb)}G"]
+
+        if req.opencore_path:
+            cmd += ["--opencore", str(req.opencore_path)]
+
+        if req.custom_installer_path:
+            cmd += ["--installer", str(req.custom_installer_path)]
+        elif not req.existing_disk_path:
+            raw_rel = str(req.macos_release).strip()
+            macos = MACOS_RELEASE_MAP.get(raw_rel.lower(), raw_rel or "latest")
+            cmd += ["--macos", macos]
+            if req.offline_installer:
+                cmd.append("--offline")
+
+    if req.graphics in ("reims-vgpu", "vmware-svga") and req.graphics != "reims-vgpu":
+        cmd += ["--graphics", req.graphics]
+    if req.displays and int(req.displays) > 1:
+        cmd += ["--displays", str(int(req.displays))]
+    if req.resolution:
+        cmd += ["--resolution", str(req.resolution).strip()]
+    if req.borderless is not None:
+        cmd += ["--borderless", "true" if req.borderless else "false"]
+    if req.audio_enabled is not None:
+        cmd += ["--audio", "true" if req.audio_enabled else "false"]
+    if req.network_enabled is not None:
+        cmd += ["--network", "true" if req.network_enabled else "false"]
+    if req.ssh_port is not None and int(req.ssh_port) > 0:
+        cmd += ["--ssh-port", str(int(req.ssh_port))]
+    if req.mac_address:
+        cmd += ["--mac", str(req.mac_address).strip()]
+    if req.logs_enabled is not None:
+        cmd += ["--logs", "true" if req.logs_enabled else "false"]
     if req.gpu and req.gpu.name and req.gpu.name.lower() != "auto":
         cmd += ["--gpu", req.gpu.name]
     return cmd
+
+
+def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) -> List[str]:
+    """Map a VmSettings instance onto upstream `reims-ctl set` flags."""
+    import shlex
+
+    cmd = [binary_path, "set", name]
+    cmd += ["--cpus", str(max(1, int(settings.cpus)))]
+    mem_mib = max(2048, int(settings.memory_mib))
+    cmd += ["--memory", f"{mem_mib}M"]
+    if settings.graphics in ("reims-vgpu", "vmware-svga"):
+        cmd += ["--graphics", settings.graphics]
+    cmd += ["--gpu", settings.gpu_name.strip() if settings.gpu_name else "auto"]
+    if settings.graphics == "reims-vgpu":
+        cmd += ["--displays", str(max(1, min(4, int(settings.displays))))]
+    if settings.resolution.strip():
+        cmd += ["--resolution", settings.resolution.strip()]
+    cmd += ["--borderless", "true" if settings.borderless else "false"]
+    cmd += ["--capture", "true" if settings.capture else "false"]
+    cmd += ["--audio", "true" if settings.audio_enabled else "false"]
+    if settings.audio_backend:
+        cmd += ["--audio-backend", settings.audio_backend]
+    cmd += ["--network", "true" if settings.network_enabled else "false"]
+    cmd += ["--ssh-port", str(max(0, int(settings.ssh_port or 0)))]
+    if settings.mac_address.strip():
+        cmd += ["--mac", settings.mac_address.strip()]
+    if settings.disk_controller in ("ahci", "nvme", "virtio"):
+        cmd += ["--disk-controller", settings.disk_controller]
+    cmd += ["--logs", "true" if settings.logs_enabled else "false"]
+    if settings.log_level.strip():
+        cmd += ["--log-level", settings.log_level.strip()]
+    cmd += ["--stop-timeout", str(max(0, int(settings.stop_timeout_secs)))]
+    if settings.extra_args is not None:
+        # Validate quoting locally before passing to CLI.
+        shlex.split(settings.extra_args)
+        cmd += ["--extra-args", settings.extra_args.strip()]
+    for key, val in settings.extra_env.items():
+        k = key.strip()
+        if k:
+            cmd += ["--env", f"{k}={val}"]
+    return cmd
+
+
+def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmSettings:
+    """Parse a loaded `vm.toml` dictionary into a VmSettings object."""
+    display = data.get("display", {})
+    gpu = data.get("gpu", {})
+    audio = data.get("audio", {})
+    network = data.get("network", {})
+    logs = data.get("logs", {})
+    q35 = data.get("q35", {})
+    raw_extra_args = data.get("extra_args") or []
+    if isinstance(raw_extra_args, list):
+        import shlex
+        extra_args_str = " ".join(shlex.quote(str(x)) for x in raw_extra_args)
+    else:
+        extra_args_str = str(raw_extra_args)
+    raw_env = data.get("extra_env") or {}
+    extra_env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
+    return VmSettings(
+        cpus=int(data.get("cpus", vm.cpus if vm else 4)),
+        memory_mib=int(data.get("memory_mib", vm.memory_mib if vm else 8192)),
+        graphics=str(data.get("graphics", vm.graphics.value if vm else "reims-vgpu")),
+        gpu_name=gpu.get("name") or None,
+        displays=int(display.get("count", 1) or 1),
+        resolution=str(display.get("resolution", "1920x1080")),
+        borderless=bool(display.get("borderless", False)),
+        capture=bool(display.get("capture", True)),
+        audio_enabled=bool(audio.get("enabled", True)),
+        audio_backend=str(audio.get("backend") or "auto"),
+        network_enabled=bool(network.get("enabled", True)),
+        ssh_port=int(network.get("ssh_port", 0) or 0),
+        mac_address=str(network.get("mac", "")),
+        disk_controller=str(q35.get("disk_controller", "ahci")),
+        logs_enabled=bool(logs.get("enabled", False)),
+        log_level=str(logs.get("level", "info")),
+        stop_timeout_secs=int(data.get("stop_timeout_secs", 90)),
+        extra_args=extra_args_str,
+        extra_env=extra_env,
+    )
 
 
 class ReimsCtlClient:
@@ -301,6 +475,7 @@ class ReimsCtlClient:
                 macos_version="macOS 26 Tahoe",
                 ssh_port=2222,
                 pid=14230,
+                ip_address="10.0.2.15 (NAT)",
             ),
             VmInfo(
                 name="macOS-Sequoia-Test",
@@ -318,6 +493,26 @@ class ReimsCtlClient:
         self._mock_gpus: List[GpuDevice] = [
             GpuDevice(name="NVIDIA GeForce RTX 4070", vendor_id=0x10DE, device_id=0x2786, is_default=True),
             GpuDevice(name="AMD Radeon 780M (RADV)", vendor_id=0x1002, device_id=0x15BF, is_default=False),
+        ]
+        self._mock_settings: Dict[str, VmSettings] = {
+            vm.name: VmSettings(
+                cpus=vm.cpus,
+                memory_mib=vm.memory_mib,
+                graphics=vm.graphics.value,
+                gpu_name=vm.gpu_name,
+                ssh_port=vm.ssh_port or 0,
+            )
+            for vm in self._mock_vms
+        }
+        self._mock_usb: List[Dict[str, Any]] = [
+            {"id": "046d:c52b", "port": "1-2", "name": "Logitech Unifying Receiver", "attached": False},
+            {"id": "1050:0407", "port": "3-1", "name": "YubiKey 5C NFC", "attached": False},
+        ]
+        self._mock_disks: List[Dict[str, Any]] = [
+            {"path": "/dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB", "name": "Samsung SSD 980 PRO 1TB", "attached": False},
+        ]
+        self._mock_downloads: List[Dict[str, Any]] = [
+            {"name": "tahoe-26.0", "size": "1.2 GB", "what": "macOS 26 Tahoe Recovery"},
         ]
 
     def is_available(self) -> bool:
@@ -454,17 +649,44 @@ class ReimsCtlClient:
 
             gpu_val = config.get("gpu")
             macos_rel = str(config.get("macos_release", "Tahoe")).capitalize()
+            vm_name = item.get("name", "Unknown")
+            disk_path = config.get("disk", "")
+            vm_dir = os.path.dirname(disk_path) if disk_path else os.path.expanduser(f"~/.local/share/reims-ctl/vms/{vm_name}")
+            pid_val: Optional[int] = None
+            if status == VmStatus.RUNNING:
+                pid_file = os.path.join(vm_dir, "pid.txt")
+                if os.path.isfile(pid_file):
+                    try:
+                        raw_pid = Path(pid_file).read_text(encoding="utf-8").strip()
+                        if raw_pid.isdigit():
+                            pid_val = int(raw_pid)
+                    except OSError:
+                        pass
+            raw_ssh = config.get("ssh_port")
+            ssh_port = int(raw_ssh) if raw_ssh else None
+            net_enabled = bool(config.get("network_enabled", True))
+            ip_address = resolve_vm_ip(
+                is_running=(status == VmStatus.RUNNING),
+                vm_dir=vm_dir,
+                mac_address=config.get("mac"),
+                network_enabled=net_enabled,
+                ssh_port=ssh_port,
+                pid=pid_val,
+            )
             vms.append(
                 VmInfo(
-                    name=item.get("name", "Unknown"),
+                    name=vm_name,
                     status=status,
                     cpus=config.get("cpus", 4),
                     memory_mib=config.get("memory_mib", 8192),
-                    disk_path=config.get("disk", ""),
+                    disk_path=disk_path,
                     disk_size_gb=disk_size,
                     graphics=GraphicsType.REIMS_VGPU if config.get("graphics") == "ReimsVgpu" else GraphicsType.VMWARE_SVGA,
                     gpu_name=gpu_val,
                     macos_version=f"macOS {macos_rel}",
+                    ssh_port=ssh_port,
+                    pid=pid_val,
+                    ip_address=ip_address,
                 )
             )
         return vms
@@ -475,6 +697,7 @@ class ReimsCtlClient:
                 if vm.name == name:
                     vm.status = VmStatus.RUNNING
                     vm.pid = 9999
+                    vm.ip_address = "10.0.2.15 (NAT)"
                     return True
             return False
 
@@ -550,21 +773,24 @@ class ReimsCtlClient:
             resume_desktop_after_vm()
             return False
 
-    def stop_vm(self, name: str, force: bool = False) -> bool:
+    def stop_vm(self, name: str, force: bool = False, timeout: Optional[int] = None) -> bool:
         if self.mock:
             for vm in self._mock_vms:
                 if vm.name == name:
                     vm.status = VmStatus.STOPPED
                     vm.pid = None
+                    vm.ip_address = None
                     return True
             return False
 
         cmd = [self.binary_path, "stop", name]
         if force:
             cmd.append("--force")
+        if timeout is not None and self.backend == "upstream":
+            cmd.extend(["--timeout", str(max(0, int(timeout)))])
         try:
-            timeout = 10 if self.backend == "desktop" else 120
-            subprocess.run(cmd, check=True, timeout=timeout)
+            wait_timeout = 10 if self.backend == "desktop" else max(120, (int(timeout) + 30) if timeout else 120)
+            subprocess.run(cmd, check=True, timeout=wait_timeout)
             self._show_cache.pop(name, None)
             # VM mode: bring the desktop back once the guest is gone.
             resume_desktop_after_vm()
@@ -683,15 +909,368 @@ class ReimsCtlClient:
                 progress_callback(0, t("wizard.creation.step_error", err=str(e)), str(e))
             return False
 
-    def delete_vm(self, name: str) -> bool:
+    def delete_vm(self, name: str, keep_files: bool = False) -> bool:
         if self.mock:
             self._mock_vms = [v for v in self._mock_vms if v.name != name]
+            self._mock_settings.pop(name, None)
             return True
 
         try:
-            subprocess.run([self.binary_path, "delete", name, "--yes"], check=True, timeout=10)
+            cmd = [self.binary_path, "delete", name, "--yes"]
+            if keep_files and self.backend == "upstream":
+                cmd.append("--keep-files")
+            subprocess.run(cmd, check=True, timeout=10)
             self._show_cache.pop(name, None)
             return True
         except Exception as e:
             logger.error(f"Failed to delete VM {name}: {e}")
             return False
+
+    def _vm_toml_path(self, name: str) -> Path:
+        return Path.home() / ".local" / "share" / "reims-ctl" / "vms" / name / "vm.toml"
+
+    def get_vm_settings(self, name: str) -> VmSettings:
+        if self.mock:
+            if name in self._mock_settings:
+                return self._mock_settings[name]
+            vm = next((v for v in self._mock_vms if v.name == name), None)
+            if vm is None:
+                raise FileNotFoundError(f"VM '{name}' not found")
+            s = VmSettings(
+                cpus=vm.cpus,
+                memory_mib=vm.memory_mib,
+                graphics=vm.graphics.value,
+                gpu_name=vm.gpu_name,
+                ssh_port=vm.ssh_port or 0,
+            )
+            self._mock_settings[name] = s
+            return s
+
+        toml_path = self._vm_toml_path(name)
+        if not toml_path.is_file() or tomllib is None:
+            vm = next((v for v in self.list_vms() if v.name == name), None)
+            if vm is None:
+                raise FileNotFoundError(f"vm.toml not found for {name}")
+            return VmSettings(
+                cpus=vm.cpus,
+                memory_mib=vm.memory_mib,
+                graphics=vm.graphics.value,
+                gpu_name=vm.gpu_name,
+                ssh_port=vm.ssh_port or 0,
+            )
+        data = tomllib.loads(toml_path.read_text(encoding="utf-8", errors="ignore"))
+        vm = next((v for v in self.list_vms() if v.name == name), None)
+        return parse_vm_toml_data(data, vm=vm)
+
+    def update_vm_settings(self, name: str, settings: VmSettings) -> VmSettings:
+        if self.mock:
+            self._mock_settings[name] = settings
+            for vm in self._mock_vms:
+                if vm.name == name:
+                    vm.cpus = settings.cpus
+                    vm.memory_mib = settings.memory_mib
+                    vm.graphics = (
+                        GraphicsType.VMWARE_SVGA
+                        if settings.graphics == "vmware-svga"
+                        else GraphicsType.REIMS_VGPU
+                    )
+                    vm.gpu_name = settings.gpu_name
+                    vm.ssh_port = settings.ssh_port or None
+            return settings
+
+        cmd = build_upstream_set_cmd(self.binary_path, name, settings)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "reims-ctl set failed").strip()
+            raise RuntimeError(err)
+        self._show_cache.pop(name, None)
+        return self.get_vm_settings(name)
+
+    def insert_installer(self, name: str, path: str) -> str:
+        if self.mock:
+            return f"{name}: {path} attached for the next start"
+        res = subprocess.run(
+            [self.binary_path, "insert", name, path],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl insert failed").strip())
+        return (res.stdout or "").strip()
+
+    def eject_installer(self, name: str) -> str:
+        if self.mock:
+            return f"{name}: installer removed"
+        res = subprocess.run(
+            [self.binary_path, "eject", name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl eject failed").strip())
+        return (res.stdout or "").strip()
+
+    def update_opencore(self, name: str, boot_selection: Optional[bool] = None) -> str:
+        if self.mock:
+            return f"{name}: OpenCore updated"
+        cmd = [self.binary_path, "update-opencore", name]
+        if boot_selection is not None:
+            cmd.extend(["--boot-selection", "true" if boot_selection else "false"])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl update-opencore failed").strip())
+        return (res.stdout or "").strip()
+
+    def list_usb_devices(self, vm_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        if self.mock:
+            return list(self._mock_usb)
+        cmd = [self.binary_path, "usb"] + ([vm_name] if vm_name else [])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        if res.returncode != 0:
+            return []
+        devices: List[Dict[str, Any]] = []
+        for raw in res.stdout.splitlines():
+            m = re.match(r"^\s*\d+\.\s+(?:(\[[^\]]+\])\s+)?(.+?)\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})(?:\s+(\S+))?", raw)
+            if m:
+                devices.append({
+                    "id": m.group(3),
+                    "name": m.group(2).strip(),
+                    "port": m.group(4) or "",
+                    "attached": bool(m.group(1)),
+                })
+        return devices
+
+    def change_usb_devices(
+        self,
+        vm_name: str,
+        add: Optional[List[str]] = None,
+        remove: Optional[List[str]] = None,
+    ) -> str:
+        if self.mock:
+            add_set = set(add or [])
+            rem_set = set(remove or [])
+            for d in self._mock_usb:
+                if d["id"] in add_set:
+                    d["attached"] = True
+                if d["id"] in rem_set:
+                    d["attached"] = False
+            return f"{vm_name}: USB devices updated"
+        cmd = [self.binary_path, "usb", vm_name]
+        for dev in add or []:
+            cmd.extend(["--add", dev])
+        for dev in remove or []:
+            cmd.extend(["--remove", dev])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl usb failed").strip())
+        return (res.stdout or "").strip()
+
+    def list_host_disks(self, vm_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        if self.mock:
+            return list(self._mock_disks)
+        cmd = [self.binary_path, "disks"] + ([vm_name] if vm_name else [])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        if res.returncode != 0:
+            return []
+        disks: List[Dict[str, Any]] = []
+        for raw in res.stdout.splitlines():
+            m = re.match(r"^\s*\d+\.\s+(?:(\[[^\]]+\])\s+)?(.+?)\s+(/dev/\S+)", raw)
+            if m:
+                disks.append({
+                    "path": m.group(3),
+                    "name": m.group(2).strip(),
+                    "attached": bool(m.group(1)),
+                })
+        return disks
+
+    def change_host_disks(
+        self,
+        vm_name: str,
+        add: Optional[List[str]] = None,
+        remove: Optional[List[str]] = None,
+    ) -> str:
+        if self.mock:
+            add_set = set(add or [])
+            rem_set = set(remove or [])
+            for d in self._mock_disks:
+                if d["path"] in add_set:
+                    d["attached"] = True
+                if d["path"] in rem_set:
+                    d["attached"] = False
+            return f"{vm_name}: host disks updated"
+        cmd = [self.binary_path, "disks", vm_name]
+        for disk in add or []:
+            cmd.extend(["--add", disk])
+        for disk in remove or []:
+            cmd.extend(["--remove", disk])
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl disks failed").strip())
+        return (res.stdout or "").strip()
+
+    def list_downloads(self) -> List[Dict[str, str]]:
+        if self.mock:
+            return list(self._mock_downloads)
+        res = subprocess.run([self.binary_path, "downloads"], capture_output=True, text=True, timeout=10)
+        if res.returncode != 0:
+            return []
+        items: List[Dict[str, str]] = []
+        for raw in res.stdout.splitlines():
+            line = raw.strip()
+            if not line or line.startswith("NAME") or line.startswith("Nothing") or "reims-ctl downloads" in line:
+                continue
+            parts = re.split(r"\s{2,}", line, maxsplit=2)
+            if len(parts) >= 2:
+                items.append({
+                    "name": parts[0],
+                    "size": parts[1],
+                    "what": parts[2] if len(parts) > 2 else "",
+                })
+        return items
+
+    def delete_download(self, name: str) -> str:
+        if self.mock:
+            self._mock_downloads = [d for d in self._mock_downloads if d["name"] != name]
+            return f"Deleted {name}"
+        res = subprocess.run(
+            [self.binary_path, "downloads", "delete", name, "--yes"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl downloads delete failed").strip())
+        return (res.stdout or "").strip()
+
+    def generate_report(self, name: str) -> str:
+        if self.mock:
+            return f"/home/user/Downloads/reims-report-{name}.zip"
+        res = subprocess.run(
+            [self.binary_path, "report", name],
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl report failed").strip())
+        out = (res.stdout or "").strip()
+        for line in out.splitlines():
+            if line.startswith("wrote "):
+                return line[len("wrote "):].strip()
+        return out
+
+    def resize_vm_disk(
+        self,
+        name: str,
+        add_gb: Optional[int] = None,
+        new_size_gb: Optional[int] = None,
+    ) -> float:
+        """Expand a stopped VM's virtual QCOW2 disk via `qemu-img resize`.
+
+        Exactly one of `add_gb` (incremental GB to add) or `new_size_gb`
+        (target total size in GB) must be provided and positive. Shrinking
+        is rejected to avoid filesystem/APFS corruption.
+        """
+        if (add_gb is None) == (new_size_gb is None):
+            raise ValueError("Provide exactly one of add_gb or new_size_gb")
+
+        if add_gb is not None:
+            if int(add_gb) <= 0:
+                raise ValueError("add_gb must be greater than 0")
+            add_gb = int(add_gb)
+
+        if new_size_gb is not None:
+            if int(new_size_gb) <= 0:
+                raise ValueError("new_size_gb must be greater than 0")
+            new_size_gb = int(new_size_gb)
+
+        vms = self.list_vms()
+        vm = next((v for v in vms if v.name == name), None)
+        if vm is None:
+            raise FileNotFoundError(f"VM '{name}' not found")
+        if vm.status == VmStatus.RUNNING:
+            raise RuntimeError(
+                f"Cannot resize disk while VM '{name}' is running. Stop the VM first."
+            )
+
+        if self.mock:
+            current_gb = float(vm.disk_size_gb or 64.0)
+            if add_gb is not None:
+                target_gb = round(current_gb + float(add_gb), 1)
+            else:
+                assert new_size_gb is not None
+                if float(new_size_gb) <= current_gb:
+                    raise ValueError(
+                        f"New disk size ({new_size_gb} GB) must be greater than current size ({current_gb:.0f} GB)"
+                    )
+                target_gb = float(new_size_gb)
+            vm.disk_size_gb = target_gb
+            return target_gb
+
+        disk_path = vm.disk_path
+        if not disk_path or not os.path.isfile(disk_path):
+            fallback = os.path.expanduser(f"~/.local/share/reims-ctl/vms/{name}/disk.qcow2")
+            if os.path.isfile(fallback):
+                disk_path = fallback
+            else:
+                raise FileNotFoundError(f"Virtual disk not found for VM '{name}'")
+
+        qemu_img = shutil.which("qemu-img")
+        if not qemu_img and os.path.isfile("/usr/bin/qemu-img"):
+            qemu_img = "/usr/bin/qemu-img"
+        if not qemu_img:
+            raise RuntimeError("qemu-img binary not found")
+
+        info_res = subprocess.run(
+            [qemu_img, "info", "--output=json", disk_path],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if info_res.returncode != 0:
+            err = (info_res.stderr or info_res.stdout or "qemu-img info failed").strip()
+            raise RuntimeError(err)
+
+        try:
+            info_data = json.loads(info_res.stdout or "{}")
+            virtual_bytes = int(info_data["virtual-size"])
+        except Exception as e:
+            raise RuntimeError(f"Failed to parse qemu-img info output: {e}") from e
+
+        current_gb = virtual_bytes / float(1024 ** 3)
+        if add_gb is not None:
+            size_arg = f"+{add_gb}G"
+            target_gb = round(current_gb + float(add_gb), 1)
+        else:
+            assert new_size_gb is not None
+            if float(new_size_gb) <= current_gb:
+                raise ValueError(
+                    f"New disk size ({new_size_gb} GB) must be greater than current size ({current_gb:.1f} GB)"
+                )
+            size_arg = f"{new_size_gb}G"
+            target_gb = float(new_size_gb)
+
+        resize_res = subprocess.run(
+            [qemu_img, "resize", disk_path, size_arg],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if resize_res.returncode != 0:
+            err = (resize_res.stderr or resize_res.stdout or "qemu-img resize failed").strip()
+            raise RuntimeError(err)
+
+        config_path = os.path.join(os.path.dirname(disk_path), "config.json")
+        if os.path.isfile(config_path):
+            try:
+                cfg = json.loads(Path(config_path).read_text(encoding="utf-8"))
+                if isinstance(cfg, dict) and "disk_size_gb" in cfg:
+                    cfg["disk_size_gb"] = target_gb
+                    Path(config_path).write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            except Exception as e:
+                logger.warning(f"Could not update config.json disk_size_gb for {name}: {e}")
+
+        self._show_cache.pop(name, None)
+        return target_gb

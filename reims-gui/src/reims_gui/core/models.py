@@ -1,7 +1,7 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 
 class VmStatus(str, Enum):
@@ -42,6 +42,7 @@ class VmInfo:
     macos_version: str = "macOS 26 Tahoe"
     ssh_port: Optional[int] = None
     pid: Optional[int] = None
+    ip_address: Optional[str] = None
 
     @property
     def memory_gib(self) -> float:
@@ -66,6 +67,29 @@ class DoctorHealth:
 
 
 @dataclass
+class VmSettings:
+    cpus: int = 4
+    memory_mib: int = 8192
+    graphics: str = "reims-vgpu"
+    gpu_name: Optional[str] = None
+    displays: int = 1
+    resolution: str = "1920x1080"
+    borderless: bool = False
+    capture: bool = True
+    audio_enabled: bool = True
+    audio_backend: str = "auto"
+    network_enabled: bool = True
+    ssh_port: int = 0
+    mac_address: str = ""
+    disk_controller: str = "ahci"
+    logs_enabled: bool = False
+    log_level: str = "info"
+    stop_timeout_secs: int = 90
+    extra_args: str = ""
+    extra_env: Dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 class NewVmRequest:
     name: str
     macos_release: str
@@ -75,3 +99,18 @@ class NewVmRequest:
     gpu: Optional[GpuDevice] = None
     use_online_installer: bool = True
     custom_installer_path: Optional[str] = None
+    offline_installer: bool = False
+    existing_disk_path: Optional[str] = None
+    disk_mode: str = "copy"
+    opencore_path: Optional[str] = None
+    ipsw: Optional[str] = None
+    vm_dir: Optional[str] = None
+    graphics: str = "reims-vgpu"
+    displays: int = 1
+    resolution: Optional[str] = None
+    borderless: Optional[bool] = None
+    audio_enabled: Optional[bool] = None
+    network_enabled: Optional[bool] = None
+    ssh_port: Optional[int] = None
+    mac_address: Optional[str] = None
+    logs_enabled: Optional[bool] = None

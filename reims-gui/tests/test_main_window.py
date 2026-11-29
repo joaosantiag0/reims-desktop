@@ -61,6 +61,46 @@ class TestMainWindow(unittest.TestCase):
         if hasattr(window, "close"):
             window.close()
 
+    def test_vm_settings_dialog_roundtrip(self):
+        from reims_gui.ui.dialogs.vm_settings_dialog import VmSettingsDialog
+        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
+            app = QtWidgets.QApplication.instance()
+            if not app:
+                app = QtWidgets.QApplication([])
+
+        client = ReimsCtlClient(mock=True)
+        settings = client.get_vm_settings("macOS-Tahoe-Dev")
+        dlg = VmSettingsDialog(
+            vm_name="macOS-Tahoe-Dev",
+            settings=settings,
+            available_gpus=client.list_gpus(),
+            client=client,
+        )
+        result = dlg.get_settings()
+        self.assertEqual(result.cpus, settings.cpus)
+        self.assertEqual(result.displays, settings.displays)
+        if hasattr(dlg, "close"):
+            dlg.close()
+
+    def test_new_vm_dialog_advanced_accordion_toggle(self):
+        from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
+        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
+            app = QtWidgets.QApplication.instance()
+            if not app:
+                app = QtWidgets.QApplication([])
+
+        client = ReimsCtlClient(mock=True)
+        dlg = NewVmDialog(available_gpus=client.list_gpus())
+        self.assertFalse(dlg._advanced_open)
+        dlg._toggle_advanced()
+        self.assertTrue(dlg._advanced_open)
+        dlg._toggle_advanced()
+        self.assertFalse(dlg._advanced_open)
+        if hasattr(dlg, "close"):
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

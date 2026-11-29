@@ -65,6 +65,13 @@ class TestPrefs(PrefsEnvTestCase):
             f.write("not json{")
         self.assertEqual(prefs.load_prefs(), {})
 
+    def test_keep_services_roundtrip_and_dedup(self):
+        self.assertEqual(prefs.get_keep_services(), [])
+        ok = prefs.set_keep_services(["bluetooth.service", "cups.service", "bluetooth.service", " "])
+        self.assertTrue(ok)
+        self.assertEqual(prefs.get_keep_services(), ["bluetooth.service", "cups.service"])
+        self.assertIn("ssh.service", prefs.PROTECTED_VM_SERVICES)
+
 
 if __name__ == "__main__":
     unittest.main()

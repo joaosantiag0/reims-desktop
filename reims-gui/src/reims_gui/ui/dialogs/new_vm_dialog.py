@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import List, Optional, Tuple
 
 from reims_gui.qt_compat import Qt, QtWidgets
+QCheckBox = QtWidgets.QCheckBox
 QComboBox = QtWidgets.QComboBox
 QDialog = QtWidgets.QDialog
 QFormLayout = QtWidgets.QFormLayout
@@ -9,9 +10,11 @@ QHBoxLayout = QtWidgets.QHBoxLayout
 QLabel = QtWidgets.QLabel
 QLineEdit = QtWidgets.QLineEdit
 QPushButton = QtWidgets.QPushButton
+QScrollArea = QtWidgets.QScrollArea
 QSlider = QtWidgets.QSlider
 QSpinBox = QtWidgets.QSpinBox
 QVBoxLayout = QtWidgets.QVBoxLayout
+QWidget = QtWidgets.QWidget
 
 from reims_gui.core.models import GpuDevice, NewVmRequest
 from reims_gui.core.system_stats import SystemStatsSampler
@@ -56,6 +59,7 @@ class NewVmDialog(QDialog):
         self._init_ui()
 
     def _init_ui(self):
+        self._advanced_open = False
         layout = QVBoxLayout(self)
         layout.setSpacing(16)
         layout.setContentsMargins(20, 20, 20, 20)
@@ -81,8 +85,14 @@ class NewVmDialog(QDialog):
             "macOS 26 Tahoe (Mais Recente)",
             "macOS 15 Sequoia",
             "macOS 14 Sonoma",
+            "macOS 13 Ventura",
         ])
         form.addRow(t("wizard.field.release"), self.cmb_version)
+
+        # Offline installer
+        self.chk_offline = QCheckBox(t("wizard.field.offline"))
+        self.chk_offline.setChecked(False)
+        form.addRow("", self.chk_offline)
 
         # CPU Cores
         cpu_layout = QHBoxLayout()
@@ -126,7 +136,74 @@ class NewVmDialog(QDialog):
             self.cmb_gpu.addItem("Auto / Lavapipe")
         form.addRow(t("wizard.field.gpu"), self.cmb_gpu)
 
+        # Graphics / Displays / Resolution / Network / Audio / SSH
+        self.cmb_graphics = QComboBox()
+        self.cmb_graphics.addItem("reims-vgpu (Vulkan)", "reims-vgpu")
+        self.cmb_graphics.addItem("vmware-svga", "vmware-svga")
+        form.addRow(t("vm_settings.graphics"), self.cmb_graphics)
+
+        self.spin_displays = QSpinBox()
+        self.spin_displays.setRange(1, 4)
+        self.spin_displays.setValue(1)
+        form.addRow(t("vm_settings.displays"), self.spin_displays)
+
+        self.txt_resolution = QLineEdit()
+        self.txt_resolution.setText("1920x1080")
+        form.addRow(t("vm_settings.resolution"), self.txt_resolution)
+
+        self.chk_borderless = QCheckBox(t("vm_settings.borderless"))
+        self.chk_borderless.setChecked(False)
+        form.addRow("", self.chk_borderless)
+
+        self.chk_audio = QCheckBox(t("vm_settings.audio_enabled"))
+        self.chk_audio.setChecked(True)
+        form.addRow("", self.chk_audio)
+
+        self.chk_network = QCheckBox(t("vm_settings.network_enabled"))
+        self.chk_network.setChecked(True)
+        form.addRow("", self.chk_network)
+
+        self.spin_ssh = QSpinBox()
+        self.spin_ssh.setRange(0, 65535)
+        self.spin_ssh.setValue(0)
+        form.addRow(t("vm_settings.ssh_port"), self.spin_ssh)
+
         layout.addLayout(form)
+
+        # Collapsible Advanced accordion
+        self.btn_advanced = QPushButton(t("wizard.advanced.show"))
+        self.btn_advanced.setStyleSheet(
+            "text-align: left; padding: 6px 10px; background-color: #1E293B; "
+            "border: 1px solid #334155; border-radius: 6px; font-weight: 600;"
+        )
+        self.btn_advanced.clicked.connect(self._toggle_advanced)
+        layout.addWidget(self.btn_advanced)
+
+        self.advanced_container = QWidget()
+        adv_form = QFormLayout(self.advanced_container)
+        adv_form.setVerticalSpacing(12)
+        adv_form.setHorizontalSpacing(16)
+        adv_form.setContentsMargins(8, 6, 8, 6)
+
+        self.txt_installer = QLineEdit()
+        self.txt_installer.setPlaceholderText("/path/to/BaseSystem.dmg")
+        adv_form.addRow(t("wizard.field.custom_installer"), self.txt_installer)
+
+        self.txt_existing_disk = QLineEdit()
+        self.txt_existing_disk.setPlaceholderText("/path/to/disk.qcow2")
+        adv_form.addRow(t("wizard.field.existing_disk"), self.txt_existing_disk)
+
+        self.cmb_disk_mode = QComboBox()
+        self.cmb_disk_mode.addItem("copy", "copy")
+        self.cmb_disk_mode.addItem("in-place", "in-place")
+        adv_form.addRow(t("wizard.field.disk_mode"), self.cmb_disk_mode)
+
+        self.txt_mac = QLineEdit()
+        self.txt_mac.setPlaceholderText("52:54:00:12:34:56")
+        adv_form.addRow(t("vm_settings.mac_address"), self.txt_mac)
+
+        self.advanced_container.setVisible(False)
+        layout.addWidget(self.advanced_container)
 
         # Buttons
         btn_layout = QHBoxLayout()
@@ -144,6 +221,15 @@ class NewVmDialog(QDialog):
 
         layout.addLayout(btn_layout)
 
+    def _toggle_advanced(self):
+        self._advanced_open = not self._advanced_open
+        self.advanced_container.setVisible(self._advanced_open)
+        self.btn_advanced.setText(
+            t("wizard.advanced.hide") if self._advanced_open else t("wizard.advanced.show")
+        )
+        if hasattr(self, "adjustSize"):
+            self.adjustSize()
+
     def get_request(self) -> NewVmRequest:
         selected_gpu = self.cmb_gpu.currentData()
         # Parse version string
@@ -152,8 +238,17 @@ class NewVmDialog(QDialog):
             release_id = "tahoe"
         elif "15" in ver_text or "Sequoia" in ver_text:
             release_id = "sequoia"
+        elif "13" in ver_text or "Ventura" in ver_text:
+            release_id = "ventura"
         else:
             release_id = "sonoma"
+
+        gfx_data = self.cmb_graphics.currentData() if hasattr(self.cmb_graphics, "currentData") else "reims-vgpu"
+        disk_mode_data = self.cmb_disk_mode.currentData() if hasattr(self.cmb_disk_mode, "currentData") else "copy"
+        installer_txt = (self.txt_installer.text() or "").strip()
+        disk_txt = (self.txt_existing_disk.text() or "").strip()
+        res_txt = (self.txt_resolution.text() or "").strip()
+        mac_txt = (self.txt_mac.text() or "").strip()
 
         return NewVmRequest(
             name=self.txt_name.text().strip() or "macOS-VM",
@@ -162,5 +257,17 @@ class NewVmDialog(QDialog):
             memory_mib=self.slider_ram.value() * 1024,
             disk_size_gb=self.spin_disk.value(),
             gpu=selected_gpu if isinstance(selected_gpu, GpuDevice) else None,
-            use_online_installer=True,
+            use_online_installer=not bool(self.chk_offline.isChecked()),
+            custom_installer_path=installer_txt or None,
+            offline_installer=bool(self.chk_offline.isChecked()),
+            existing_disk_path=disk_txt or None,
+            disk_mode=str(disk_mode_data or "copy"),
+            graphics=str(gfx_data or "reims-vgpu"),
+            displays=int(self.spin_displays.value()),
+            resolution=res_txt or None,
+            borderless=bool(self.chk_borderless.isChecked()),
+            audio_enabled=bool(self.chk_audio.isChecked()),
+            network_enabled=bool(self.chk_network.isChecked()),
+            ssh_port=int(self.spin_ssh.value()),
+            mac_address=mac_txt or None,
         )

@@ -59,6 +59,11 @@ if not QT_BACKEND:
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             self.text = _MockStr("")
             self.val = 0
+            self._checked = False
+        def setChecked(self, checked: bool) -> None:
+            self._checked = bool(checked)
+        def isChecked(self) -> bool:
+            return self._checked
         def setValue(self, val: int) -> None:
             self.val = val
         def value(self) -> int:
@@ -126,6 +131,8 @@ if not QT_BACKEND:
         QSpinBox = _MockQtObject
         QSlider = _MockQtObject
         QComboBox = _MockQtObject
+        QTabWidget = _MockQtObject
+        QGroupBox = _MockQtObject
         QMessageBox = _MockQtObject
         QProgressBar = _MockQtObject
         QTextEdit = _MockQtObject

@@ -24,6 +24,7 @@ class VmCard(QFrame):
         on_stop: Callable[[str], None],
         on_view: Callable[[str], None],
         on_delete: Callable[[str], None],
+        on_settings: Optional[Callable[[str], None]] = None,
         parent=None,
     ):
         super().__init__(parent)
@@ -32,6 +33,7 @@ class VmCard(QFrame):
         self.on_stop = on_stop
         self.on_view = on_view
         self.on_delete = on_delete
+        self.on_settings = on_settings
 
         self.setObjectName("vmCard")
         self._init_ui()
@@ -81,12 +83,19 @@ class VmCard(QFrame):
         self.lbl_disk_val = QLabel()
         self.lbl_disk_val.setProperty("class", "spec-value")
 
+        self.lbl_ip_title = QLabel(t("vm.specs.ip"))
+        self.lbl_ip_title.setProperty("class", "spec-label")
+        self.lbl_ip_val = QLabel()
+        self.lbl_ip_val.setProperty("class", "spec-value")
+
         grid.addWidget(self.lbl_cpu_title, 0, 0)
         grid.addWidget(self.lbl_cpu_val, 1, 0)
         grid.addWidget(self.lbl_mem_title, 0, 1)
         grid.addWidget(self.lbl_mem_val, 1, 1)
         grid.addWidget(self.lbl_disk_title, 0, 2)
         grid.addWidget(self.lbl_disk_val, 1, 2)
+        grid.addWidget(self.lbl_ip_title, 0, 3)
+        grid.addWidget(self.lbl_ip_val, 1, 3)
 
         main_layout.addWidget(spec_box)
 
@@ -101,6 +110,10 @@ class VmCard(QFrame):
         self.btn_view = QPushButton(t("vm.actions.view"))
         self.btn_view.clicked.connect(lambda: self.on_view(self.vm.name))
         actions_row.addWidget(self.btn_view)
+
+        self.btn_settings = QPushButton(t("vm.actions.settings"))
+        self.btn_settings.clicked.connect(lambda: self.on_settings(self.vm.name) if self.on_settings else None)
+        actions_row.addWidget(self.btn_settings)
 
         self.btn_delete = QPushButton(t("vm.actions.delete"))
         self.btn_delete.setObjectName("dangerBtn")
@@ -119,6 +132,7 @@ class VmCard(QFrame):
         self.lbl_mem_val.setText(f"{vm.memory_gib} GB")
         disk_str = f"{vm.disk_size_gb:.0f} GB" if vm.disk_size_gb else "Auto"
         self.lbl_disk_val.setText(disk_str)
+        self.lbl_ip_val.setText(vm.ip_address or t("vm.specs.ip_unavailable"))
 
         # Status badge & buttons logic
         if vm.status == VmStatus.RUNNING:
@@ -148,6 +162,8 @@ class VmCard(QFrame):
         self.lbl_cpu_title.setText(t("vm.specs.vcpu"))
         self.lbl_mem_title.setText(t("vm.specs.memory"))
         self.lbl_disk_title.setText(t("vm.specs.disk"))
+        self.lbl_ip_title.setText(t("vm.specs.ip"))
         self.btn_view.setText(t("vm.actions.view"))
+        self.btn_settings.setText(t("vm.actions.settings"))
         self.btn_delete.setText(t("vm.actions.delete"))
         self.update_data(self.vm)
