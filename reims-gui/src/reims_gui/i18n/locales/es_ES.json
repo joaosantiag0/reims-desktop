@@ -185,6 +185,7 @@
     "cancel": "Cancelar",
     "save_error": "No se pudieron aplicar las configuraciones de energía."
   },
+  "common.close": "Cerrar",
   "settings.dialog.tab_vm_services": "Servicios de VM",
   "settings.dialog.vm_services_desc": "Seleccione los servicios que NO deben detenerse al iniciar una VM (marcado = mantener activo):",
   "settings.dialog.vm_services_protected": "{service} (siempre protegido)"

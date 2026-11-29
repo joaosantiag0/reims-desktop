@@ -69,6 +69,15 @@ class TestTranslator(unittest.TestCase):
                 f"header.settings not translated in {lang}",
             )
 
+    def test_common_close_all_languages(self):
+        tr = Translator.get_instance()
+        for lang in ("pt_BR", "en_US", "es_ES"):
+            tr.set_language(lang)
+            self.assertNotEqual(
+                t("common.close"), "common.close",
+                f"common.close not translated in {lang}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

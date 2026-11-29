@@ -185,6 +185,7 @@
     "cancel": "Cancel",
     "save_error": "Could not apply power settings."
   },
+  "common.close": "Close",
   "settings.dialog.tab_vm_services": "VM Services",
   "settings.dialog.vm_services_desc": "Select services that must NOT be stopped when a VM starts (checked = always keep running):",
   "settings.dialog.vm_services_protected": "{service} (always protected)"
