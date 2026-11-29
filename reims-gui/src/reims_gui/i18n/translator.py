@@ -63,18 +63,36 @@ class Translator:
             self._observers.append(callback)
 
     def translate(self, key: str, **kwargs) -> str:
-        dict_data = self._translations.get(self._current_lang, {})
-        val = dict_data.get(key)
+        val = self._lookup(self._translations.get(self._current_lang, {}), key)
         if val is None:
-            # Fallback to pt_BR or en_US or return key
-            fallback_dict = self._translations.get("en_US", {})
-            val = fallback_dict.get(key, key)
+            # Fallback to en_US or return key
+            val = self._lookup(self._translations.get("en_US", {}), key)
+        if val is None:
+            val = key
         if kwargs:
             try:
                 return val.format(**kwargs)
             except Exception:
                 return val
         return val
+
+    @staticmethod
+    def _lookup(data: Dict[str, str], key: str):
+        """Resolve a translation key, supporting flat keys first and
+        dotted nested keys (e.g. ``header.settings`` -> ``data["header"]["settings"]``)
+        as fallback."""
+        val = data.get(key)
+        if val is not None:
+            return val
+        if "." in key:
+            node: object = data
+            for part in key.split("."):
+                if not isinstance(node, dict) or part not in node:
+                    return None
+                node = node[part]
+            if isinstance(node, str):
+                return node
+        return None
 
 
 def t(key: str, **kwargs) -> str:
