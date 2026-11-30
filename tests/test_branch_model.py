@@ -96,6 +96,13 @@ class TestNightlyChannelIsolation(unittest.TestCase):
         # de produção (observado: run da main cancelado em 4s).
         self.assertIn("group: apt-repo-publish-${{ github.ref_name }}", self.apt_text)
 
+    def test_nightly_version_uses_nightly_prefix(self):
+        # O apt-repo.yml precisa montar 0.1.0+nightly.<ts>+<sha> no canal
+        # nightly (o README e o checker dependem desse prefixo).
+        self.assertIn('prefix="nightly"', self.apt_text)
+        self.assertIn('prefix="build"', self.apt_text)
+        self.assertIn('REIMS_VERSION="0.1.0+${prefix}.', self.apt_text)
+
     def test_verify_uses_channel_url(self):
         # O verify-publicado aponta para o canal certo: raiz para stable,
         # .../nightly para o nightly (montado por concatenação no script).

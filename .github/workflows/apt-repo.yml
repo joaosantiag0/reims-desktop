@@ -67,9 +67,14 @@ jobs:
       - name: Build All Reims Debian Packages
         run: |
           # Versão sempre crescente para o apt considerar upgrade a cada publish.
-          # O sufixo +<commit> permite auditar qual commit gerou cada pacote
-          # (scripts/check_published_apt.py).
-          REIMS_VERSION="0.1.0+build.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"
+          # O canal entra no prefixo (+build no stable, +nightly no nightly) e
+          # o commit no sufixo, para auditar a origem (scripts/check_published_apt.py).
+          if [[ "${IS_NIGHTLY}" == "true" ]]; then
+            prefix="nightly"
+          else
+            prefix="build"
+          fi
+          REIMS_VERSION="0.1.0+${prefix}.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"
           echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
           echo "Building packages as ${REIMS_VERSION}"
           export REIMS_VERSION
