@@ -202,6 +202,26 @@ class TestReleaseWorkflowCompleteness(unittest.TestCase):
         self.assertNotIn("github.ref_name || inputs.tag_name", self.release_text)
 
 
+class TestBuildAllCleansDist(unittest.TestCase):
+    """build_all.sh precisa limpar dist/ para não vazar .deb antigos.
+
+    Os globs da Release (dist/reims-*_*.deb) anexaram pacotes 0.1.0 junto com
+    os 0.1.3 da v0.1.3 quando dist/ vinha de um build anterior.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (REPO_ROOT / "packaging" / "scripts" / "build_all.sh").read_text(encoding="utf-8")
+
+    def test_build_all_removes_stale_debs(self):
+        self.assertIn('rm -f "${DIST_DIR}"/reims-*.deb', self.text)
+
+    def test_cleanup_runs_before_compiling(self):
+        cleanup = self.text.index('rm -f "${DIST_DIR}"/reims-*.deb')
+        first_build = self.text.index('build_core_deb.sh')
+        self.assertLess(cleanup, first_build)
+
+
 class TestNightlyVersionFormat(unittest.TestCase):
     """O checker precisa aceitar e auditar a versão nightly."""
 
