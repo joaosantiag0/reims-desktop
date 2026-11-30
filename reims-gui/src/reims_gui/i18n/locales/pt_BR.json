@@ -189,5 +189,9 @@
   "common.close": "Fechar",
   "settings.dialog.tab_vm_services": "Serviços da VM",
   "settings.dialog.vm_services_desc": "Selecione os serviços que NÃO devem morrer quando uma VM iniciar (marcado = manter ativo):",
-  "settings.dialog.vm_services_protected": "{service} (sempre protegido)"
+  "settings.dialog.vm_services_protected": "{service} (sempre protegido)",
+  "desktop.restore.button": "Restaurar desktop",
+  "desktop.restore.tooltip": "A VM terminou mas o desktop continua suspenso pelo Modo VM. Clique para restaurá-lo.",
+  "desktop.restore.title": "Modo VM",
+  "desktop.restore.unavailable": "O helper de Modo VM (reims-desktop-suspend) não está disponível neste sistema."
 }

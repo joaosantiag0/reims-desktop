@@ -189,5 +189,9 @@
   "common.close": "Close",
   "settings.dialog.tab_vm_services": "VM Services",
   "settings.dialog.vm_services_desc": "Select services that must NOT be stopped when a VM starts (checked = always keep running):",
-  "settings.dialog.vm_services_protected": "{service} (always protected)"
+  "settings.dialog.vm_services_protected": "{service} (always protected)",
+  "desktop.restore.button": "Restore desktop",
+  "desktop.restore.tooltip": "The VM ended but VM mode left the desktop suspended. Click to restore it.",
+  "desktop.restore.title": "VM mode",
+  "desktop.restore.unavailable": "The VM mode helper (reims-desktop-suspend) is not available on this system."
 }

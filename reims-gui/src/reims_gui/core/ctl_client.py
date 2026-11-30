@@ -88,13 +88,16 @@ def suspend_desktop_for_vm() -> None:
         logger.debug(f"VM mode: could not suspend desktop: {e}")
 
 
-def resume_desktop_after_vm() -> None:
-    """Restore the desktop after a VM stops (best-effort, silent)."""
+def resume_desktop_after_vm() -> bool:
+    """Restore the desktop after a VM stops (best-effort, silent).
+
+    Returns True when the helper accepted the resume call.
+    """
     binary = find_suspend_binary()
     if not binary:
-        return
+        return False
     try:
-        subprocess.run(
+        res = subprocess.run(
             [binary, "resume"],
             check=False,
             timeout=30,
@@ -102,8 +105,57 @@ def resume_desktop_after_vm() -> None:
             text=True,
         )
         logger.info("VM mode: desktop restored after VM stop")
+        return res.returncode == 0
     except Exception as e:  # pragma: no cover - defensive: never block VM stop
         logger.debug(f"VM mode: could not restore desktop: {e}")
+        return False
+
+
+# Desktop states reported by `reims-desktop-suspend status` (and this module).
+DESKTOP_STATE_RUNNING = "running"
+DESKTOP_STATE_SUSPENDED = "suspended"
+DESKTOP_STATE_UNAVAILABLE = "unavailable"
+
+
+def desktop_vm_mode_status(timeout: float = 5.0) -> str:
+    """Return the desktop state left by VM mode.
+
+    One of DESKTOP_STATE_RUNNING (desktop is up), DESKTOP_STATE_SUSPENDED
+    (a VM run paused/killed the desktop and it was never restored) or
+    DESKTOP_STATE_UNAVAILABLE (helper not installed / call failed).
+    """
+    binary = find_suspend_binary()
+    if not binary:
+        return DESKTOP_STATE_UNAVAILABLE
+    try:
+        res = subprocess.run(
+            [binary, "status"],
+            check=False,
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+        )
+    except Exception as e:
+        logger.debug(f"VM mode: could not query desktop status: {e}")
+        return DESKTOP_STATE_UNAVAILABLE
+    out = ((res.stdout or "") + (res.stderr or "")).strip().lower()
+    if out.startswith("paused") or "suspended" in out:
+        return DESKTOP_STATE_SUSPENDED
+    if out.startswith("running") or out.startswith("active"):
+        return DESKTOP_STATE_RUNNING
+    return DESKTOP_STATE_UNAVAILABLE
+
+
+def ensure_desktop_restored() -> bool:
+    """Restore the desktop only when VM mode left it suspended.
+
+    Safe to call at any time: a healthy desktop is never touched. Returns True
+    when a suspended desktop was actually brought back.
+    """
+    if desktop_vm_mode_status() != DESKTOP_STATE_SUSPENDED:
+        return False
+    resume_desktop_after_vm()
+    return desktop_vm_mode_status() != DESKTOP_STATE_SUSPENDED
 
 
 def detect_ctl_backend(binary_path: str) -> str:

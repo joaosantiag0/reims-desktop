@@ -189,5 +189,9 @@
   "common.close": "Cerrar",
   "settings.dialog.tab_vm_services": "Servicios de VM",
   "settings.dialog.vm_services_desc": "Seleccione los servicios que NO deben detenerse al iniciar una VM (marcado = mantener activo):",
-  "settings.dialog.vm_services_protected": "{service} (siempre protegido)"
+  "settings.dialog.vm_services_protected": "{service} (siempre protegido)",
+  "desktop.restore.button": "Restaurar escritorio",
+  "desktop.restore.tooltip": "La VM terminó pero el Modo VM dejó el escritorio suspendido. Haz clic para restaurarlo.",
+  "desktop.restore.title": "Modo VM",
+  "desktop.restore.unavailable": "El helper de Modo VM (reims-desktop-suspend) no está disponible en este sistema."
 }

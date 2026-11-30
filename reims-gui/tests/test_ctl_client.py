@@ -245,6 +245,7 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
     def tearDown(self):
         os.environ.pop("REIMS_SUSPEND_BIN", None)
         os.environ.pop("REIMS_FAKE_LOG", None)
+        os.environ.pop("REIMS_FAKE_STATE", None)
         self.tmp.cleanup()
 
     def _calls(self):
@@ -274,7 +275,71 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         ):
             # Must not raise when the helper binary is not installed.
             ctl_client.suspend_desktop_for_vm()
-            ctl_client.resume_desktop_after_vm()
+            self.assertFalse(ctl_client.resume_desktop_after_vm())
+
+    def _fake_status_helper(self, status_output: str) -> str:
+        """Fake helper that logs calls and prints `status_output` for `status`.
+
+        `resume` clears the suspended state, so a following `status` reports
+        "running" — mirroring the real helper.
+        """
+        state_file = Path(self.tmp.name) / "desktop.state"
+        state_file.write_text(status_output)
+        fake = Path(self.tmp.name) / "fake-status-suspend"
+        fake.write_text(
+            "#!/usr/bin/env bash\n"
+            "echo \"$@\" >> \"${REIMS_FAKE_LOG}\"\n"
+            "state_file=\"${REIMS_FAKE_STATE}\"\n"
+            "case \"${1:-}\" in\n"
+            "  status) cat \"${state_file}\" ;;\n"
+            "  resume) echo running > \"${state_file}\" ;;\n"
+            "esac\n"
+            "exit 0\n"
+        )
+        fake.chmod(0o755)
+        os.environ["REIMS_SUSPEND_BIN"] = str(fake)
+        os.environ["REIMS_FAKE_STATE"] = str(state_file)
+        return str(fake)
+
+    def test_desktop_vm_mode_status_parses_helper_output(self):
+        self._fake_status_helper("paused (mode=kill)")
+        self.assertEqual(
+            ctl_client.desktop_vm_mode_status(), ctl_client.DESKTOP_STATE_SUSPENDED
+        )
+
+        self._fake_status_helper("running")
+        self.assertEqual(
+            ctl_client.desktop_vm_mode_status(), ctl_client.DESKTOP_STATE_RUNNING
+        )
+
+    def test_desktop_vm_mode_status_unavailable_without_binary(self):
+        os.environ["REIMS_SUSPEND_BIN"] = "/nonexistent/reims-desktop-suspend"
+        with mock.patch.object(
+            ctl_client, "_SUSPEND_BINARY_CANDIDATES", ("/definitely/not/installed",)
+        ):
+            self.assertEqual(
+                ctl_client.desktop_vm_mode_status(),
+                ctl_client.DESKTOP_STATE_UNAVAILABLE,
+            )
+
+    def test_ensure_desktop_restored_only_when_suspended(self):
+        self._fake_status_helper("paused (mode=kill)")
+        self.assertTrue(ctl_client.ensure_desktop_restored())
+        # status probe, resume, then a confirming status probe.
+        self.assertEqual(self._calls(), ["status", "resume", "status"])
+
+    def test_ensure_desktop_restored_noop_when_running(self):
+        self._fake_status_helper("running")
+        self.assertFalse(ctl_client.ensure_desktop_restored())
+        # A healthy desktop must never be resumed.
+        self.assertEqual(self._calls(), ["status"])
+
+    def test_ensure_desktop_restored_noop_when_unavailable(self):
+        os.environ["REIMS_SUSPEND_BIN"] = "/nonexistent/reims-desktop-suspend"
+        with mock.patch.object(
+            ctl_client, "_SUSPEND_BINARY_CANDIDATES", ("/definitely/not/installed",)
+        ):
+            self.assertFalse(ctl_client.ensure_desktop_restored())
 
     def _make_client(self) -> ReimsCtlClient:
         # An existing file is required (mock falls back otherwise); backend

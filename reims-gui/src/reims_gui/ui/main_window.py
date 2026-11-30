@@ -1,6 +1,7 @@
 from __future__ import annotations
 import logging
 import os
+import threading
 from pathlib import Path
 from typing import List, Optional
 
@@ -19,7 +20,13 @@ QVBoxLayout = QtWidgets.QVBoxLayout
 QWidget = QtWidgets.QWidget
 
 from reims_gui.core import prefs, power_settings
-from reims_gui.core.ctl_client import ReimsCtlClient
+from reims_gui.core.ctl_client import (
+    DESKTOP_STATE_RUNNING,
+    DESKTOP_STATE_SUSPENDED,
+    ReimsCtlClient,
+    desktop_vm_mode_status,
+    ensure_desktop_restored,
+)
 from reims_gui.core.models import DoctorHealth, GpuDevice, VmInfo, VmStatus
 from reims_gui.core.updater import SystemUpdater
 from reims_gui.i18n.translator import Translator, t
@@ -67,6 +74,10 @@ class MainWindow(QMainWindow):
         self._active_vm_name: Optional[str] = None
         self._starting_vm_name: Optional[str] = None
         self._start_worker: Optional["VmStartWorker"] = None
+        # Background desktop-restore guard: avoids stacking restore threads.
+        self._desktop_check_running = False
+        # Whether the "restore desktop" button should be showing (plain bool).
+        self._desktop_button_visible = False
         # CLI override: when True, start the last VM without prompting.
         self.open_last_vm_flag = bool(open_last_vm)
 
@@ -129,6 +140,15 @@ class MainWindow(QMainWindow):
         header_layout.addLayout(brand_box)
 
         header_layout.addStretch()
+
+        # Restore desktop button: only visible while VM mode left the desktop
+        # suspended (e.g. the VM ended while the host was shutting down).
+        self.btn_restore_desktop = QPushButton(t("desktop.restore.button"))
+        self.btn_restore_desktop.setObjectName("primaryBtn")
+        self.btn_restore_desktop.setToolTip(t("desktop.restore.tooltip"))
+        self.btn_restore_desktop.clicked.connect(self._handle_restore_desktop)
+        self.btn_restore_desktop.setVisible(False)
+        header_layout.addWidget(self.btn_restore_desktop)
 
         # Settings Button
         self.btn_settings = QPushButton(t("header.settings"))
@@ -198,22 +218,85 @@ class MainWindow(QMainWindow):
         vms = self.client.list_vms()
         self._render_vms(vms)
 
-        # 4. Restore window (and desktop, as a safety net if watch-pid missed it)
-        # when the started VM exits
+        # 4. Restore window (and desktop) when the started VM exits. The VM can
+        # leave without a clean stop (host shutdown / QEMU crash / kill), so the
+        # desktop is checked and restored here instead of trusting watch-pid.
         if self._active_vm_name:
             active_vm = next((v for v in vms if v.name == self._active_vm_name), None)
             if active_vm is None or active_vm.status != VmStatus.RUNNING:
                 self._active_vm_name = None
-                if not getattr(self.client, "mock", False):
-                    import threading
-                    from reims_gui.core.ctl_client import resume_desktop_after_vm
-                    threading.Thread(target=resume_desktop_after_vm, daemon=True).start()
+                self._restore_desktop_async()
                 if hasattr(self, "showNormal"):
                     self.showNormal()
                 if hasattr(self, "raise_"):
                     self.raise_()
                 if hasattr(self, "activateWindow"):
                     self.activateWindow()
+
+        # 5. Safety net: whenever no VM is running, make sure VM mode did not
+        # leave the LXQt desktop suspended (e.g. the GUI was closed while a VM
+        # ran and the VM ended on its own). While a VM runs the desktop is
+        # expected to be suspended, so the helper is not even queried.
+        if not getattr(self.client, "mock", False):
+            if self._desktop_check_running:
+                pass
+            elif any(v.status == VmStatus.RUNNING for v in vms):
+                self._update_desktop_button(DESKTOP_STATE_RUNNING)
+            else:
+                desktop_state = desktop_vm_mode_status()
+                self._update_desktop_button(desktop_state)
+                if desktop_state == DESKTOP_STATE_SUSPENDED:
+                    self._restore_desktop_async()
+
+    def _restore_desktop_async(self) -> None:
+        """Bring the desktop back in the background and refresh the UI after."""
+        if getattr(self.client, "mock", False):
+            return
+        if getattr(self, "_desktop_check_running", False):
+            return
+        self._desktop_check_running = True
+
+        def _worker() -> None:
+            try:
+                ensure_desktop_restored()
+            finally:
+                self._desktop_check_running = False
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _update_desktop_button(self, state: str) -> None:
+        """Show the 'restore desktop' button only when it has something to do."""
+        # Keep the decision in plain Python state: MockQt's isVisible() returns
+        # a truthy stub, so tests must not introspect the widget.
+        self._desktop_button_visible = state == DESKTOP_STATE_SUSPENDED
+        btn = getattr(self, "btn_restore_desktop", None)
+        if btn is None:
+            return
+        visible = self._desktop_button_visible
+        if hasattr(btn, "setVisible"):
+            btn.setVisible(visible)
+        if hasattr(btn, "setEnabled"):
+            btn.setEnabled(visible)
+
+    def _handle_restore_desktop(self) -> None:
+        """Restore the desktop now, or reopen it if it is already back."""
+        state = desktop_vm_mode_status()
+        if state == DESKTOP_STATE_SUSPENDED:
+            self._restore_desktop_async()
+            return
+        if state == DESKTOP_STATE_RUNNING:
+            # Already restored: keep the GUI usable instead of doing nothing.
+            if hasattr(self, "showNormal"):
+                self.showNormal()
+            if hasattr(self, "raise_"):
+                self.raise_()
+            if hasattr(self, "activateWindow"):
+                self.activateWindow()
+            self._update_desktop_button(state)
+            return
+        QMessageBox.information(
+            self, t("desktop.restore.title"), t("desktop.restore.unavailable")
+        )
 
     def _render_vms(self, vms: List[VmInfo]):
         # Clear existing items in grid
@@ -439,6 +522,8 @@ class MainWindow(QMainWindow):
         self.lbl_brand_subtitle.setText(t("app.subtitle"))
         self.btn_settings.setText(t("header.settings"))
         self.btn_new_vm.setText(t("header.new_vm"))
+        self.btn_restore_desktop.setText(t("desktop.restore.button"))
+        self.btn_restore_desktop.setToolTip(t("desktop.restore.tooltip"))
         self.lbl_empty_title.setText(t("vm.empty.title"))
         self.lbl_empty_desc.setText(t("vm.empty.desc"))
         self.doctor_bar.retranslate()

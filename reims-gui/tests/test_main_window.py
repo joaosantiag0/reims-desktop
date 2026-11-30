@@ -64,7 +64,8 @@ class TestMainWindow(unittest.TestCase):
         )
         with mock.patch.object(client, "run_doctor", return_value=ReimsCtlClient(mock=True).run_doctor()), \
              mock.patch.object(client, "list_vms", return_value=[stopped_vm]), \
-             mock.patch("reims_gui.core.ctl_client.resume_desktop_after_vm") as resume_mock:
+             mock.patch("reims_gui.ui.main_window.desktop_vm_mode_status", return_value="suspended"), \
+             mock.patch("reims_gui.ui.main_window.ensure_desktop_restored") as resume_mock:
             window.refresh_data()
             import time
             deadline = time.time() + 2
@@ -72,6 +73,83 @@ class TestMainWindow(unittest.TestCase):
                 time.sleep(0.02)
             self.assertTrue(resume_mock.called)
             self.assertIsNone(window._active_vm_name)
+        if hasattr(window, "close"):
+            window.close()
+
+    def test_refresh_data_restores_desktop_when_suspended_without_vm(self):
+        """Safety net: no VM running but VM mode left the desktop suspended."""
+        from unittest import mock
+        _ensure_qapp()
+
+        client = ReimsCtlClient(mock=True)
+        client.mock = False
+        window = MainWindow(client=client)
+        with mock.patch.object(client, "run_doctor", return_value=ReimsCtlClient(mock=True).run_doctor()), \
+             mock.patch.object(client, "list_vms", return_value=[]), \
+             mock.patch("reims_gui.ui.main_window.desktop_vm_mode_status",
+                        return_value="suspended") as status_mock, \
+             mock.patch("reims_gui.ui.main_window.ensure_desktop_restored") as ensure_mock:
+            window.refresh_data()
+            import time
+            deadline = time.time() + 2
+            while time.time() < deadline and not ensure_mock.called:
+                time.sleep(0.02)
+            self.assertTrue(ensure_mock.called)
+            self.assertTrue(status_mock.called)
+        if hasattr(window, "close"):
+            window.close()
+
+    def test_restore_desktop_button_hidden_when_running(self):
+        from unittest import mock
+        _ensure_qapp()
+
+        client = ReimsCtlClient(mock=True)
+        window = MainWindow(client=client)
+        with mock.patch.object(client, "run_doctor", return_value=ReimsCtlClient(mock=True).run_doctor()), \
+             mock.patch.object(client, "list_vms", return_value=[]), \
+             mock.patch("reims_gui.ui.main_window.desktop_vm_mode_status",
+                        return_value="running"):
+            window.refresh_data()
+            # MockQt's isVisible() is a truthy stub, so assert the decision state.
+            self.assertFalse(window._desktop_button_visible)
+        if hasattr(window, "close"):
+            window.close()
+
+    def test_restore_desktop_button_shown_when_suspended(self):
+        from unittest import mock
+        _ensure_qapp()
+
+        # A real backend leaves the desktop suspended when it cannot restore it;
+        # the button must be visible so the user can retry by hand.
+        client = ReimsCtlClient(mock=True)
+        client.mock = False
+        window = MainWindow(client=client)
+        with mock.patch.object(client, "run_doctor", return_value=ReimsCtlClient(mock=True).run_doctor()), \
+             mock.patch.object(client, "list_vms", return_value=[]), \
+             mock.patch("reims_gui.ui.main_window.desktop_vm_mode_status",
+                        return_value="suspended"), \
+             mock.patch("reims_gui.ui.main_window.ensure_desktop_restored",
+                        return_value=False):
+            window.refresh_data()
+            import time
+            deadline = time.time() + 2
+            while time.time() < deadline and window._desktop_check_running:
+                time.sleep(0.02)
+            self.assertTrue(window._desktop_button_visible)
+        if hasattr(window, "close"):
+            window.close()
+
+    def test_handle_restore_desktop_reports_unavailable(self):
+        from unittest import mock
+        _ensure_qapp()
+
+        client = ReimsCtlClient(mock=True)
+        window = MainWindow(client=client)
+        with mock.patch("reims_gui.ui.main_window.desktop_vm_mode_status",
+                        return_value="unavailable"), \
+             mock.patch("reims_gui.ui.main_window.QMessageBox") as box:
+            window._handle_restore_desktop()
+            self.assertTrue(box.information.called)
         if hasattr(window, "close"):
             window.close()
 
