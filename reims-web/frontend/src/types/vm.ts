@@ -7,6 +7,20 @@ export type VmStatus =
   | "suspended"
   | "error";
 
+export type DesktopState = "running" | "suspended" | "unavailable";
+
+export interface DesktopStatus {
+  state: DesktopState;
+  suspended: boolean;
+  restore_available: boolean;
+}
+
+export interface DesktopRestoreResult {
+  ok: boolean;
+  restored: boolean;
+  state: DesktopState;
+}
+
 export interface VmInfo {
   name: string;
   status: VmStatus;

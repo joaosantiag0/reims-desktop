@@ -33,7 +33,14 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from reims_gui.core import web_security
-from reims_gui.core.ctl_client import ReimsCtlClient
+from reims_gui.core.ctl_client import (
+    DESKTOP_STATE_RUNNING,
+    DESKTOP_STATE_SUSPENDED,
+    DESKTOP_STATE_UNAVAILABLE,
+    ReimsCtlClient,
+    desktop_vm_mode_status,
+    ensure_desktop_restored,
+)
 from reims_gui.core.models import DoctorHealth, GpuDevice, NewVmRequest, VmInfo
 from reims_gui.core.system_stats import SystemStatsSampler
 from reims_gui.i18n.translator import Translator
@@ -423,6 +430,37 @@ def create_app(
     @app.get("/api/doctor", dependencies=[Depends(require_auth)])
     def doctor() -> Dict[str, Any]:
         return serialize_doctor(ctl.run_doctor())
+
+    def _desktop_state() -> str:
+        if mock:
+            return DESKTOP_STATE_RUNNING
+        return desktop_vm_mode_status()
+
+    @app.get("/api/desktop", dependencies=[Depends(require_auth)])
+    def desktop_status() -> Dict[str, Any]:
+        """Report whether VM mode left the host desktop suspended.
+
+        `restore_available` is true when the reims-desktop-suspend helper is
+        installed; `state` is one of running/suspended/unavailable.
+        """
+        state = _desktop_state()
+        return {
+            "state": state,
+            "suspended": state == DESKTOP_STATE_SUSPENDED,
+            "restore_available": state != DESKTOP_STATE_UNAVAILABLE,
+        }
+
+    @app.post("/api/desktop/restore", dependencies=[Depends(require_auth)])
+    def restore_desktop() -> Dict[str, Any]:
+        """Restore the desktop if VM mode left it suspended.
+
+        Never touches a healthy desktop; a no-op returns restored=false.
+        """
+        state = _desktop_state()
+        if state == DESKTOP_STATE_UNAVAILABLE:
+            raise HTTPException(status_code=503, detail="desktop_helper_unavailable")
+        restored = ensure_desktop_restored() if state == DESKTOP_STATE_SUSPENDED else False
+        return {"ok": True, "restored": bool(restored), "state": _desktop_state()}
 
     @app.get("/api/gpus", dependencies=[Depends(require_auth)])
     def gpus() -> List[Dict[str, Any]]:

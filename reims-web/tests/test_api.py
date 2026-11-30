@@ -38,7 +38,7 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertEqual(res.status_code, 403)
 
     def test_protected_routes_require_token(self):
-        for path in ("/api/vms", "/api/doctor", "/api/gpus", "/api/stats"):
+        for path in ("/api/vms", "/api/doctor", "/api/gpus", "/api/stats", "/api/desktop"):
             res = self.tc.get(path)
             self.assertEqual(res.status_code, 401, path)
 
@@ -191,6 +191,51 @@ class TestWebApiWithAuth(unittest.TestCase):
         for field in ("kvm_ok", "udmabuf_ok", "vulkan_ok", "qemu_ok", "all_ok"):
             self.assertIn(field, data)
         self.assertTrue(data["all_ok"])
+
+    # ------------------------------------------------------------ desktop
+    def test_desktop_status_in_mock_is_running(self):
+        res = self.tc.get("/api/desktop", headers=self.headers)
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["state"], "running")
+        self.assertFalse(data["suspended"])
+        self.assertTrue(data["restore_available"])
+
+    def test_restore_desktop_endpoint_in_mock_is_noop(self):
+        res = self.tc.post("/api/desktop/restore", headers=self.headers)
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["restored"])
+        self.assertEqual(data["state"], "running")
+
+    def _real_desktop_client(self) -> "TestClient":
+        # mock=False so /api/desktop consults the (patched) host helper instead
+        # of the mock backend's canned "running" state.
+        app = create_app(mock=False, auth_manager=self.auth, client=self.client)
+        tc = TestClient(app)
+        token = tc.post("/api/login", json={"password": "s3cret"}).json()["token"]
+        return tc, {"Authorization": f"Bearer {token}"}
+
+    def test_desktop_status_reports_suspended_and_restores(self):
+        from unittest import mock
+
+        tc, headers = self._real_desktop_client()
+        with mock.patch("reims_web.app.desktop_vm_mode_status", return_value="suspended"), \
+             mock.patch("reims_web.app.ensure_desktop_restored", return_value=True):
+            status = tc.get("/api/desktop", headers=headers).json()
+            self.assertTrue(status["suspended"])
+            res = tc.post("/api/desktop/restore", headers=headers)
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(res.json()["restored"])
+
+    def test_restore_desktop_503_without_helper(self):
+        from unittest import mock
+
+        tc, headers = self._real_desktop_client()
+        with mock.patch("reims_web.app.desktop_vm_mode_status", return_value="unavailable"):
+            res = tc.post("/api/desktop/restore", headers=headers)
+            self.assertEqual(res.status_code, 503)
 
     def test_gpus_endpoint(self):
         res = self.tc.get("/api/gpus", headers=self.headers)

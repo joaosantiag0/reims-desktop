@@ -1,7 +1,16 @@
 import { useState } from "react";
-import { KeyRound, LogOut, Plus, ShieldCheck, User, Wifi, WifiOff } from "lucide-react";
+import {
+  KeyRound,
+  LogOut,
+  MonitorDot,
+  Plus,
+  ShieldCheck,
+  User,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
 import { Button } from "@/components/ui/Primitives";
-import type { NavPage } from "@/types/vm";
+import type { DesktopStatus, NavPage } from "@/types/vm";
 
 const BREADCRUMBS: Record<NavPage, string> = {
   overview: "Overview",
@@ -19,17 +28,24 @@ export function Header({
   detailVmName,
   wsConnected,
   authRequired,
+  desktop,
+  restoringDesktop,
   onNavigate,
   onLogout,
+  onRestoreDesktop,
 }: {
   activePage: NavPage;
   detailVmName?: string | null;
   wsConnected: boolean;
   authRequired: boolean;
+  desktop?: DesktopStatus | null;
+  restoringDesktop?: boolean;
   onNavigate: (page: NavPage) => void;
   onLogout: () => void;
+  onRestoreDesktop?: () => void;
 }) {
   const [showUser, setShowUser] = useState(false);
+  const desktopSuspended = Boolean(desktop?.suspended);
 
   return (
     <header className="glass-surface sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between border-b border-[#292A3A] px-6">
@@ -57,6 +73,20 @@ export function Header({
 
       {/* Right actions */}
       <div className="flex items-center gap-3">
+        {/* Desktop restore: shown when VM mode left the host desktop suspended */}
+        {desktopSuspended && onRestoreDesktop && (
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={restoringDesktop}
+            title="A VM terminou, mas o Modo VM deixou o desktop suspenso. Clique para restaurá-lo."
+            onClick={onRestoreDesktop}
+          >
+            <MonitorDot className="h-3.5 w-3.5 text-amber-300" />
+            <span>Restaurar desktop</span>
+          </Button>
+        )}
+
         {/* Connection pill */}
         <div
           className={`hidden sm:flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${

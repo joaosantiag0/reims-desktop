@@ -3,6 +3,8 @@ import type {
   ConsoleInfo,
   CreateVmPayload,
   CreationTask,
+  DesktopRestoreResult,
+  DesktopStatus,
   DoctorHealth,
   DownloadItem,
   GpuDevice,
@@ -204,6 +206,14 @@ export async function getHostOverview(): Promise<HostOverview> {
 
 export async function getDoctor(): Promise<DoctorHealth> {
   return request("/api/doctor");
+}
+
+export async function getDesktopStatus(): Promise<DesktopStatus> {
+  return request("/api/desktop");
+}
+
+export async function restoreDesktop(): Promise<DesktopRestoreResult> {
+  return request("/api/desktop/restore", { method: "POST" });
 }
 
 export async function listGpus(): Promise<GpuDevice[]> {

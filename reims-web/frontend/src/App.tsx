@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Header } from "@/components/layout/Header";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { ConfirmModal, ToastContainer } from "@/components/ui/Primitives";
@@ -13,6 +13,7 @@ import { VmDetailPage } from "@/pages/VmDetailPage";
 import { VmsPage } from "@/pages/VmsPage";
 import * as api from "@/services/api";
 import type {
+  DesktopStatus,
   DoctorHealth,
   GpuDevice,
   HostOverview,
@@ -36,6 +37,9 @@ export function App() {
   const [host, setHost] = useState<HostOverview | null>(null);
   const [doctor, setDoctor] = useState<DoctorHealth | null>(null);
   const [gpus, setGpus] = useState<GpuDevice[]>([]);
+  const [desktopStatus, setDesktopStatus] = useState<DesktopStatus | null>(null);
+  const [restoringDesktop, setRestoringDesktop] = useState(false);
+  const autoRestoreRef = useRef(false);
   const [statsHistory, setStatsHistory] = useState<StatsSample[]>([]);
   const [wsConnected, setWsConnected] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -85,16 +89,33 @@ export function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [vmList, hostData, doctorData, gpuList] = await Promise.all([
+      const [vmList, hostData, doctorData, gpuList, desktopData] = await Promise.all([
         api.listVms(),
         api.getHostOverview(),
         api.getDoctor(),
         api.listGpus(),
+        api.getDesktopStatus().catch(() => null),
       ]);
       setVms(vmList);
       setHost(hostData);
       setDoctor(doctorData);
       setGpus(gpuList);
+      setDesktopStatus(desktopData);
+      // Nothing running but the host desktop is still suspended: this is the
+      // "VM ended while the Mac was shutting down" case — restore it once.
+      if (desktopData?.suspended && !vmList.some((v) => v.status === "running") && !autoRestoreRef.current) {
+        autoRestoreRef.current = true;
+        api
+          .restoreDesktop()
+          .then((res) => {
+            if (res.restored) {
+              addToast("success", "Desktop restaurado", "O Modo VM liberou o desktop novamente.");
+            }
+            return api.getDesktopStatus();
+          })
+          .then(setDesktopStatus)
+          .catch(() => undefined);
+      }
     } catch (e) {
       if (e instanceof api.ApiError && e.status === 401) {
         setAuthenticated(false);
@@ -102,7 +123,24 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [addToast]);
+
+  const handleRestoreDesktop = useCallback(async () => {
+    setRestoringDesktop(true);
+    try {
+      const res = await api.restoreDesktop();
+      if (res.restored) {
+        addToast("success", "Desktop restaurado");
+      } else if (res.state === "running") {
+        addToast("info", "O desktop já está ativo");
+      }
+      setDesktopStatus(await api.getDesktopStatus());
+    } catch (e) {
+      addToast("error", "Não foi possível restaurar o desktop", String(e));
+    } finally {
+      setRestoringDesktop(false);
+    }
+  }, [addToast]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -187,8 +225,11 @@ export function App() {
           detailVmName={selectedVmName}
           wsConnected={wsConnected}
           authRequired={authRequired}
+          desktop={desktopStatus}
+          restoringDesktop={restoringDesktop}
           onNavigate={setPage}
           onLogout={handleLogout}
+          onRestoreDesktop={handleRestoreDesktop}
         />
 
         <main className="flex-1 p-6">
