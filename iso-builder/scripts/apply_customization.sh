@@ -36,6 +36,15 @@ ISO_STAGE="${POSITIONAL[1]:-}"
 
 die() { echo "ERRO: $*" >&2; exit 1; }
 
+# sed_inplace portátil (GNU x BSD/macOS): BSD exige sufixo de backup.
+sed_inplace() {
+    if sed --version >/dev/null 2>&1; then
+        sed -i "$@"
+    else
+        sed -i '' "$@"
+    fi
+}
+
 if [[ "${DRY_RUN}" == "true" ]]; then
     for f in \
         "${CUSTOM_DIR}/reims-logo.png" \
@@ -100,9 +109,9 @@ done
 mkdir -p "${ROOTFS}/etc/default/grub.d"
 cp -f "${CUSTOM_DIR}/grub/50_reims_theme.cfg" "${ROOTFS}/etc/default/grub.d/50_reims_theme.cfg"
 if [[ -f "${ROOTFS}/etc/default/grub" ]]; then
-    sed -i 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="Reims Desktop"/' "${ROOTFS}/etc/default/grub" || true
+    sed_inplace 's/^GRUB_DISTRIBUTOR=.*/GRUB_DISTRIBUTOR="Reims Desktop"/' "${ROOTFS}/etc/default/grub" || true
     if grep -q "^GRUB_THEME=" "${ROOTFS}/etc/default/grub"; then
-        sed -i 's|^GRUB_THEME=.*|GRUB_THEME="/usr/share/grub/themes/reims/theme.txt"|' "${ROOTFS}/etc/default/grub" || true
+        sed_inplace 's|^GRUB_THEME=.*|GRUB_THEME="/usr/share/grub/themes/reims/theme.txt"|' "${ROOTFS}/etc/default/grub" || true
     else
         echo 'GRUB_THEME="/usr/share/grub/themes/reims/theme.txt"' >> "${ROOTFS}/etc/default/grub"
     fi
@@ -205,12 +214,21 @@ if [[ -n "${ISO_STAGE}" ]]; then
 
     for CFG in "${ISO_STAGE}/boot/grub/grub.cfg" "${ISO_STAGE}/boot/grub/loopback.cfg"; do
         [[ -f "${CFG}" ]] || continue
-        sed -i 's/Try or Install Lubuntu/Experimentar ou Instalar o Reims Desktop/g' "${CFG}" || true
-        sed -i 's/Lubuntu (safe graphics)/Reims Desktop (Modo Seguro \/ Safe Graphics)/g' "${CFG}" || true
-        sed -i 's/OEM install (for manufacturers)/Instalação OEM Reims Desktop/g' "${CFG}" || true
-        sed -i 's/Lubuntu/Reims Desktop/g' "${CFG}" || true
+        sed_inplace 's/Try or Install Lubuntu/Experimentar ou Instalar o Reims Desktop/g' "${CFG}" || true
+        sed_inplace 's/Lubuntu (safe graphics)/Reims Desktop (Modo Seguro \/ Safe Graphics)/g' "${CFG}" || true
+        sed_inplace 's/OEM install (for manufacturers)/Instalação OEM Reims Desktop/g' "${CFG}" || true
+        sed_inplace 's/Lubuntu/Reims Desktop/g' "${CFG}" || true
         if ! grep -q "themes/reims/theme.txt" "${CFG}"; then
-            sed -i '1i\set theme=/boot/grub/themes/reims/theme.txt\ninsmod png\ninsmod gfxterm\ninsmod gfxmenu\nset gfxmode=auto\nterminal_output gfxterm' "${CFG}" || true
+            # Prepend portátil (sem o "1i\" específico do GNU sed).
+            tmp_cfg="$(mktemp)"
+            {
+                printf '%s\n' 'set theme=/boot/grub/themes/reims/theme.txt' \
+                    'insmod png' 'insmod gfxterm' 'insmod gfxmenu' \
+                    'set gfxmode=auto' 'terminal_output gfxterm'
+                cat "${CFG}"
+            } > "${tmp_cfg}"
+            cat "${tmp_cfg}" > "${CFG}"
+            rm -f "${tmp_cfg}"
         fi
     done
 

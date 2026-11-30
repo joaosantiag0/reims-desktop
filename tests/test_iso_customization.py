@@ -82,6 +82,51 @@ class TestBuildIsoCustomization(unittest.TestCase):
         self.assertIn("apply_customization.sh validado (dry-run)", res.stdout)
         self.assertIn("Validação do pipeline de ISO concluída com 100% de sucesso!", res.stdout)
 
+    def test_apply_customization_populates_temp_rootfs(self):
+        """Runs apply_customization.sh for real against a throwaway rootfs."""
+        import tempfile
+
+        script = ISO_SCRIPTS / "apply_customization.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            rootfs = Path(tmp) / "rootfs"
+            iso_stage = Path(tmp) / "iso"
+            (rootfs / "etc/default").mkdir(parents=True)
+            (rootfs / "etc/default/grub").write_text(
+                'GRUB_DISTRIBUTOR="Ubuntu"\nGRUB_THEME="/boot/grub/themes/ubuntu/theme.txt"\n',
+                encoding="utf-8",
+            )
+            (iso_stage / "boot/grub").mkdir(parents=True)
+            (iso_stage / "boot/grub/grub.cfg").write_text(
+                'menuentry "Try or Install Lubuntu" { linux /casper/vmlinuz }\n',
+                encoding="utf-8",
+            )
+
+            res = subprocess.run(
+                [str(script), str(rootfs), str(iso_stage)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"apply failed:\n{res.stdout}\n{res.stderr}")
+
+            # GRUB theme, wallpaper, touchpad, LXQt, Calamares, prompt
+            self.assertTrue((rootfs / "usr/share/grub/themes/reims/theme.txt").is_file())
+            self.assertTrue((rootfs / "usr/share/backgrounds/reims-wallpaper.png").is_file())
+            self.assertTrue((rootfs / "etc/X11/xorg.conf.d/90-touchpad.conf").is_file())
+            self.assertTrue((rootfs / "usr/bin/reims-touchpad").stat().st_mode & 0o111)
+            self.assertTrue((rootfs / "etc/xdg/lxqt/lxqt.conf").is_file())
+            self.assertTrue((rootfs / "etc/calamares/branding/reims/branding.desc").is_file())
+            self.assertTrue((rootfs / "usr/bin/reims-installer-prompt").is_file())
+
+            grub = (rootfs / "etc/default/grub").read_text(encoding="utf-8")
+            self.assertIn('GRUB_DISTRIBUTOR="Reims Desktop"', grub)
+            self.assertIn('GRUB_THEME="/usr/share/grub/themes/reims/theme.txt"', grub)
+
+            # ISO boot tree got the themed GRUB config + entry rewrite
+            boot_cfg = (iso_stage / "boot/grub/grub.cfg").read_text(encoding="utf-8")
+            self.assertIn("Experimentar ou Instalar o Reims Desktop", boot_cfg)
+            self.assertIn("themes/reims/theme.txt", boot_cfg)
+            self.assertTrue((iso_stage / ".disk/info").is_file())
+
 
 class TestReimsCoreShipsBootAssets(unittest.TestCase):
     """reims-core must package what reims-boot-theme-apply / touchpad expect."""
