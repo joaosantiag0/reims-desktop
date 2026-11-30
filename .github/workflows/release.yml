@@ -61,7 +61,10 @@ jobs:
       - name: Install Python Dependencies
         run: |
           python3 -m pip install --upgrade pip
+          # reims-web também é necessário: os testes de pipeline importam PyYAML
+          # (via uvicorn[standard]) para validar os workflows.
           pip install -r reims-gui/requirements.txt
+          pip install -r reims-web/requirements.txt
 
       - name: Run Test Suites
         run: |
@@ -70,8 +73,15 @@ jobs:
           PYTHONPATH=reims-gui/src python3 -m unittest discover -s reims-gui/tests -p "test_*.py" -v
           python3 -m unittest discover -s packaging/tests -p "test_*.py" -v
 
-      - name: Build Debian Packages (reims-core, reims-gui, reims-vgpu)
+      - name: Build Debian Packages (reims-core, reims-gui, reims-web, reims-vgpu)
         run: |
+          # A versão dos pacotes segue a tag da release (v0.1.3 -> 0.1.3), para
+          # que os .deb anexados não saiam com o 0.1.0 padrão.
+          tag="${{ github.ref_name || inputs.tag_name }}"
+          REIMS_VERSION="${tag#v}"
+          echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
+          export REIMS_VERSION
+          echo "Building packages as ${REIMS_VERSION}"
           ./packaging/scripts/build_all.sh
 
       - name: Create GitHub Release with .deb Assets
@@ -85,3 +95,4 @@ jobs:
           files: |
             dist/reims-core_*.deb
             dist/reims-gui_*.deb
+            dist/reims-web_*.deb

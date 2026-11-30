@@ -171,6 +171,30 @@ class TestReadmeMatchesBranchModel(unittest.TestCase):
         self.assertIn("/nightly", self.text)
 
 
+class TestReleaseWorkflowCompleteness(unittest.TestCase):
+    """O release roda os mesmos testes do CI, então precisa das mesmas deps."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.release_text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+        cls.ci_text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+
+    def test_release_installs_every_requirement_file_the_tests_need(self):
+        # test_branch_model imports PyYAML, que vem por uvicorn[standard] em
+        # reims-web/requirements.txt; sem ele o release falhava no import.
+        for req in ("reims-gui/requirements.txt", "reims-web/requirements.txt"):
+            self.assertIn(req, self.release_text, f"release.yml must install {req}")
+
+    def test_release_lists_the_same_packages_as_ci(self):
+        # reims-web estava de fora: a release saía sem esse .deb.
+        for pkg in ("dist/reims-core_*.deb", "dist/reims-gui_*.deb", "dist/reims-web_*.deb"):
+            self.assertIn(pkg, self.release_text, f"release.yml must attach {pkg}")
+
+    def test_release_derives_version_from_the_tag(self):
+        self.assertIn('REIMS_VERSION="${tag#v}"', self.release_text)
+        self.assertNotIn("Version: 0.1.0", self.release_text)
+
+
 class TestNightlyVersionFormat(unittest.TestCase):
     """O checker precisa aceitar e auditar a versão nightly."""
 
