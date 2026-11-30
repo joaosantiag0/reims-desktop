@@ -85,11 +85,16 @@ class TestNightlyChannelIsolation(unittest.TestCase):
         # é equivalente à raiz para keep_files).
         self.assertIn('echo "PUBLISH_DIR="', self.apt_text)
 
-    def test_production_deploy_keeps_the_nightly_subtree(self):
-        # keep_files deve estar habilitado no canal estável, senão o deploy de
-        # main apagaria /nightly.
-        self.assertIn("keep_files:", self.apt_text)
-        self.assertIn("IS_NIGHTLY != 'true'", self.apt_text)
+    def test_nightly_deploy_empties_only_its_own_subdir(self):
+        # O nightly limpa apenas a própria subpasta (pool/debs antigos não
+        # acumulam). A raiz preserva /nightly via checkout do gh-pages que o
+        # peaceiris faz quando destination_dir não é usado.
+        self.assertIn("empty_dest_dir: ${{ env.IS_NIGHTLY == 'true' }}", self.apt_text)
+
+    def test_concurrency_is_per_channel(self):
+        # Um grupo compartilhado deixaria um push no nightly cancelar o publish
+        # de produção (observado: run da main cancelado em 4s).
+        self.assertIn("group: apt-repo-publish-${{ github.ref_name }}", self.apt_text)
 
     def test_verify_uses_channel_url(self):
         # O verify-publicado aponta para o canal certo: raiz para stable,

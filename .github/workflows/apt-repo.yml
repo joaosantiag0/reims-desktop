@@ -25,7 +25,9 @@ permissions:
   id-token: write
 
 concurrency:
-  group: apt-repo-publish
+  # Por canal: um push no nightly não pode cancelar o publish de produção
+  # (e vice-versa). Dentro do mesmo canal, o push mais novo vence.
+  group: apt-repo-publish-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -130,9 +132,11 @@ jobs:
           destination_dir: ${{ env.PUBLISH_DIR }}
           publish_dir: ./repo
           publish_branch: gh-pages
-          # Um push no gh-pages substitui a árvore inteira: o canal nightly mora
-          # numa subpasta, então o deploy de produção não pode apagá-la.
-          keep_files: ${{ env.IS_NIGHTLY != 'true' }}
+          # nightly alvo limpo: evita pool/debs antigos acumulando na subpasta.
+          # (Com destination_dir, o src do peaceiris já faz checkout do gh-pages
+          # existente e preserva o resto da árvore, incluindo /nightly quando o
+          # destino é a raiz.)
+          empty_dest_dir: ${{ env.IS_NIGHTLY == 'true' }}
 
   verify-published:
     name: Verify published repository is current
