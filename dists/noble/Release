@@ -6,14 +6,14 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Mon, 30 Nov 2026 17:57:11 UTC
+Date: Mon, 30 Nov 2026 19:31:15 UTC
 MD5Sum:
- 8e92c1e2151f11debf94d342ec92060b 2324 main/binary-amd64/Packages
- eee417893e198d88872ca0cd5ab43948 1074 main/binary-amd64/Packages.gz
- 8e92c1e2151f11debf94d342ec92060b 2324 main/binary-all/Packages
- eee417893e198d88872ca0cd5ab43948 1074 main/binary-all/Packages.gz
+ e8c433c8eba5e5c8853a4ac1e191e82f 2324 main/binary-amd64/Packages
+ c271e62c4097000a2f3c976ccfa86fb2 1074 main/binary-amd64/Packages.gz
+ e8c433c8eba5e5c8853a4ac1e191e82f 2324 main/binary-all/Packages
+ c271e62c4097000a2f3c976ccfa86fb2 1074 main/binary-all/Packages.gz
 SHA256:
- b5744b9526c5acac386988995bc2efe35b36d119c35a6a2293a75d25e1a557c4 2324 main/binary-amd64/Packages
- df8cb3c40cf169c5b03a660eca845195c60a1ab63552617b851036762070e829 1074 main/binary-amd64/Packages.gz
- b5744b9526c5acac386988995bc2efe35b36d119c35a6a2293a75d25e1a557c4 2324 main/binary-all/Packages
- df8cb3c40cf169c5b03a660eca845195c60a1ab63552617b851036762070e829 1074 main/binary-all/Packages.gz
+ cb6bd7fff5f4a5a8675efd551079bf0da71d6b3b448fdded32d084a264e23650 2324 main/binary-amd64/Packages
+ 63d8199213e8871de4ed8af3c4f79a66180dcae896bbd5931e5f6ce3c60a2d5d 1074 main/binary-amd64/Packages.gz
+ cb6bd7fff5f4a5a8675efd551079bf0da71d6b3b448fdded32d084a264e23650 2324 main/binary-all/Packages
+ 63d8199213e8871de4ed8af3c4f79a66180dcae896bbd5931e5f6ce3c60a2d5d 1074 main/binary-all/Packages.gz

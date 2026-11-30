@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Mon, 30 Nov 2026 17:57:11 UTC
+Date: Mon, 30 Nov 2026 19:31:15 UTC
 MD5Sum:
- 8e92c1e2151f11debf94d342ec92060b 2324 main/binary-amd64/Packages
- eee417893e198d88872ca0cd5ab43948 1074 main/binary-amd64/Packages.gz
- 8e92c1e2151f11debf94d342ec92060b 2324 main/binary-all/Packages
- eee417893e198d88872ca0cd5ab43948 1074 main/binary-all/Packages.gz
+ e8c433c8eba5e5c8853a4ac1e191e82f 2324 main/binary-amd64/Packages
+ c271e62c4097000a2f3c976ccfa86fb2 1074 main/binary-amd64/Packages.gz
+ e8c433c8eba5e5c8853a4ac1e191e82f 2324 main/binary-all/Packages
+ c271e62c4097000a2f3c976ccfa86fb2 1074 main/binary-all/Packages.gz
 SHA256:
- b5744b9526c5acac386988995bc2efe35b36d119c35a6a2293a75d25e1a557c4 2324 main/binary-amd64/Packages
- df8cb3c40cf169c5b03a660eca845195c60a1ab63552617b851036762070e829 1074 main/binary-amd64/Packages.gz
- b5744b9526c5acac386988995bc2efe35b36d119c35a6a2293a75d25e1a557c4 2324 main/binary-all/Packages
- df8cb3c40cf169c5b03a660eca845195c60a1ab63552617b851036762070e829 1074 main/binary-all/Packages.gz
+ cb6bd7fff5f4a5a8675efd551079bf0da71d6b3b448fdded32d084a264e23650 2324 main/binary-amd64/Packages
+ 63d8199213e8871de4ed8af3c4f79a66180dcae896bbd5931e5f6ce3c60a2d5d 1074 main/binary-amd64/Packages.gz
+ cb6bd7fff5f4a5a8675efd551079bf0da71d6b3b448fdded32d084a264e23650 2324 main/binary-all/Packages
+ 63d8199213e8871de4ed8af3c4f79a66180dcae896bbd5931e5f6ce3c60a2d5d 1074 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsNuPcACgkQ3iA/ySEd
-mNXdqg/+LvlqHyJgWN/G7ssQtKVn4YabIeu7vrwswMX+UGgz4vf5ent4SEz9SgUI
-MJuTPc5mf9wvMjKU+ZXiIxX+BYay4+cLKz2Q/n4qE8SbX5Yrdtdb6ga49XjvtgER
-DjThR6rUDHmcHH2Z8877/hrqgqL/L8vDLPVNZ7LjYyaIoI7fjwwPDbLndBeihnk8
-xxiJ9v2yDUsKqK5NfjIK/HalevS2UmxfW4lRrDri622nQUhwbapatC5Xhq4xcDkW
-XcNwTMWJNu1HBcfA5OxgCbCGSE9Ne+QCI4nYswuImObMU7x++OZfcZdZSSBo/mRE
-jnX90Q2m34C59fqhBufQiOqrg4mr69vC54AJmaw9/TryNNVrwEGkf0aMTSfdFffi
-Mq2j+MHvbvNN2gHsz7pNA0hXEEFQ2T7f15XHeLEhLkJL4s7JYyGGArPZyGV5UoIp
-85A2owGt7BOTsWD19plRX9hHLMoCizZ+LE8dEuIXa0pGwq9HD7OSZ9j2mL1f2GSY
-/Gbpcy3wvBLlDQPLR4maZUx5E9dem2vVzR0wCzen5Vc4LspJYENsvwA1aMkImYc7
-bUZmZ5VEKbkWCz/wIWf4vK7VqgDgRkH3CiqLylgLkjf8WMiIGhkzJlRxL/F7oDwx
-VLbxTDcxeEIf3yjpg9nWvWlsZR2/8ScMP6OZn+h+7d0BRRIWgPE=
-=Igr3
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsNzwMACgkQ3iA/ySEd
+mNWQeBAAkjJGTcgo91EHZlSMTk1NxxUtSu11at3w/wPFJEj0eiTbRS1SKdbrHDXs
+kc46CYeaJGE82yPZPqj9Dwiw6ZyzgXoKmdPMbpgv7ojCHeM6fPklNhs27Dc+FcQu
+IH11I67hEvJQPYLdaYHuh3nZxKKtRrCfeZlpTBzTLjBSXonuj7YaA5hC9It6NCwW
+McSISip0gmgaTSxzqJJJl/7s8HxZPqrjdZ9uGuGTQZ8crjFRdMupDca+FIdpqUw9
+8mdkn3VNccasLIJBgPc1gN2R0pNlGk5ug0kxNaem10W7+uKd4+znxkezkFXdnb9W
+Hxw5ipZzh1AdhqAOtmf0HgfRLvEsnHQGbVWZ+M8GTtkBDZmG5okizRAWPQm1Tb5Y
+vwNY+Ow17NmvC4vSr1xVeCIm5y6ZHzmEP5BC0s7F6T+63C5/UvyNV8vgTAP3Rsgj
+59bWsjCtxsA6r+9wV4zqJ5YPQdnMKa3JLjmmYm6q/LxkPszwx85hcxEzUeNVuXVB
+gyFzD6WSmQOwF3Hh9G81cKEXc8R/stoGK0cYx81MSJ/BqIu+pPLgqi3Ui85YehMe
+CZDNAHczW2bR4EcCeNHjsffSRilU3/2WWIepWsKvNMowBYHt++BpxFggNNzz25Ec
+9sUTLvjlrTmfUn4RQQg7rlwQj0SabBIEGkvMVz8/VQ38MAI0L8c=
+=2YsL
 -----END PGP SIGNATURE-----
