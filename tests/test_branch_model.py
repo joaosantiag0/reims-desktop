@@ -194,6 +194,13 @@ class TestReleaseWorkflowCompleteness(unittest.TestCase):
         self.assertIn('REIMS_VERSION="${tag#v}"', self.release_text)
         self.assertNotIn("Version: 0.1.0", self.release_text)
 
+    def test_release_uses_the_resolved_tag_not_ref_name(self):
+        """Em dispatch, github.ref_name é a branch: a tag vem de steps.ref."""
+        self.assertIn("id: ref", self.release_text)
+        self.assertIn('tag=${GITHUB_REF#refs/tags/}', self.release_text)
+        self.assertIn("tag_name: ${{ steps.ref.outputs.tag }}", self.release_text)
+        self.assertNotIn("github.ref_name || inputs.tag_name", self.release_text)
+
 
 class TestNightlyVersionFormat(unittest.TestCase):
     """O checker precisa aceitar e auditar a versão nightly."""
