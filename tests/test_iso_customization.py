@@ -156,8 +156,65 @@ class TestReimsCoreShipsBootAssets(unittest.TestCase):
         self.assertIn("apt-get install -y reims-core reims-gui reims-web", text)
 
 
-class TestWebBundleWiring(unittest.TestCase):
+class TestVerifyIsoCommit(unittest.TestCase):
+    """verify_iso_commit.sh asserts which commit produced a given ISO tree."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.script = ISO_SCRIPTS / "verify_iso_commit.sh"
+        os.chmod(cls.script, 0o755)
+
+    def _make_iso_dir(self, tmp: str, commit: str) -> Path:
+        root = Path(tmp) / "iso"
+        (root / ".disk").mkdir(parents=True)
+        (root / ".disk" / "reims-commit").write_text(
+            f"REIMS_COMMIT={commit}\nREIMS_VERSION=0.1.0\n", encoding="utf-8"
+        )
+        return root
+
+    def test_matching_commit_passes(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_iso_dir(tmp, "deadbeef1234")
+            res = subprocess.run(
+                [str(self.script), str(root), "--expect", "deadbeef1234"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("commit esperado", res.stdout)
+
+    def test_mismatched_commit_fails(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_iso_dir(tmp, "deadbeef1234")
+            res = subprocess.run(
+                [str(self.script), str(root), "--expect", "cafebabe5678"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("difere do esperado", res.stderr)
+
+    def test_missing_stamp_fails(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "iso"
+            (root / ".disk").mkdir(parents=True)
+            res = subprocess.run(
+                [str(self.script), str(root), "--expect", "x"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("não encontrado", res.stderr)
+
+    def test_iso_workflow_uses_verifier(self):
+        text = (REPO_ROOT / ".github" / "workflows" / "build-iso.yml").read_text(encoding="utf-8")
+        self.assertIn("verify_iso_commit.sh", text)
+
+
+class TestWebBundleWiring(unittest.TestCase):
     def test_build_web_rebuilds_frontend(self):
         text = (REPO_ROOT / "packaging" / "scripts" / "build_web_deb.sh").read_text(encoding="utf-8")
         self.assertIn("npm ci", text)
