@@ -1,8 +1,9 @@
 name: Deploy APT Repository to GitHub Pages
 
+# Branch model: main = production (what ISO installs track), nightly = rolling.
 on:
   push:
-    branches: [development, main, master]
+    branches: [main, nightly]
     paths:
       - "packaging/**"
       - "reims-gui/**"
@@ -31,6 +32,11 @@ jobs:
   build-and-deploy-apt:
     name: Build & Publish APT Repository
     runs-on: ubuntu-24.04
+    env:
+      # main/stable publishes at the repository root (what production apt
+      # sources point at); nightly publishes under /nightly so it can never be
+      # served to production machines as a plain `apt upgrade`.
+      IS_NIGHTLY: ${{ github.ref == 'refs/heads/nightly' }}
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -46,6 +52,15 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: reims-web/frontend/package-lock.json
+
+      - name: Resolve channel paths
+        run: |
+          if [[ "${IS_NIGHTLY}" == "true" ]]; then
+            echo "PUBLISH_DIR=nightly" >> "$GITHUB_ENV"
+          else
+            # Vazio = raiz do gh-pages (destination_dir vazio é a raiz).
+            echo "PUBLISH_DIR=" >> "$GITHUB_ENV"
+          fi
 
       - name: Build All Reims Debian Packages
         run: |
@@ -80,8 +95,11 @@ jobs:
         run: |
           # Mesmo formato do stamp da ISO (/etc/reims-commit, .disk/reims-commit),
           # gravado na raiz do repositório publicado para auditoria.
-          printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' \
-            "$(git rev-parse --short=12 HEAD)" "${REIMS_VERSION}" > repo/reims-commit
+          {
+            printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' \
+              "$(git rev-parse --short=12 HEAD)" "${REIMS_VERSION}"
+            printf 'REIMS_CHANNEL=%s\n' "$([ "${IS_NIGHTLY}" = "true" ] && echo nightly || echo stable)"
+          } > repo/reims-commit
           cat repo/reims-commit
 
       - name: Verify repository matches this commit
@@ -107,8 +125,14 @@ jobs:
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # "." = raiz (produção, mantém as demais pastas como /nightly);
+          # "nightly" = subpasta, sem tocar no canal de produção.
+          destination_dir: ${{ env.PUBLISH_DIR }}
           publish_dir: ./repo
           publish_branch: gh-pages
+          # Um push no gh-pages substitui a árvore inteira: o canal nightly mora
+          # numa subpasta, então o deploy de produção não pode apagá-la.
+          keep_files: ${{ env.IS_NIGHTLY != 'true' }}
 
   verify-published:
     name: Verify published repository is current
@@ -120,14 +144,20 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Compare published Packages with this commit
+        env:
+          IS_NIGHTLY: ${{ github.ref == 'refs/heads/nightly' }}
         run: |
+          base_url="https://joaosantiag0.github.io/reims-desktop"
+          if [[ "${IS_NIGHTLY}" == "true" ]]; then
+            base_url="${base_url}/nightly"
+          fi
           # O Pages pode servir a versão anterior por alguns instantes após o
           # deploy: tenta de novo antes de falhar. O stdout/stderr do checker
           # explica o que está desatualizado.
           for attempt in 1 2 3 4 5 6; do
-            echo "== Tentativa ${attempt} =="
+            echo "== Tentativa ${attempt} (${base_url}) =="
             if python3 scripts/check_published_apt.py \
-                 --base-url https://joaosantiag0.github.io/reims-desktop \
+                 --base-url "${base_url}" \
                  --commit "$(git rev-parse HEAD)"; then
               exit 0
             fi

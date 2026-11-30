@@ -1,10 +1,11 @@
 name: Reims Desktop CI
 
+# Branch model: main = production, nightly = rolling builds (see README).
 on:
   push:
-    branches: [ "master", "main", "development" ]
+    branches: [ "main", "nightly" ]
   pull_request:
-    branches: [ "master", "main", "development" ]
+    branches: [ "main", "nightly" ]
 
 jobs:
   test-and-package:

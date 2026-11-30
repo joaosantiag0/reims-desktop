@@ -2,14 +2,14 @@ name: Build Reims USB Flasher
 
 on:
   push:
-    branches: ["master", "main", "development"]
+    branches: ["main", "nightly"]
     paths:
       - "reims-flasher/**"
       - ".github/workflows/build-flasher.yml"
     tags:
       - "v*"
   pull_request:
-    branches: ["master", "main", "development"]
+    branches: ["main", "nightly"]
     paths:
       - "reims-flasher/**"
       - ".github/workflows/build-flasher.yml"

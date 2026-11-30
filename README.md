@@ -62,9 +62,28 @@ reims-desktop/
 
 ## 🌿 Branching Strategy
 
-This repository maintains two primary branches:
-- **`main` (Stable):** Production-ready code, official GitHub Releases (`v*`), and release ISO images.
-- **`development` (Rolling/Active):** Ongoing feature development, rapid testing, and rolling updates.
+The repository has exactly two long-lived branches. `master` and `development` were retired.
+
+| Branch | Role | Publishes |
+| :--- | :--- | :--- |
+| **`main`** | **Production.** What ISOs and APT installs track. | APT at the repository root; stable GitHub Releases (`v*` tags). |
+| **`nightly`** | Rolling integration. Every commit is built and tested. | APT at `/nightly`; a `nightly` pre-release (never marked *latest*). |
+
+How the channels stay isolated:
+
+- The `apt-repo.yml` workflow publishes `main` to the Pages root and `nightly` to
+  `https://joaosantiag0.github.io/reims-desktop/nightly`. A production machine
+  tracking the root source can never be upgraded to nightly code.
+- Production deploys run with `keep_files: true`, so publishing `main` does not
+  erase the `/nightly` subtree.
+- `release.yml` only cuts stable Releases from `refs/heads/main` or `v*` tags;
+  `nightly.yml` only ever opens a `nightly` **pre-release** (`make_latest: false`).
+- Package versions identify their origin channel: `0.1.0+build.<UTC>+<sha>` on
+  `main`, `0.1.0+nightly.<UTC>+<sha>` on `nightly`.
+
+Workflow: land changes on `nightly`, let CI and nightly builds prove them, then
+merge `nightly` → `main` to ship. Nightly is rebuilt daily at 04:17 UTC and on
+every push.
 
 ---
 
@@ -97,8 +116,8 @@ reims-desktop-update --full
 # Perform a rolling update directly from the stable main branch
 reims-desktop-update --git
 
-# Or pull and compile the cutting-edge development branch
-reims-desktop-update --branch development
+# Or pull and compile the rolling nightly branch
+reims-desktop-update --branch nightly
 
 # Or checkout and build a specific commit
 reims-desktop-update --commit <commit_hash>
@@ -111,10 +130,11 @@ Reims Desktop packages are published directly to an official APT repository host
 sudo apt update && sudo apt upgrade
 ```
 
-The repository (`noble/main`) is rebuilt and signed on every push to
-`development`/`main`/`master` (in addition to `v*` tags) by the
-`apt-repo.yml` workflow, which publishes the signed metadata (`InRelease`,
-`Release.gpg`) to https://joaosantiag0.github.io/reims-desktop. The signing
+The repository (`noble/main`) is rebuilt and signed on every push to `main` and
+`nightly` (in addition to `v*` tags) by the `apt-repo.yml` workflow, which
+publishes the signed metadata (`InRelease`, `Release.gpg`) to
+https://joaosantiag0.github.io/reims-desktop (`main`) and
+`.../reims-desktop/nightly` (`nightly`). The signing
 key lives in the `REIMS_APT_PRIVATE_KEY` GitHub secret; the matching public
 key is shipped by `reims-core` as
 `/usr/share/keyrings/reims-desktop-archive-keyring.gpg` (already referenced

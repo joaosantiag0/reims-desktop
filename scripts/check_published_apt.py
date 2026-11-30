@@ -34,9 +34,12 @@ DEFAULT_BASE_URL = "https://joaosantiag0.github.io/reims-desktop"
 # Pacotes que o repositório publica (reims-vgpu fica de fora: Release asset).
 EXPECTED_PACKAGES = ("reims-core", "reims-gui", "reims-web")
 
-# Aceita o formato antigo (0.1.0+build.<14 dígitos>) sem commit e o novo
-# (0.1.0+build.<14 dígitos>+<commit>).
-VERSION_RE = re.compile(r"^0\.1\.0\+build\.(\d{14})(?:\+([0-9a-f]{7,40}))?$")
+# Aceita o formato antigo (0.1.0+build.<14 dígitos>) sem commit, o de produção
+# (0.1.0+build.<14 dígitos>+<commit>) e o nightly
+# (0.1.0+nightly.<14 dígitos>+<commit>).
+VERSION_RE = re.compile(
+    r"^0\.1\.0\+(?:build|nightly)\.(\d{14})(?:\+([0-9a-f]{7,40}))?$"
+)
 
 
 def git_commit(ref: str = "HEAD", repo_root: Path = REPO_ROOT) -> str:
@@ -131,7 +134,7 @@ def evaluate(
         if commit is None:
             problems.append(
                 f"{package} com versão {version!r} sem o commit "
-                f"(esperado 0.1.0+build.<timestamp>+<commit>)."
+                f"(esperado 0.1.0+build|nightly.<timestamp>+<commit>)."
             )
         elif not is_commit_match(commit, expected_commit):
             problems.append(
