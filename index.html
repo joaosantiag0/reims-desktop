@@ -24,7 +24,7 @@
 sudo mkdir -p /usr/share/keyrings
 # (skip this step if reims-core is already installed - the keyring is already in place)
 sudo apt update
-sudo apt install reims-core reims-gui reims-vgpu</pre>
+sudo apt install reims-core reims-gui reims-web</pre>
   </div>
 
   <div class="card">
@@ -32,8 +32,14 @@ sudo apt install reims-core reims-gui reims-vgpu</pre>
     <ul>
       <li><strong>reims-core</strong>: System daemons, updater CLI, udev & udmabuf rules</li>
       <li><strong>reims-gui</strong>: Reims Desktop Control Center (Qt6 graphical interface)</li>
-      <li><strong>reims-vgpu</strong>: Accelerated QEMU virtualization stack with Metal/Vulkan bridging</li>
+      <li><strong>reims-web</strong>: Proxmox-style web console (FastAPI + React, port 8006)</li>
     </ul>
+    <p><strong>reims-vgpu</strong> (the accelerated QEMU stack, ~212 MB) is
+    intentionally not published here: it exceeds the GitHub Pages 100 MB file
+    limit, so it ships as the <a
+    href="https://github.com/joaosantiag0/reims-desktop/releases/latest/download/reims-vgpu-amd64.deb">reims-vgpu-amd64.deb</a>
+    release asset and is installed by <code>reims-firstboot-setup</code>.
+    <code>apt upgrade</code> updates the three packages above, not the upstream stack.</p>
   </div>
 
   <p style="margin-top: 40px; font-size: 12px; color: #64748b;">

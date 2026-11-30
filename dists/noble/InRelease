@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Mon, 30 Nov 2026 03:59:19 UTC
+Date: Mon, 30 Nov 2026 12:18:12 UTC
 MD5Sum:
- 31122b67cfec0b4871116d3b8fe431f1 2245 main/binary-amd64/Packages
- ef4d2026fef32cc35edbb73178f35b39 1067 main/binary-amd64/Packages.gz
- 31122b67cfec0b4871116d3b8fe431f1 2245 main/binary-all/Packages
- ef4d2026fef32cc35edbb73178f35b39 1067 main/binary-all/Packages.gz
+ e829787e65292d29a19f6869fbd8197f 2324 main/binary-amd64/Packages
+ 1b4723747bfa75d7009aeb05eb6ebe70 1077 main/binary-amd64/Packages.gz
+ e829787e65292d29a19f6869fbd8197f 2324 main/binary-all/Packages
+ 1b4723747bfa75d7009aeb05eb6ebe70 1077 main/binary-all/Packages.gz
 SHA256:
- f14b66ddbdc12639e2ed23e57abb51c01bc258e77a51485b15deaea566d29693 2245 main/binary-amd64/Packages
- fd00f130907f62c70612a06003905562ae1a9950d7f78cc5dc762bd226d0454d 1067 main/binary-amd64/Packages.gz
- f14b66ddbdc12639e2ed23e57abb51c01bc258e77a51485b15deaea566d29693 2245 main/binary-all/Packages
- fd00f130907f62c70612a06003905562ae1a9950d7f78cc5dc762bd226d0454d 1067 main/binary-all/Packages.gz
+ 5bdbc83f69f329dda9178c17c1c525cef221a945992a89bd20788725831e02d0 2324 main/binary-amd64/Packages
+ e914777133a851cfdde61e4653b89cce122c53558d21adde14abe6f38a6b56a7 1077 main/binary-amd64/Packages.gz
+ 5bdbc83f69f329dda9178c17c1c525cef221a945992a89bd20788725831e02d0 2324 main/binary-all/Packages
+ e914777133a851cfdde61e4653b89cce122c53558d21adde14abe6f38a6b56a7 1077 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsM9JcACgkQ3iA/ySEd
-mNU2Zg//QdEFEjv25UgOrSSoEABO6ygVIb7QI6Wpmz8VP7W97xpbHZXTd/aNQwAS
-igptgi6m8c6lrlbjOoMkASK4FO8smBD0Ap+YPX0xLzlskjpr6X4wKLUaLc2yQBLh
-eNdwI5rg2zYyklCF/LD8gEvh8O+eAwlGEXLGmZu+uSconTToQ/NWbJEckzVfDtWk
-IVJjeU+bTPArxRRURg8d+Lv9zClLar+lVk2NjxcMk6eAi25YdIBfnibgFjLl30WM
-/Ttxd2RXE9TPDRdhvMk9AOkv7EA0nAUs7UngpXiMwnEFb+O5d5WDLCxJQixl61PH
-hPZz7Iq01jhQvubGW3r/F3QFWYJKvNkv2eHe9ZNzDqfK5/sYPILY8XBzAXkJJKTH
-35T+4QdQiQecTpFU4yhVPAGsCaGItjMuNSVl2GMXVfky0l/pimLgpUQLffJBOz8p
-VlAK9dbtYNhZuEuu3QKBZvhx2VC4N7z9iBxByETQPsOAS+hk0GxQWAxlFjlaJOXx
-jy4/WGJIroy2Y5W3cV362P8kQVrOelquCHRC3cdVaCur/ILrYCQVKV/xBdvVoHVu
-FeVvZHvi9eBa7L8rCIYh4UL6Q6Oc9D6E6ZdsRHOBA2fz8AmUrnpMvGB1D92+VNzy
-mj8N47ex2p9qEslTd+Sfy7tstyBixA0TyQY9tFfjgvWXY/KgZDY=
-=KnWD
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsNaYQACgkQ3iA/ySEd
+mNV4Pg//fOSH1cAp82ObMrTYg50EjqqG6R7MGyg1zkHSXlCJYbG8N9N4xTIWN2TA
+EnzjDMJqupiaVjURkqac9rlnw97UOFveqjnFJEntTCNvMm/Sp0Z27zUGqTVrPDlO
+wIJV0P7RJ7f9/aQewsc/Kq7UfIqMMll0PxjRIwjJugwdn5edkkh9bf7zUFQdvG2F
+lTTj2WA1LiYrK0ZtLRGtSg0jEthbRopixG3u1eO2bKCfVqr8oHXTsiyxOgwRHTV+
+1GCqqdqW1wptcU/VZF2cXMRQ+d9cB5+KV1SdQJ144gidUVIGT41buZDcC5q5mXeJ
+1uj9Qrgr1Huez21Yh0Vti0y2VI1hKgy+lgjfr5ICGepAa75ItUC3wg08VNCohIvk
+mbSckTLQTLewFnfJfB5PUNCud7GbrAxLgArzMeODzMcE0WqJIDRWVtlO8yL3yDIH
+q3qp7b0o0WvcnErGcjWPgEsT/4CuITsi/QrGl0BeVZqxHEG934RxCuwZ/KFLQU3m
+w3hCeSUl0aY/OdDE1fuHKweqkMBucDIfIdianFBH5TB9P8tby9JXs1rG18kOyMPe
+wB1A780liCe9E4BesBicsfBnND+qaqwYVRmZOEfK5/QPzOvWvYevc41e94Mot8tC
+x2YUKLaNcDqXl/A4Lt5fq7CIwnJfkoOEpMUgQh+LL/bEYxYPWIw=
+=CSOg
 -----END PGP SIGNATURE-----
