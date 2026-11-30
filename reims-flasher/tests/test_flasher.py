@@ -160,9 +160,14 @@ def test_elevated_worker_uses_worker_flag_when_frozen(
         osa_script = cmd[2]
         import re
 
-        m = re.search(r"--result-file\s+([^\s\"]+)", osa_script)
+        # The path is shlex-quoted by the flasher. On POSIX it appears bare; on
+        # Windows `shlex.quote` wraps it in single quotes, which the old
+        # [^\s"]+ class captured literally, producing an invalid path. Strip
+        # surrounding quotes before using it.
+        m = re.search(r"--result-file\s+(\"[^\"]+\"|'[^']+'|\S+)", osa_script)
         assert m is not None
-        Path(m.group(1)).write_text(
+        result_path = m.group(1).strip("'\"")
+        Path(result_path).write_text(
             json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": False}),
             encoding="utf-8",
         )
