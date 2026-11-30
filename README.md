@@ -74,8 +74,10 @@ How the channels stay isolated:
 - The `apt-repo.yml` workflow publishes `main` to the Pages root and `nightly` to
   `https://joaosantiag0.github.io/reims-desktop/nightly`. A production machine
   tracking the root source can never be upgraded to nightly code.
-- Production deploys run with `keep_files: true`, so publishing `main` does not
-  erase the `/nightly` subtree.
+- Production deploys target the Pages root and the nightly deploy writes into a
+  clean `/nightly` subdirectory, so publishing `main` never erases the nightly
+  channel and the two channels cannot cancel each other (separate concurrency
+  groups).
 - `release.yml` only cuts stable Releases from `refs/heads/main` or `v*` tags;
   `nightly.yml` only ever opens a `nightly` **pre-release** (`make_latest: false`).
 - Package versions identify their origin channel: `0.1.0+build.<UTC>+<sha>` on
