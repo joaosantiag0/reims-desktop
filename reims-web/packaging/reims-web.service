@@ -11,15 +11,27 @@ Environment=PYTHONUNBUFFERED=1
 # Admin password: root-only file with a single line (plain or token).
 # Alternatively set REIMS_WEB_PASSWORD here (avoid committing secrets).
 EnvironmentFile=-/etc/reims/web.env
+# State (VMs, snapshots) lives under HOME. With ProtectHome=read-only /root is
+# read-only, so point HOME at the state directory created by StateDirectory=.
+Environment=HOME=/var/lib/reims-ctl
+# Directory the service runs in; must exist (created by postinst) or systemd
+# fails the unit before ExecStart under ProtectSystem=strict.
 WorkingDirectory=/usr/share/reims
 Restart=on-failure
 RestartSec=5
+
+# Certifica que os diretórios usados pelo serviço existem antes do ExecStart
+# (systemd 255/Noble). Sem eles o unit falhava com 226/NAMESPACE.
+StateDirectory=reims-ctl
+LogsDirectory=reims
+RuntimeDirectory=reims
+RuntimeDirectoryMode=0750
 
 # Hardening
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/reims-ctl /var/log/reims
+ReadWritePaths=/var/lib/reims-ctl /var/log/reims /etc/reims /run/reims
 PrivateTmp=true
 
 [Install]

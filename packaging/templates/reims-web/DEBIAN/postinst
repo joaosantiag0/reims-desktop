@@ -1,19 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# reims-web postinst: prepare the admin password and enable the service.
+# reims-web postinst: prepare runtime directories, the admin password and
+# enable the service.
 
 PASSWORD_DIR="/etc/reims"
 PASSWORD_FILE="${PASSWORD_DIR}/web-password"
 
-# O unit usa ProtectHome/ReadOnlyPaths com bind de /var/lib/reims-ctl:
-# o diretório precisa existir ou o systemd falha o mount namespace
-# (exit 226/NAMESPACE, crash-loop observado em instalações novas).
+# Directories the systemd unit needs *before* ExecStart:
+#   /var/lib/reims-ctl  state dir, also HOME (VMs, snapshots)
+#   /usr/share/reims    WorkingDirectory
+#   /var/log/reims      service logs
+# Under ProtectSystem=strict a missing WorkingDirectory makes systemd fail the
+# unit with 226/NAMESPACE before the process starts (crash-loop on fresh
+# installs). The unit also declares StateDirectory=/LogsDirectory=/RuntimeDirectory=,
+# which covers the same paths at start time (systemd 254+); this keeps older
+# systemd and `dpkg --configure` / unpack-only flows working too.
 STATE_DIR="/var/lib/reims-ctl"
-if [[ ! -d "${STATE_DIR}" ]]; then
-    mkdir -p "${STATE_DIR}"
-    chmod 755 "${STATE_DIR}"
-fi
+SHARE_DIR="/usr/share/reims"
+LOG_DIR="/var/log/reims"
+
+for dir in "${STATE_DIR}" "${SHARE_DIR}" "${LOG_DIR}"; do
+    if [[ ! -d "${dir}" ]]; then
+        mkdir -p "${dir}"
+    fi
+done
+chmod 755 "${STATE_DIR}" "${SHARE_DIR}"
+chmod 750 "${LOG_DIR}"
 
 if [[ ! -f "${PASSWORD_FILE}" ]]; then
     mkdir -p "${PASSWORD_DIR}"
