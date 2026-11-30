@@ -170,15 +170,18 @@ fi
 cp "${KERNEL}" "${BUILD_DIR}/image/casper/vmlinuz"
 cp "${INITRD}" "${BUILD_DIR}/image/casper/initrd"
 
-# Stamp de auditoria também na árvore da ISO (legível sem descompactar o squashfs).
-printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION}" \
-    > "${BUILD_DIR}/image/.disk/reims-commit"
-
 # Aplica o tema do GRUB e entradas de boot na árvore da ISO.
 echo "==> Aplicando customização à árvore de boot da ISO..."
+mkdir -p "${BUILD_DIR}/image/.disk"
 "${SCRIPT_DIR}/apply_customization.sh" "${BUILD_DIR}/chroot" "${BUILD_DIR}/image"
 
 mkdir -p "${BUILD_DIR}/image/isolinux" "${BUILD_DIR}/image/boot/grub" "${BUILD_DIR}/image/.disk"
+
+# Stamp de auditoria também na árvore da ISO (legível sem descompactar o squashfs).
+# Precisa vir DEPOIS do mkdir de .disk acima: gravar antes falhava com
+# "No such file or directory" e abortava o build (visto no CI).
+printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION}" \
+    > "${BUILD_DIR}/image/.disk/reims-commit"
 cp "${BUILD_DIR}/chroot/usr/lib/ISOLINUX/isolinux.bin" "${BUILD_DIR}/image/isolinux/"
 cp "${BUILD_DIR}/chroot/usr/lib/syslinux/modules/bios/ldlinux.c32" "${BUILD_DIR}/image/isolinux/"
 echo "Reims Desktop 24.04 LTS (${UBUNTU_RELEASE})" > "${BUILD_DIR}/image/.disk/info"

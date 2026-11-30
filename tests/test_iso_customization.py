@@ -93,6 +93,17 @@ class TestBuildIsoCustomization(unittest.TestCase):
         self.assertIn("/etc/reims-commit", text)
         self.assertIn(".disk/reims-commit", text)
 
+    def test_disk_stamp_is_written_after_mkdir(self):
+        """O stamp .disk/reims-commit não pode ser escrito antes de criar .disk.
+
+        O CI falhou com "image/.disk/reims-commit: No such file or directory"
+        quando o printf vinha antes do mkdir -p .../.disk.
+        """
+        text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
+        mkdir_pos = text.index('mkdir -p "${BUILD_DIR}/image/isolinux" "${BUILD_DIR}/image/boot/grub" "${BUILD_DIR}/image/.disk"')
+        stamp_pos = text.index('> "${BUILD_DIR}/image/.disk/reims-commit"')
+        self.assertLess(mkdir_pos, stamp_pos, ".disk must exist before the stamp is written")
+
     def test_build_iso_does_not_hardcode_package_version(self):
         text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
         self.assertNotIn("reims-core_0.1.0_all.deb", text)
