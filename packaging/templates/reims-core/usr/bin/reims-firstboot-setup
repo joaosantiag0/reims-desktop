@@ -56,9 +56,9 @@ if ! dpkg -i "${TMP_DEB}"; then
     apt-get install -f -y
 fi
 
-log "Sincronizando o apt (reims-core, reims-gui e sistema) ..."
+log "Sincronizando o apt (reims-core, reims-gui, reims-web e sistema) ..."
 apt-get update
-apt-get install -y reims-core reims-gui || true
+apt-get install -y reims-core reims-gui reims-web || true
 apt-get upgrade -y || true
 
 rm -f "${TMP_DEB}"

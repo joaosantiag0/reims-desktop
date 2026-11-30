@@ -72,6 +72,12 @@ class TestDebianPackaging(unittest.TestCase):
                 self.assertTrue(any("usr/bin/reims-update" in n for n in names))
                 self.assertTrue(any("themes/reims/theme.txt" in n for n in names))
                 self.assertTrue(any("themes/reims/background.png" in n for n in names))
+                # Assets exigidos por reims-boot-theme-apply / touchpad / Calamares / LXQt
+                self.assertTrue(any("usr/bin/reims-touchpad" in n for n in names))
+                self.assertTrue(any("xorg.conf.d/90-touchpad.conf" in n for n in names))
+                self.assertTrue(any("autostart/reims-touchpad.desktop" in n for n in names))
+                self.assertTrue(any("calamares/branding/reims/branding.desc" in n for n in names))
+                self.assertTrue(any("etc/xdg/lxqt/lxqt.conf" in n for n in names))
 
                 # O source apt deve ser assinado (sem [trusted=yes])
                 for n in names:

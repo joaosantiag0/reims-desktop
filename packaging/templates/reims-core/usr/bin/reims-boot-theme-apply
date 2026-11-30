@@ -5,25 +5,14 @@ echo "=================================================="
 echo "    Reims Desktop - Bootloader Theme Applicator   "
 echo "=================================================="
 
-# Localiza arquivos do tema do Reims
+# Localiza arquivos do tema do Reims. O reims-core empacota o tema em
+# /usr/share/grub/themes/reims, portanto não há fallback para caminhos de
+# desenvolvimento: se o pacote estiver íntegro, o tema está no lugar.
 THEME_SRC="/usr/share/grub/themes/reims"
-if [[ ! -d "${THEME_SRC}" ]] || [[ ! -f "${THEME_SRC}/theme.txt" ]]; then
-    # Fallback para o caminho dentro do repositório
-    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    for CANDIDATE in \
-        "${SCRIPT_DIR}/../../../../iso-builder/customization/grub" \
-        "${SCRIPT_DIR}/../../../iso-builder/customization/grub" \
-        "${SCRIPT_DIR}/../../iso-builder/customization/grub" \
-        "/home/joao/reims-os/iso-builder/customization/grub"; do
-        if [[ -d "${CANDIDATE}" ]] && [[ -f "${CANDIDATE}/theme.txt" ]]; then
-            THEME_SRC="$(cd "${CANDIDATE}" && pwd)"
-            break
-        fi
-    done
-fi
 
 if [[ ! -d "${THEME_SRC}" ]] || [[ ! -f "${THEME_SRC}/theme.txt" ]]; then
     echo "ERRO: Arquivos de tema do Reims não encontrados em ${THEME_SRC}!" >&2
+    echo "Reinstale o pacote reims-core (dpkg -i reims-core_*.deb)." >&2
     exit 1
 fi
 

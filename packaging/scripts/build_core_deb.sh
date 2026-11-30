@@ -26,6 +26,33 @@ cp -f "${REPO_ROOT}/iso-builder/customization/grub/50_reims_theme.cfg" "${STAGE_
 chmod -R 644 "${STAGE_DIR}/usr/share/grub/themes/reims/"*
 chmod 644 "${STAGE_DIR}/etc/default/grub.d/50_reims_theme.cfg"
 
+# Empacota os demais assets que reims-boot-theme-apply, reims-touchpad, o
+# Calamares e o LXQt esperam em tempo de execução. Sem isso a ISO/instalação
+# dependeria de arquivos soltos em iso-builder/customization/.
+CUSTOM_DIR="${REPO_ROOT}/iso-builder/customization"
+CALAMARES_DIR="${REPO_ROOT}/iso-builder/config/calamares"
+
+# Touchpad: config Xorg, script e autostart
+mkdir -p "${STAGE_DIR}/usr/share/X11/xorg.conf.d" \
+         "${STAGE_DIR}/etc/X11/xorg.conf.d" \
+         "${STAGE_DIR}/etc/xdg/autostart" \
+         "${STAGE_DIR}/usr/bin"
+cp -f "${CUSTOM_DIR}/90-touchpad.conf" "${STAGE_DIR}/usr/share/X11/xorg.conf.d/90-touchpad.conf"
+cp -f "${CUSTOM_DIR}/90-touchpad.conf" "${STAGE_DIR}/etc/X11/xorg.conf.d/90-touchpad.conf"
+cp -f "${CUSTOM_DIR}/reims-touchpad.sh" "${STAGE_DIR}/usr/bin/reims-touchpad"
+cp -f "${CUSTOM_DIR}/reims-touchpad.desktop" "${STAGE_DIR}/etc/xdg/autostart/reims-touchpad.desktop"
+
+# Configuração do LXQt (tema escuro Reims)
+mkdir -p "${STAGE_DIR}/etc/xdg/lxqt"
+cp -f "${CUSTOM_DIR}/lxqt.conf" "${STAGE_DIR}/etc/xdg/lxqt/lxqt.conf"
+
+# Branding do Calamares (dados de identidade visual)
+mkdir -p "${STAGE_DIR}/usr/share/calamares/branding/reims"
+cp -rf "${CALAMARES_DIR}/branding/reims/." "${STAGE_DIR}/usr/share/calamares/branding/reims/"
+cp -f "${CUSTOM_DIR}/reims-logo.png" "${STAGE_DIR}/usr/share/calamares/branding/reims/logo.png"
+cp -f "${CUSTOM_DIR}/reims-logo.png" "${STAGE_DIR}/usr/share/calamares/branding/reims/welcome.png"
+cp -f "${CUSTOM_DIR}/reims-logo.png" "${STAGE_DIR}/usr/share/calamares/branding/reims/icon.png"
+
 # Garante permissões adequadas
 chmod 755 "${STAGE_DIR}/DEBIAN"
 chmod 755 "${STAGE_DIR}/DEBIAN/postinst"
@@ -43,6 +70,14 @@ fi
 if [[ -f "${STAGE_DIR}/etc/sudoers.d/90-reims-vm-mode" ]]; then
     chmod 440 "${STAGE_DIR}/etc/sudoers.d/90-reims-vm-mode"
 fi
+
+# Executáveis injetados a partir da customização
+chmod 755 "${STAGE_DIR}/usr/bin/reims-touchpad"
+chmod 644 "${STAGE_DIR}/usr/share/X11/xorg.conf.d/90-touchpad.conf" \
+          "${STAGE_DIR}/etc/X11/xorg.conf.d/90-touchpad.conf" \
+          "${STAGE_DIR}/etc/xdg/autostart/reims-touchpad.desktop" \
+          "${STAGE_DIR}/etc/xdg/lxqt/lxqt.conf"
+chmod -R 644 "${STAGE_DIR}/usr/share/calamares/branding/reims/"*
 
 # Aplica a versão no control e gera o pacote
 sed -i.bak "s/^Version: .*/Version: ${REIMS_VERSION}/" "${STAGE_DIR}/DEBIAN/control"
