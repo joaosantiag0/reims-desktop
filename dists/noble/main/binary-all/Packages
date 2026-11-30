@@ -1,5 +1,5 @@
 Package: reims-core
-Version: 0.1.0+build.20261130191400+5aa543a89707
+Version: 0.1.0+build.20261130212535+6ae543480385
 Section: admin
 Priority: optional
 Architecture: all
@@ -8,13 +8,13 @@ Depends: qemu-system-x86, ovmf, swtpm, libvulkan1, mesa-vulkan-drivers, udev, op
 Description: Core configuration and kernel rules for Reims Desktop (reims-vgpu)
  Configures kernel modules (/dev/udmabuf, kvm) and udev access rules
  required for accelerated macOS guest virtualization on Linux hosts.
-Filename: pool/main/reims-core_0.1.0+build.20261130191400+5aa543a89707_all.deb
-Size: 10488786
-SHA256: 09a89323d0a645082dfd8d728679fbfd5fb4d082e9e6035b12b06f8a2841e767
-MD5sum: b6a719e0b52a19e54a603a64b0c1cf36
+Filename: pool/main/reims-core_0.1.0+build.20261130212535+6ae543480385_all.deb
+Size: 10488796
+SHA256: 0466c55cc33cee371df97ec5c74396799c584324f8af9d9b3631a158c51ddea4
+MD5sum: 559cf2aa8096afdc792525051933c6d8
 
 Package: reims-gui
-Version: 0.1.0+build.20261130191400+5aa543a89707
+Version: 0.1.0+build.20261130212535+6ae543480385
 Section: utils
 Priority: optional
 Architecture: all
@@ -23,13 +23,13 @@ Depends: python3 (>= 3.10), python3-pyqt6 | python3-pyside6 | python3-pyqt5, rei
 Description: Graphical Interface for Reims Desktop and reims-desktop-ctl
  Modern Qt6 graphical user interface for managing macOS virtual machines
  with hardware-accelerated graphics using reims-vgpu and Vulkan.
-Filename: pool/main/reims-gui_0.1.0+build.20261130191400+5aa543a89707_all.deb
-Size: 3825694
-SHA256: 0c89ff04723ea40ff03b0a891582f94d67df7a9d96e6fdb3ed102cc85099a88c
-MD5sum: ec46f4a80cebf4c1d86960d9dd3afe42
+Filename: pool/main/reims-gui_0.1.0+build.20261130212535+6ae543480385_all.deb
+Size: 3825700
+SHA256: c2602da0e5a757e22604a58fdb48ce2365826769c64fd9eb6bf9e803460cd017
+MD5sum: 271cfe0be456a23c3c0f5ebf047936d8
 
 Package: reims-web
-Version: 0.1.0+build.20261130191400+5aa543a89707
+Version: 0.1.0+build.20261130212535+6ae543480385
 Section: utils
 Priority: optional
 Architecture: all
@@ -41,7 +41,7 @@ Description: Proxmox-style Web Console for Reims Desktop
  live host charts, diagnostics, GPU list, VM lifecycle and creation wizard.
  Reims Desktop is an independent community project with no affiliation with
  Apple Inc. or the upstream Reims (steelbrain/reims-vgpu) project.
-Filename: pool/main/reims-web_0.1.0+build.20261130191400+5aa543a89707_all.deb
-Size: 10415844
-SHA256: c6ec588fc67dbf6d4b9fd0c7bc4f1651e1abe06d5788eb3e2c2876de819549c9
-MD5sum: a601d57d7312bd8fcf5c3a33a5dbee93
+Filename: pool/main/reims-web_0.1.0+build.20261130212535+6ae543480385_all.deb
+Size: 10415824
+SHA256: 812cbdd03c24df180518cb8feede3ba11dd7712064e72bd12c5af89cabdeebe0
+MD5sum: 4b4616c4805a86ff03470c70b5f81f3a
