@@ -1,0 +1,124 @@
+"""Tests for the ISO customization pipeline (branding actually reaches the image).
+
+These tests protect the audit fixes from reims-os issue #1:
+  * build_iso.sh must apply iso-builder/customization/** before mksquashfs;
+  * the REIMS_COMMIT audit stamp must be embedded in the image;
+  * build_iso.sh must not hardcode package versions;
+  * reims-boot-theme-apply must not fall back to developer home paths.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ISO_SCRIPTS = REPO_ROOT / "iso-builder" / "scripts"
+CUSTOM_DIR = REPO_ROOT / "iso-builder" / "customization"
+CORE_TEMPLATE = REPO_ROOT / "packaging" / "templates" / "reims-core"
+
+
+class TestBuildIsoCustomization(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        for script in ISO_SCRIPTS.glob("*.sh"):
+            os.chmod(script, 0o755)
+
+    def test_apply_customization_script_exists_and_strict(self):
+        script = ISO_SCRIPTS / "apply_customization.sh"
+        self.assertTrue(script.exists(), "apply_customization.sh not found")
+        self.assertTrue(script.stat().st_mode & 0o111, "apply_customization.sh must be executable")
+        text = script.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("#!/usr/bin/env bash"))
+        self.assertIn("set -euo pipefail", text)
+
+    def test_apply_customization_has_no_developer_home_paths(self):
+        text = (ISO_SCRIPTS / "apply_customization.sh").read_text(encoding="utf-8")
+        self.assertNotIn("/home/joao", text)
+        self.assertNotIn("/Users/", text)
+
+    def test_apply_customization_dry_run(self):
+        script = ISO_SCRIPTS / "apply_customization.sh"
+        res = subprocess.run([str(script), "--dry-run"], capture_output=True, text=True)
+        self.assertEqual(
+            res.returncode,
+            0,
+            f"apply_customization.sh --dry-run failed:\n{res.stdout}\n{res.stderr}",
+        )
+        self.assertIn("dry-run", res.stdout)
+
+    def test_build_iso_applies_customization(self):
+        text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
+        # A customização precisa ser aplicada ao rootfs e à árvore da ISO.
+        self.assertIn('apply_customization.sh" "${BUILD_DIR}/chroot"', text)
+        self.assertIn('apply_customization.sh" "${BUILD_DIR}/chroot" "${BUILD_DIR}/image"', text)
+        # E deve ocorrer ANTES do mksquashfs que congela o rootfs.
+        apply_pos = text.index('apply_customization.sh" "${BUILD_DIR}/chroot"')
+        squash_pos = text.index("mksquashfs \"${BUILD_DIR}/chroot\"")
+        self.assertLess(apply_pos, squash_pos, "customization must be applied before mksquashfs")
+
+    def test_build_iso_embeds_reims_commit_stamp(self):
+        text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("REIMS_COMMIT", text)
+        self.assertIn("/etc/reims-commit", text)
+        self.assertIn(".disk/reims-commit", text)
+
+    def test_build_iso_does_not_hardcode_package_version(self):
+        text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
+        self.assertNotIn("reims-core_0.1.0_all.deb", text)
+        self.assertNotIn("reims-gui_0.1.0_all.deb", text)
+        self.assertIn('compgen -G "${DIST_DIR}/${pkg}_*.deb"', text)
+
+    def test_build_iso_dry_run_reports_stamp_and_customization(self):
+        res = subprocess.run(
+            [str(ISO_SCRIPTS / "build_iso.sh"), "--dry-run"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"dry-run failed:\n{res.stdout}\n{res.stderr}")
+        self.assertIn("REIMS_COMMIT", res.stdout)
+        self.assertIn("apply_customization.sh validado (dry-run)", res.stdout)
+        self.assertIn("Validação do pipeline de ISO concluída com 100% de sucesso!", res.stdout)
+
+
+class TestReimsCoreShipsBootAssets(unittest.TestCase):
+    """reims-core must package what reims-boot-theme-apply / touchpad expect."""
+
+    def test_boot_theme_apply_has_no_hardcoded_fallback(self):
+        script = CORE_TEMPLATE / "usr" / "bin" / "reims-boot-theme-apply"
+        self.assertTrue(script.exists())
+        text = script.read_text(encoding="utf-8")
+        self.assertNotIn("/home/joao", text)
+        self.assertNotIn("CANDIDATE", text)
+        self.assertIn('THEME_SRC="/usr/share/grub/themes/reims"', text)
+        self.assertIn("set -euo pipefail", text)
+
+    def test_build_core_packages_expected_assets(self):
+        text = (REPO_ROOT / "packaging" / "scripts" / "build_core_deb.sh").read_text(encoding="utf-8")
+        # Assets exigidos por reims-boot-theme-apply, reims-touchpad, Calamares e LXQt.
+        self.assertIn("iso-builder/customization/grub/", text)
+        self.assertIn("reims-touchpad.sh", text)
+        self.assertIn("90-touchpad.conf", text)
+        self.assertIn("reims-touchpad.desktop", text)
+        self.assertIn("calamares/branding/reims", text)
+        self.assertIn("lxqt.conf", text)
+
+    def test_firstboot_setup_installs_reims_web(self):
+        setup = CORE_TEMPLATE / "usr" / "bin" / "reims-firstboot-setup"
+        text = setup.read_text(encoding="utf-8")
+        self.assertIn("apt-get install -y reims-core reims-gui reims-web", text)
+
+
+class TestWebBundleWiring(unittest.TestCase):
+
+    def test_build_web_rebuilds_frontend(self):
+        text = (REPO_ROOT / "packaging" / "scripts" / "build_web_deb.sh").read_text(encoding="utf-8")
+        self.assertIn("npm ci", text)
+        self.assertIn("npm run build", text)
+        self.assertIn("frontend_bundle.py", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

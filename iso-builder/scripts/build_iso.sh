@@ -15,6 +15,15 @@ ISO_OUTPUT_DIR="${REPO_ROOT}/dist/iso"
 DRY_RUN=false
 UBUNTU_RELEASE="noble"
 UBUNTU_MIRROR="http://archive.ubuntu.com/ubuntu/"
+# Commit de auditoria embutido na ISO (REIMS_COMMIT stamp). Determinado no
+# checkout atual, com fallback para o que o CI expuser.
+REIMS_COMMIT="${REIMS_COMMIT:-}"
+if [[ -z "${REIMS_COMMIT}" ]] && command -v git >/dev/null 2>&1; then
+    REIMS_COMMIT="$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || true)"
+fi
+REIMS_COMMIT="${REIMS_COMMIT:-unknown}"
+# Versão dos pacotes Reims embutidos na ISO (sobrescrevível no CI).
+REIMS_VERSION="${REIMS_VERSION:-0.1.0}"
 
 for arg in "$@"; do
     case "${arg}" in
@@ -44,7 +53,13 @@ fi
 
 # 2. Garante compilação dos pacotes Reims (.deb)
 echo "==> Verificando pacotes .deb do Reims Desktop..."
-if [[ ! -f "${DIST_DIR}/reims-core_0.1.0_all.deb" ]] || [[ ! -f "${DIST_DIR}/reims-gui_0.1.0_all.deb" ]]; then
+packages_present=true
+for pkg in reims-core reims-gui reims-web; do
+    if ! compgen -G "${DIST_DIR}/${pkg}_*.deb" >/dev/null; then
+        packages_present=false
+    fi
+done
+if [[ "${packages_present}" != "true" ]]; then
     echo "==> Compilando pacotes Debian..."
     "${REPO_ROOT}/packaging/scripts/build_all.sh"
 fi
@@ -54,8 +69,11 @@ if [[ "${DRY_RUN}" == "true" ]]; then
     echo "==> [MODO SIMULAÇÃO / DRY-RUN ATIVO]"
     echo "✓ Lista de pacotes verificada com sucesso ($(grep -vc '^#' "${CONFIG_DIR}/packages.list" | tr -d ' ') pacotes)."
     echo "✓ Configurações do Calamares e temas validados."
+    echo "✓ Customização (wallpaper, GRUB, LXQt, touchpad, Calamares) validada:"
+    "${SCRIPT_DIR}/apply_customization.sh" --dry-run | sed 's/^/    /'
     echo "✓ Pacotes Debian presentes:"
     ls -lh "${DIST_DIR}"/*.deb
+    echo "✓ Commit de auditoria embutido na ISO: ${REIMS_COMMIT} (REIMS_COMMIT)"
     echo "✓ Validação do pipeline de ISO concluída com 100% de sucesso!"
     exit 0
 fi
@@ -125,6 +143,17 @@ umount "${BUILD_DIR}/chroot/sys"
 umount "${BUILD_DIR}/chroot/proc"
 umount "${BUILD_DIR}/chroot/dev"
 
+# Aplica a customização (branding) ao rootfs antes de compactar o SquashFS.
+# Sem isso a imagem sairia com a identidade padrão do Ubuntu.
+echo "==> Aplicando customização do Reims Desktop ao rootfs..."
+"${SCRIPT_DIR}/apply_customization.sh" "${BUILD_DIR}/chroot"
+
+# Stamp de auditoria: qual commit gerou esta ISO.
+echo "==> Gravando stamp de auditoria REIMS_COMMIT=${REIMS_COMMIT}..."
+mkdir -p "${BUILD_DIR}/chroot/etc"
+printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION:-0.1.0}" \
+    > "${BUILD_DIR}/chroot/etc/reims-commit"
+
 echo "==> Gerando imagem SquashFS compactada com zstd..."
 mkdir -p "${BUILD_DIR}/image/casper"
 mksquashfs "${BUILD_DIR}/chroot" "${BUILD_DIR}/image/casper/filesystem.squashfs" -comp zstd -Xcompression-level 15
@@ -141,10 +170,19 @@ fi
 cp "${KERNEL}" "${BUILD_DIR}/image/casper/vmlinuz"
 cp "${INITRD}" "${BUILD_DIR}/image/casper/initrd"
 
+# Stamp de auditoria também na árvore da ISO (legível sem descompactar o squashfs).
+printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION}" \
+    > "${BUILD_DIR}/image/.disk/reims-commit"
+
+# Aplica o tema do GRUB e entradas de boot na árvore da ISO.
+echo "==> Aplicando customização à árvore de boot da ISO..."
+"${SCRIPT_DIR}/apply_customization.sh" "${BUILD_DIR}/chroot" "${BUILD_DIR}/image"
+
 mkdir -p "${BUILD_DIR}/image/isolinux" "${BUILD_DIR}/image/boot/grub" "${BUILD_DIR}/image/.disk"
 cp "${BUILD_DIR}/chroot/usr/lib/ISOLINUX/isolinux.bin" "${BUILD_DIR}/image/isolinux/"
 cp "${BUILD_DIR}/chroot/usr/lib/syslinux/modules/bios/ldlinux.c32" "${BUILD_DIR}/image/isolinux/"
 echo "Reims Desktop 24.04 LTS (${UBUNTU_RELEASE})" > "${BUILD_DIR}/image/.disk/info"
+echo "REIMS_COMMIT=${REIMS_COMMIT}" >> "${BUILD_DIR}/image/.disk/info"
 
 cat << 'EOF' > "${BUILD_DIR}/image/isolinux/isolinux.cfg"
 DEFAULT linux
@@ -154,10 +192,11 @@ LABEL linux
   APPEND initrd=/casper/initrd boot=casper quiet splash ---
 EOF
 
-cat << 'EOF' > "${BUILD_DIR}/image/boot/grub/grub.cfg"
+# Injeta o stamp de commit na entrada de boot da ISO (auditoria sem montar squashfs)
+cat << EOF > "${BUILD_DIR}/image/boot/grub/grub.cfg"
 set default=0
 set timeout=5
-menuentry "Reims Desktop 24.04" {
+menuentry "Reims Desktop 24.04 (commit ${REIMS_COMMIT})" {
   linux /casper/vmlinuz boot=casper quiet splash ---
   initrd /casper/initrd
 }
