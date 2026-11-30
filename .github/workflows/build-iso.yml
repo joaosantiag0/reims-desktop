@@ -23,13 +23,40 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y debootstrap xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin mtools dosfstools
 
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: reims-web/frontend/package-lock.json
+
       - name: Build All Reims Debian Packages
         run: |
           ./packaging/scripts/build_all.sh --mock
 
       - name: Build Reims Desktop ISO
+        env:
+          REIMS_COMMIT: ${{ github.sha }}
         run: |
           sudo ./iso-builder/scripts/build_iso.sh
+
+      - name: Verify ISO embeds the built commit
+        run: |
+          # O stamp REIMS_COMMIT fica em .disk/reims-commit dentro da ISO.
+          iso="$(ls dist/iso/*.iso | head -n1)"
+          echo "Checking REIMS_COMMIT stamp in ${iso}"
+          tmp="$(mktemp -d)"
+          xorriso -osirrox on -indev "${iso}" -extract /.disk/reims-commit "${tmp}/reims-commit" 2>/dev/null || true
+          if [ -f "${tmp}/reims-commit" ]; then
+            cat "${tmp}/reims-commit"
+            grep -q "$(git rev-parse --short=12 HEAD)" "${tmp}/reims-commit" || {
+              echo "ERRO: REIMS_COMMIT da ISO não corresponde ao HEAD do checkout" >&2
+              exit 1
+            }
+          else
+            echo "ERRO: stamp REIMS_COMMIT ausente na ISO" >&2
+            exit 1
+          fi
 
       - name: Upload Reims Desktop ISO Image (Artifact)
         uses: actions/upload-artifact@v4

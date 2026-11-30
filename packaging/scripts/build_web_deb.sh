@@ -12,6 +12,32 @@ REIMS_VERSION="${REIMS_VERSION:-0.1.0}"
 
 echo "==> Iniciando empacotamento do reims-web..."
 
+FRONTEND_DIR="${REPO_ROOT}/reims-web/frontend"
+STATIC_DIR="${REPO_ROOT}/reims-web/src/reims_web/static"
+
+# Reconstrói o bundle React antes de empacotar, para que o .deb nunca leve um
+# static/assets/* desatualizado em relação ao código-fonte do frontend.
+# Pode ser desativado com REIMS_SKIP_FRONTEND_BUILD=1 (ex.: ambientes offline
+# que já fornecem o bundle commitado).
+if [[ "${REIMS_SKIP_FRONTEND_BUILD:-0}" != "1" ]]; then
+    if ! command -v npm >/dev/null 2>&1; then
+        echo "AVISO: npm não encontrado; usando o bundle commitado em ${STATIC_DIR}." >&2
+    elif [[ ! -f "${FRONTEND_DIR}/package.json" ]]; then
+        echo "AVISO: ${FRONTEND_DIR}/package.json não encontrado; usando bundle commitado." >&2
+    else
+        echo "==> Reconstruindo frontend React (npm ci && npm run build)..."
+        if [[ -f "${FRONTEND_DIR}/package-lock.json" ]]; then
+            ( cd "${FRONTEND_DIR}" && npm ci --no-audit --no-fund )
+        else
+            ( cd "${FRONTEND_DIR}" && npm install --no-audit --no-fund )
+        fi
+        ( cd "${FRONTEND_DIR}" && npm run build )
+        # Registra o fingerprint das fontes que geraram o bundle empacotado,
+        # usado pelo teste que detecta bundle desatualizado.
+        python3 "${REPO_ROOT}/scripts/frontend_bundle.py" write
+    fi
+fi
+
 # Limpeza e preparação
 rm -rf "${STAGE_DIR}"
 mkdir -p "${STAGE_DIR}" "${DIST_DIR}"
