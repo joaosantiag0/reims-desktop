@@ -119,6 +119,16 @@ class TestNightlyChannelIsolation(unittest.TestCase):
         self.assertTrue(step["with"]["prerelease"])
         self.assertFalse(step["with"]["make_latest"])
 
+    def test_nightly_release_tag_does_not_collide_with_the_branch(self):
+        """Uma tag `nightly` colide com a branch homônima no `git push`.
+
+        `git push origin refs/tags/nightly` falha com "dst refspec nightly
+        matches more than one"; a release usa `nightly-build` como tag.
+        """
+        self.assertIn("refs/tags/nightly-build", self.nightly_text)
+        self.assertIn("tag_name: nightly-build", self.nightly_text)
+        self.assertNotIn("refs/tags/nightly\n", self.nightly_text)
+
     def test_nightly_does_not_attach_vgpu_or_publish_root(self):
         self.assertNotIn("reims-vgpu_*.deb", self.nightly_text)
         self.assertNotIn("publish_dir", self.nightly_text)

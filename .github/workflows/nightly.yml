@@ -75,17 +75,20 @@ jobs:
           echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
           ./packaging/scripts/build_all.sh
 
-      - name: Move the nightly tag to this commit
+      - name: Move the nightly release tag to this commit
         run: |
+          # A release precisa de uma tag, mas `nightly` é também o nome da
+          # branch — uma tag homônima torna `git push origin <ref>` ambíguo
+          # ("matches more than one"). Use um namespace de tag distinto.
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f nightly "$GITHUB_SHA"
-          git push -f origin refs/tags/nightly
+          git tag -f nightly-build "$GITHUB_SHA"
+          git push -f origin refs/tags/nightly-build
 
       - name: Publish nightly prerelease
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: nightly
+          tag_name: nightly-build
           name: Reims Desktop (nightly)
           body: |
             Automated nightly build from `nightly` @ ${{ github.sha }}.
