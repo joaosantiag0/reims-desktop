@@ -218,7 +218,9 @@ class TestAptWorkflowWiring(unittest.TestCase):
 
     def test_publish_version_records_commit(self):
         self.assertIn("git rev-parse --short=12 HEAD", self.text)
-        self.assertIn("0.1.0+build.$(date -u +%Y%m%d%H%M%S)", self.text)
+        # O prefixo depende do canal (build no stable, nightly no nightly),
+        # então o teste verifica a composição, não um literal fixo.
+        self.assertIn('REIMS_VERSION="0.1.0+${prefix}.$(date -u +%Y%m%d%H%M%S)', self.text)
 
     def test_workflow_verifies_published_metadata(self):
         self.assertIn("check_published_apt.py", self.text)
