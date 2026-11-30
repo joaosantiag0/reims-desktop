@@ -48,6 +48,54 @@ class TestWebApiWithAuth(unittest.TestCase):
         res = self.tc.get("/api/vms", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(res.status_code, 401)
 
+    def test_web_security_auth_2fa_and_service_disable(self):
+        import tempfile
+        from pathlib import Path
+        from reims_gui.core.web_security import totp_code
+
+        with tempfile.TemporaryDirectory() as tmp:
+            auth = AuthManager(None, config_path=Path(tmp) / "web-auth.json")
+            app = create_app(mock=True, auth_manager=auth, client=self.client)
+            tc = TestClient(app)
+
+            # Enable password auth
+            res = tc.post("/api/web-security/auth", json={"enabled": True, "password": "newpw"})
+            self.assertEqual(res.status_code, 200)
+            token = res.json()["token"]
+            headers = {"Authorization": f"Bearer {token}"}
+
+            # Begin & confirm 2FA
+            setup = tc.post("/api/web-security/2fa/setup", headers=headers).json()
+            bad = tc.post("/api/web-security/2fa/confirm", headers=headers, json={"code": "999999"})
+            if totp_code(setup["secret"]) != "999999":
+                self.assertEqual(bad.status_code, 403)
+            ok = tc.post(
+                "/api/web-security/2fa/confirm",
+                headers=headers,
+                json={"code": totp_code(setup["secret"])},
+            )
+            self.assertEqual(ok.status_code, 200)
+
+            # Login step 1 returns requires_2fa without token
+            step1 = tc.post("/api/login", json={"password": "newpw"})
+            self.assertEqual(step1.status_code, 200)
+            self.assertTrue(step1.json()["requires_2fa"])
+            self.assertNotIn("token", step1.json())
+
+            # Login step 2 with valid TOTP returns token
+            step2 = tc.post(
+                "/api/login",
+                json={"password": "newpw", "totp_code": totp_code(setup["secret"])},
+            )
+            self.assertEqual(step2.status_code, 200)
+            self.assertIn("token", step2.json())
+
+            # Disable 2FA and service (mock)
+            self.assertEqual(tc.post("/api/web-security/2fa/disable", headers=headers).status_code, 200)
+            svc_res = tc.post("/api/web-security/service/disable", headers=headers)
+            self.assertEqual(svc_res.status_code, 200)
+            self.assertTrue(svc_res.json()["ok"])
+
     # ------------------------------------------------------------ vms
     def test_list_vms_returns_mock_fleet(self):
         res = self.tc.get("/api/vms", headers=self.headers)
@@ -183,6 +231,118 @@ class TestWebApiWithAuth(unittest.TestCase):
         res = self.tc.get("/api/i18n", params={"lang": "../etc"})
         self.assertEqual(res.status_code, 422)
 
+    def test_vm_settings_and_maintenance_endpoints(self):
+        res = self.tc.get("/api/vms/macOS-Tahoe-Dev/settings", headers=self.headers)
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        for key in (
+            "displays",
+            "capture",
+            "audio_backend",
+            "log_level",
+            "mac_address",
+            "stop_timeout_secs",
+            "extra_args",
+            "extra_env",
+        ):
+            self.assertIn(key, data)
+
+        patch_res = self.tc.patch(
+            "/api/vms/macOS-Tahoe-Dev/settings",
+            headers=self.headers,
+            json={
+                **data,
+                "displays": 3,
+                "capture": False,
+                "audio_backend": "none",
+                "log_level": "debug",
+                "mac_address": "52:54:00:aa:bb:cc",
+                "stop_timeout_secs": 30,
+                "extra_env": {"REIMS_VGPU_WINDOW": "0"},
+            },
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        patched = patch_res.json()
+        self.assertEqual(patched["displays"], 3)
+        self.assertFalse(patched["capture"])
+        self.assertEqual(patched["audio_backend"], "none")
+        self.assertEqual(patched["extra_env"], {"REIMS_VGPU_WINDOW": "0"})
+
+        self.assertEqual(
+            self.tc.post(
+                "/api/vms/macOS-Tahoe-Dev/installer",
+                headers=self.headers,
+                json={"path": "/tmp/BaseSystem.dmg"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.tc.delete("/api/vms/macOS-Tahoe-Dev/installer", headers=self.headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.tc.post(
+                "/api/vms/macOS-Tahoe-Dev/update-opencore",
+                headers=self.headers,
+                json={"boot_selection": True},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.tc.post("/api/vms/macOS-Tahoe-Dev/report", headers=self.headers).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.tc.get("/api/vms/macOS-Tahoe-Dev/logs?serial=true", headers=self.headers).status_code,
+            200,
+        )
+
+        usb_res = self.tc.get("/api/vms/macOS-Tahoe-Dev/usb", headers=self.headers)
+        self.assertEqual(usb_res.status_code, 200)
+        self.assertGreaterEqual(len(usb_res.json()), 1)
+
+        disks_res = self.tc.get("/api/vms/macOS-Tahoe-Dev/disks", headers=self.headers)
+        self.assertEqual(disks_res.status_code, 200)
+        self.assertGreaterEqual(len(disks_res.json()), 1)
+
+        dl_res = self.tc.get("/api/downloads", headers=self.headers)
+        self.assertEqual(dl_res.status_code, 200)
+        self.assertGreaterEqual(len(dl_res.json()), 1)
+        self.assertEqual(
+            self.tc.delete(f"/api/downloads/{dl_res.json()[0]['name']}", headers=self.headers).status_code,
+            200,
+        )
+
+        # Disk resize: stopped VM succeeds, running VM returns 409, shrink returns 422, missing returns 404
+        resize_res = self.tc.post(
+            "/api/vms/macOS-Sequoia-Test/disk/resize",
+            json={"add_gb": 20},
+            headers=self.headers,
+        )
+        self.assertEqual(resize_res.status_code, 200)
+        self.assertEqual(resize_res.json()["disk_size_gb"], 100.0)
+
+        shrink_res = self.tc.post(
+            "/api/vms/macOS-Sequoia-Test/disk/resize",
+            json={"new_size_gb": 50},
+            headers=self.headers,
+        )
+        self.assertEqual(shrink_res.status_code, 422)
+
+        running_res = self.tc.post(
+            "/api/vms/macOS-Tahoe-Dev/disk/resize",
+            json={"add_gb": 20},
+            headers=self.headers,
+        )
+        self.assertEqual(running_res.status_code, 409)
+
+        missing_res = self.tc.post(
+            "/api/vms/No-Such-VM/disk/resize",
+            json={"add_gb": 20},
+            headers=self.headers,
+        )
+        self.assertEqual(missing_res.status_code, 404)
+
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed")
 class TestWebApiOpenMode(unittest.TestCase):
@@ -197,7 +357,11 @@ class TestWebApiOpenMode(unittest.TestCase):
     def test_open_mode_allows_access_without_token(self):
         res = self.tc.get("/api/vms")
         self.assertEqual(res.status_code, 200)
-        self.assertGreaterEqual(len(res.json()), 1)
+        vms = res.json()
+        self.assertGreaterEqual(len(vms), 1)
+        by_name = {vm["name"]: vm for vm in vms}
+        self.assertEqual(by_name["macOS-Tahoe-Dev"]["ip_address"], "10.0.2.15 (NAT)")
+        self.assertIsNone(by_name["macOS-Sequoia-Test"]["ip_address"])
 
     def test_auth_status_reports_open(self):
         res = self.tc.get("/api/auth/status")

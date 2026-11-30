@@ -19,7 +19,7 @@ RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/reims-ctl /var/log/reims
+ReadWritePaths=/var/lib/reims-ctl /var/log/reims /etc/reims
 PrivateTmp=true
 
 [Install]

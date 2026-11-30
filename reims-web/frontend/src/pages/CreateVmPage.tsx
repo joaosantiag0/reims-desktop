@@ -41,6 +41,18 @@ export function CreateVmPage({
     disk_size_gb: 64,
     storage_type: "qcow2",
     gpu_name: null,
+    offline_installer: false,
+    custom_installer_path: "",
+    existing_disk_path: "",
+    disk_mode: "copy",
+    graphics: "reims-vgpu",
+    displays: 1,
+    resolution: "1920x1080",
+    borderless: false,
+    audio_enabled: true,
+    network_enabled: true,
+    ssh_port: 0,
+    mac_address: "",
     network_mode: "user-nat",
     ip_mode: "dhcp",
     static_ip: "",
@@ -223,6 +235,58 @@ export function CreateVmPage({
                 className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
               />
             </div>
+
+            <label className="flex items-center gap-2.5 rounded-xl border border-[#292A3A] bg-[#090A10] px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(form.offline_installer)}
+                onChange={(e) => setForm({ ...form, offline_installer: e.target.checked })}
+                className="h-4 w-4 accent-violet-500"
+              />
+              <span>Baixar instalador offline completo (13–20 GB, `--offline`)</span>
+            </label>
+
+            <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
+              <summary className="cursor-pointer text-xs font-semibold text-slate-200 select-none">
+                Avançado (instalador próprio, disco existente, modo do disco)
+              </summary>
+              <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Instalador próprio (.dmg / .img) — opcional
+                  </label>
+                  <input
+                    type="text"
+                    value={form.custom_installer_path || ""}
+                    onChange={(e) => setForm({ ...form, custom_installer_path: e.target.value })}
+                    placeholder="/caminho/para/BaseSystem.dmg"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    Importar disco existente (.qcow2 / .raw) — opcional
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={form.existing_disk_path || ""}
+                      onChange={(e) => setForm({ ...form, existing_disk_path: e.target.value })}
+                      placeholder="/caminho/para/disk.qcow2"
+                      className="flex-1 rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                    />
+                    <select
+                      value={form.disk_mode || "copy"}
+                      onChange={(e) => setForm({ ...form, disk_mode: e.target.value as "copy" | "in-place" })}
+                      className="rounded-xl border border-[#292A3A] bg-[#141520] px-2.5 py-2 text-xs text-white"
+                    >
+                      <option value="copy">copy</option>
+                      <option value="in-place">in-place</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
         )}
 
@@ -318,6 +382,73 @@ export function CreateVmPage({
                   ))}
                 </select>
               </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Driver Gráfico (`--graphics`)
+                </label>
+                <select
+                  value={form.graphics || "reims-vgpu"}
+                  onChange={(e) => setForm({ ...form, graphics: e.target.value as "reims-vgpu" | "vmware-svga" })}
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                >
+                  <option value="reims-vgpu">reims-vgpu (Vulkan acelerado)</option>
+                  <option value="vmware-svga">vmware-svga (sem aceleração GPU)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Monitores (`--displays`, 1–4) & Resolução
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={4}
+                    value={form.displays ?? 1}
+                    onChange={(e) => setForm({ ...form, displays: Number(e.target.value) })}
+                    className="w-20 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                  <input
+                    type="text"
+                    value={form.resolution || "1920x1080"}
+                    onChange={(e) => setForm({ ...form, resolution: e.target.value })}
+                    placeholder="1920x1080"
+                    className="flex-1 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.borderless)}
+                  onChange={(e) => setForm({ ...form, borderless: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span>Janela sem bordas</span>
+              </label>
+              <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.audio_enabled ?? true}
+                  onChange={(e) => setForm({ ...form, audio_enabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span>Habilitar áudio</span>
+              </label>
+              <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.network_enabled ?? true}
+                  onChange={(e) => setForm({ ...form, network_enabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span>Habilitar rede</span>
+              </label>
             </div>
           </div>
         )}
@@ -359,7 +490,38 @@ export function CreateVmPage({
                   <option value="static">IP estático</option>
                 </select>
               </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Porta SSH (`--ssh-port`, 0 = desativada)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={65535}
+                  value={form.ssh_port ?? 0}
+                  onChange={(e) => setForm({ ...form, ssh_port: Number(e.target.value) })}
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                />
+              </div>
             </div>
+
+            <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
+              <summary className="cursor-pointer text-xs font-semibold text-slate-200 select-none">
+                Avançado (endereço MAC)
+              </summary>
+              <div className="mt-3">
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  Endereço MAC (`--mac`) — opcional
+                </label>
+                <input
+                  type="text"
+                  value={form.mac_address || ""}
+                  onChange={(e) => setForm({ ...form, mac_address: e.target.value })}
+                  placeholder="52:54:00:12:34:56"
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white"
+                />
+              </div>
+            </details>
           </div>
         )}
 

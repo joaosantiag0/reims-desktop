@@ -246,10 +246,13 @@ class ImageFlasher:
         with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as tf:
             result_file = Path(tf.name)
 
+        if getattr(sys, "frozen", False):
+            base_cmd = [sys.executable, "--worker"]
+        else:
+            base_cmd = [sys.executable, "-m", "reims_flasher.worker"]
+
         worker_args = [
-            sys.executable,
-            "-m",
-            "reims_flasher.worker",
+            *base_cmd,
             "--iso",
             str(iso_path),
             "--device",

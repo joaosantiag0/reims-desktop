@@ -32,6 +32,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, 
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from reims_gui.core import web_security
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import DoctorHealth, GpuDevice, NewVmRequest, VmInfo
 from reims_gui.core.system_stats import SystemStatsSampler
@@ -39,7 +40,7 @@ from reims_gui.i18n.translator import Translator
 
 from reims_web import console as vm_console
 from reims_web import host_info
-from reims_web.auth import AuthManager, read_password_from_sources
+from reims_web.auth import AuthManager
 from reims_web.snapshots import SnapshotManager
 
 logger = logging.getLogger(__name__)
@@ -62,6 +63,7 @@ def serialize_vm(vm: VmInfo) -> Dict[str, Any]:
         "macos_version": vm.macos_version,
         "ssh_port": vm.ssh_port,
         "pid": vm.pid,
+        "ip_address": vm.ip_address,
     }
 
 
@@ -161,7 +163,7 @@ def create_app(
     client: Optional[ReimsCtlClient] = None,
     snapshot_manager: Optional[SnapshotManager] = None,
 ) -> FastAPI:
-    auth = auth_manager or AuthManager(read_password_from_sources())
+    auth = auth_manager or AuthManager.from_sources()
     ctl = client or ReimsCtlClient(mock=mock)
     sampler = SystemStatsSampler()
     tasks = CreateTaskRegistry()
@@ -182,9 +184,24 @@ def create_app(
     @app.post("/api/login")
     def login(body: Dict[str, Any]) -> Dict[str, Any]:
         password = str(body.get("password", ""))
+        totp_code = str(body.get("totp_code", "")).strip()
         if not auth.check_password(password):
             raise HTTPException(status_code=403, detail="invalid_password")
-        return {"token": auth.create_session(), "auth_required": auth.enabled}
+        if auth.totp_enabled:
+            if not totp_code:
+                return {
+                    "requires_2fa": True,
+                    "auth_required": auth.enabled,
+                    "totp_required": True,
+                }
+            if not auth.check_totp(totp_code):
+                raise HTTPException(status_code=403, detail="invalid_totp")
+        return {
+            "token": auth.create_session(),
+            "auth_required": auth.enabled,
+            "totp_required": auth.totp_enabled,
+            "requires_2fa": False,
+        }
 
     @app.post("/api/logout")
     def logout(request: Request) -> Dict[str, bool]:
@@ -195,7 +212,77 @@ def create_app(
 
     @app.get("/api/auth/status")
     def auth_status() -> Dict[str, bool]:
-        return {"auth_required": auth.enabled}
+        return auth.status_dict()
+
+    @app.get("/api/web-security", dependencies=[Depends(require_auth)])
+    def get_web_security() -> Dict[str, Any]:
+        svc = web_security.get_web_service_status(mock=mock)
+        return {
+            "auth_enabled": auth.enabled,
+            "totp_enabled": auth.totp_enabled,
+            "service": {
+                "enabled": svc.enabled,
+                "active": svc.active,
+                "available": svc.available,
+                "detail": svc.detail,
+            },
+        }
+
+    @app.post("/api/web-security/auth", dependencies=[Depends(require_auth)])
+    def update_web_auth(body: Dict[str, Any]) -> Dict[str, Any]:
+        enabled = bool(body.get("enabled", False))
+        new_password = body.get("password")
+        if new_password is not None:
+            new_password = str(new_password)
+        try:
+            auth.configure_auth(enabled=enabled, new_password=new_password or None)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        token = auth.create_session() if auth.enabled else None
+        return {
+            "ok": True,
+            "auth_enabled": auth.enabled,
+            "totp_enabled": auth.totp_enabled,
+            "token": token,
+        }
+
+    @app.post("/api/web-security/2fa/setup", dependencies=[Depends(require_auth)])
+    def setup_web_2fa() -> Dict[str, str]:
+        if not auth.enabled:
+            raise HTTPException(status_code=400, detail="auth_must_be_enabled")
+        return auth.begin_totp_setup()
+
+    @app.post("/api/web-security/2fa/confirm", dependencies=[Depends(require_auth)])
+    def confirm_web_2fa(body: Dict[str, Any]) -> Dict[str, bool]:
+        code = str(body.get("code", "")).strip()
+        try:
+            ok = auth.confirm_totp_setup(code)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if not ok:
+            raise HTTPException(status_code=403, detail="invalid_totp")
+        return {"ok": True, "totp_enabled": True}
+
+    @app.post("/api/web-security/2fa/disable", dependencies=[Depends(require_auth)])
+    def disable_web_2fa() -> Dict[str, bool]:
+        auth.disable_totp()
+        return {"ok": True, "totp_enabled": False}
+
+    @app.post("/api/web-security/service/disable", dependencies=[Depends(require_auth)])
+    def disable_web_service() -> Dict[str, Any]:
+        if mock:
+            ok, detail = web_security.set_web_service_enabled(False, mock=True)
+            if not ok:
+                raise HTTPException(status_code=500, detail=detail)
+            return {"ok": True, "detail": detail}
+
+        def _deferred_disable() -> None:
+            import time
+            time.sleep(0.4)
+            web_security.set_web_service_enabled(False, mock=False)
+
+        threading.Thread(target=_deferred_disable, daemon=True).start()
+        return {"ok": True, "detail": "disabling"}
 
     @app.get("/api/i18n")
     def i18n(lang: str = Query(default="", pattern=r"^[a-z]{2}(_[A-Z]{2})?$")) -> Dict[str, Any]:
@@ -227,7 +314,23 @@ def create_app(
             memory_mib=int(body.get("memory_mib", 8192)),
             disk_size_gb=int(body.get("disk_size_gb", 64)),
             gpu=_resolve_gpu(body.get("gpu_name")),
+            use_online_installer=not bool(body.get("offline_installer", False)),
             custom_installer_path=body.get("custom_installer_path") or None,
+            offline_installer=bool(body.get("offline_installer", False)),
+            existing_disk_path=body.get("existing_disk_path") or None,
+            disk_mode=str(body.get("disk_mode", "copy")),
+            opencore_path=body.get("opencore_path") or None,
+            ipsw=body.get("ipsw") or None,
+            vm_dir=body.get("vm_dir") or None,
+            graphics=str(body.get("graphics", "reims-vgpu")),
+            displays=int(body.get("displays", 1)),
+            resolution=body.get("resolution") or None,
+            borderless=body.get("borderless") if "borderless" in body else None,
+            audio_enabled=body.get("audio_enabled") if "audio_enabled" in body else None,
+            network_enabled=body.get("network_enabled") if "network_enabled" in body else None,
+            ssh_port=int(body["ssh_port"]) if body.get("ssh_port") is not None else None,
+            mac_address=body.get("mac_address") or None,
+            logs_enabled=body.get("logs_enabled") if "logs_enabled" in body else None,
         )
         return {"task_id": tasks.start(ctl, req)}
 
@@ -253,14 +356,14 @@ def create_app(
         return {"ok": True}
 
     @app.post("/api/vms/{name}/stop", dependencies=[Depends(require_auth)])
-    def stop_vm(name: str, force: bool = False) -> Dict[str, bool]:
-        if not ctl.stop_vm(name, force=force):
+    def stop_vm(name: str, force: bool = False, timeout: Optional[int] = None) -> Dict[str, bool]:
+        if not ctl.stop_vm(name, force=force, timeout=timeout):
             raise HTTPException(status_code=500, detail="stop_failed")
         return {"ok": True}
 
     @app.delete("/api/vms/{name}", dependencies=[Depends(require_auth)])
-    def delete_vm(name: str) -> Dict[str, bool]:
-        if not ctl.delete_vm(name):
+    def delete_vm(name: str, keep_files: bool = False) -> Dict[str, bool]:
+        if not ctl.delete_vm(name, keep_files=keep_files):
             raise HTTPException(status_code=500, detail="delete_failed")
         return {"ok": True}
 
@@ -331,8 +434,106 @@ def create_app(
         return host_info.get_host_overview(vms, mock=mock)
 
     @app.get("/api/vms/{name}/logs", dependencies=[Depends(require_auth)])
-    def vm_logs(name: str, tail: int = 120) -> Dict[str, Any]:
-        return {"name": name, "lines": host_info.read_vm_logs(name, tail_lines=tail, mock=mock)}
+    def vm_logs(name: str, tail: int = 120, serial: bool = False) -> Dict[str, Any]:
+        return {
+            "name": name,
+            "serial": serial,
+            "lines": host_info.read_vm_logs(name, tail_lines=tail, serial=serial, mock=mock),
+        }
+
+    @app.post("/api/vms/{name}/installer", dependencies=[Depends(require_auth)])
+    def insert_installer(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        path = str(body.get("path", "")).strip()
+        if not path:
+            raise HTTPException(status_code=422, detail="path_required")
+        try:
+            return {"ok": True, "message": ctl.insert_installer(name, path)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.delete("/api/vms/{name}/installer", dependencies=[Depends(require_auth)])
+    def eject_installer(name: str) -> Dict[str, Any]:
+        try:
+            return {"ok": True, "message": ctl.eject_installer(name)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/vms/{name}/update-opencore", dependencies=[Depends(require_auth)])
+    def update_opencore(name: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        boot_sel = body.get("boot_selection") if body else None
+        try:
+            return {"ok": True, "message": ctl.update_opencore(name, boot_selection=boot_sel)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/vms/{name}/usb", dependencies=[Depends(require_auth)])
+    def list_vm_usb(name: str) -> List[Dict[str, Any]]:
+        return ctl.list_usb_devices(vm_name=name)
+
+    @app.post("/api/vms/{name}/usb", dependencies=[Depends(require_auth)])
+    def update_vm_usb(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        add = [str(x) for x in (body.get("add") or [])]
+        remove = [str(x) for x in (body.get("remove") or [])]
+        try:
+            return {"ok": True, "message": ctl.change_usb_devices(name, add=add, remove=remove)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/vms/{name}/disks", dependencies=[Depends(require_auth)])
+    def list_vm_disks(name: str) -> List[Dict[str, Any]]:
+        return ctl.list_host_disks(vm_name=name)
+
+    @app.post("/api/vms/{name}/disks", dependencies=[Depends(require_auth)])
+    def update_vm_disks(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        add = [str(x) for x in (body.get("add") or [])]
+        remove = [str(x) for x in (body.get("remove") or [])]
+        try:
+            return {"ok": True, "message": ctl.change_host_disks(name, add=add, remove=remove)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/vms/{name}/disk/resize", dependencies=[Depends(require_auth)])
+    def resize_vm_disk(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        raw_add = body.get("add_gb")
+        raw_new = body.get("new_size_gb")
+        try:
+            add_gb = int(raw_add) if raw_add is not None else None
+            new_size_gb = int(raw_new) if raw_new is not None else None
+            resulting_gb = ctl.resize_vm_disk(
+                name, add_gb=add_gb, new_size_gb=new_size_gb
+            )
+            return {
+                "ok": True,
+                "name": name,
+                "disk_size_gb": resulting_gb,
+                "message": f"Disco expandido para {resulting_gb:.0f} GB",
+            }
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/vms/{name}/report", dependencies=[Depends(require_auth)])
+    def report_vm(name: str) -> Dict[str, Any]:
+        try:
+            return {"ok": True, "path": ctl.generate_report(name)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/downloads", dependencies=[Depends(require_auth)])
+    def list_downloads() -> List[Dict[str, str]]:
+        return ctl.list_downloads()
+
+    @app.delete("/api/downloads/{item_name}", dependencies=[Depends(require_auth)])
+    def delete_download(item_name: str) -> Dict[str, Any]:
+        try:
+            return {"ok": True, "message": ctl.delete_download(item_name)}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     @app.get("/api/vms/{name}/settings", dependencies=[Depends(require_auth)])
     def get_vm_settings(name: str) -> Dict[str, Any]:

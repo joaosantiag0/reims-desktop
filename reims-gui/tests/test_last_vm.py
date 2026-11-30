@@ -1,7 +1,10 @@
 """Unit tests for the "open last VM at startup" feature in MainWindow."""
 from __future__ import annotations
 
+import os
 import unittest
+
+os.environ.setdefault("REIMS_GUI_TEST_MODE", "1")
 
 from reims_gui.core import prefs
 from reims_gui.core.ctl_client import ReimsCtlClient
@@ -10,12 +13,21 @@ from reims_gui.ui.main_window import MainWindow
 
 
 def _ensure_qapp():
+    """Create (or reuse) the QApplication, keeping a live module-level reference.
+
+    PyQt5 destroys the QApplication when its last Python reference dies, which
+    would crash any later QWidget construction, so the instance is kept here.
+    """
     from reims_gui.qt_compat import QT_BACKEND, QtWidgets
     if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
         app = QtWidgets.QApplication.instance()
         if not app:
             app = QtWidgets.QApplication([])
-    return None
+        _ensure_qapp._QAPP = app
+    return _ensure_qapp._QAPP
+
+
+_ensure_qapp._QAPP = None
 
 
 class PrefsEnvTestCase(unittest.TestCase):
@@ -45,6 +57,17 @@ class TestOpenLastVm(PrefsEnvTestCase):
         _ensure_qapp()
         self.client = ReimsCtlClient(mock=True)
 
+    def _wait_start_finished(self, window, timeout: float = 5.0):
+        """Wait until the async VM start flow completes (no-op on MockQt)."""
+        import time
+        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+        app = QtWidgets.QApplication.instance() if QT_BACKEND != "MockQt" else None
+        deadline = time.time() + timeout
+        while time.time() < deadline and window._starting_vm_name is not None:
+            if app is not None:
+                app.processEvents()
+            time.sleep(0.02)
+
     def _window(self, open_last_vm: bool = False) -> MainWindow:
         window = MainWindow(client=self.client, open_last_vm=open_last_vm)
         self.addCleanup(window.close)
@@ -53,6 +76,7 @@ class TestOpenLastVm(PrefsEnvTestCase):
     def test_starting_vm_records_last_vm(self):
         window = self._window()
         window._handle_start_vm("macOS-Sequoia-Test")
+        self._wait_start_finished(window)
         self.assertEqual(prefs.get_last_vm(), "macOS-Sequoia-Test")
 
     def test_policy_always_auto_starts_last_vm(self):
@@ -60,6 +84,7 @@ class TestOpenLastVm(PrefsEnvTestCase):
         prefs.set_last_vm_policy(prefs.POLICY_ALWAYS)
         window = self._window()
         window._maybe_open_last_vm()
+        self._wait_start_finished(window)
         vms = {vm.name: vm for vm in self.client.list_vms()}
         self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.RUNNING)
 
@@ -71,6 +96,7 @@ class TestOpenLastVm(PrefsEnvTestCase):
         calls = []
         window._prompt_open_last_vm = lambda name: calls.append(name) or "skip"
         window._maybe_open_last_vm()
+        self._wait_start_finished(window)
         self.assertEqual(calls, [], "flag should auto-start without prompting")
         vms = {vm.name: vm for vm in self.client.list_vms()}
         self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.RUNNING)
@@ -118,6 +144,7 @@ class TestOpenLastVm(PrefsEnvTestCase):
         window = self._window()
         window._prompt_open_last_vm = lambda name: "open"
         window._maybe_open_last_vm()
+        self._wait_start_finished(window)
         vms = {vm.name: vm for vm in self.client.list_vms()}
         self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.RUNNING)
         self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ASK)
@@ -138,6 +165,7 @@ class TestOpenLastVm(PrefsEnvTestCase):
         window = self._window()
         window._prompt_open_last_vm = lambda name: "always"
         window._maybe_open_last_vm()
+        self._wait_start_finished(window)
         self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ALWAYS)
         vms = {vm.name: vm for vm in self.client.list_vms()}
         self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.RUNNING)

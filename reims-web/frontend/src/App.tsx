@@ -42,6 +42,12 @@ export function App() {
   const [busyMap, setBusyMap] = useState<Record<string, string | null>>({});
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [showFirstTimeAuth, setShowFirstTimeAuth] = useState<boolean>(
+    () => !window.localStorage.getItem("reims_web_onboarding_done")
+  );
+  const [firstTimePassword, setFirstTimePassword] = useState("");
+  const [firstTimeConfirm, setFirstTimeConfirm] = useState("");
+  const [savingFirstTimeAuth, setSavingFirstTimeAuth] = useState(false);
 
   const addToast = useCallback(
     (kind: ToastMessage["kind"], title: string, description?: string) => {
@@ -161,10 +167,6 @@ export function App() {
 
   const runningCount = vms.filter((v) => v.status === "running").length;
   const selectedVm = vms.find((v) => v.name === selectedVmName) || null;
-  const notifications: string[] = [];
-  if (doctor && !doctor.all_ok) {
-    notifications.push("Verifique o diagnóstico do host em Configurações.");
-  }
 
   return (
     <div className="flex min-h-screen bg-[#090A10] text-slate-100">
@@ -185,7 +187,6 @@ export function App() {
           detailVmName={selectedVmName}
           wsConnected={wsConnected}
           authRequired={authRequired}
-          notifications={notifications}
           onNavigate={setPage}
           onLogout={handleLogout}
         />
@@ -281,7 +282,13 @@ export function App() {
           {page === "snapshots" && <SnapshotsPage vms={vms} onToast={addToast} />}
 
           {page === "settings" && (
-            <SettingsPage host={host} doctor={doctor} gpus={gpus} />
+            <SettingsPage
+              host={host}
+              doctor={doctor}
+              gpus={gpus}
+              onAuthChanged={(required) => setAuthRequired(required)}
+              onToast={addToast}
+            />
           )}
 
           {page === "vm-detail" && selectedVm && (
@@ -321,6 +328,77 @@ export function App() {
         toasts={toasts}
         onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
       />
+
+      {!authRequired && showFirstTimeAuth && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-[#292A3A] bg-[#141520] p-6 shadow-2xl">
+            <h2 className="text-base font-semibold text-white">
+              Segurança do Acesso Web
+            </h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Este é o seu primeiro acesso. Deseja definir uma senha de proteção agora ou continuar sem senha?
+            </p>
+            <div className="mt-4 space-y-3">
+              <input
+                type="password"
+                value={firstTimePassword}
+                onChange={(e) => setFirstTimePassword(e.target.value)}
+                placeholder="Nova senha (opcional)"
+                className="w-full rounded-lg border border-[#292A3A] bg-[#0B0C14] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-violet-500"
+              />
+              <input
+                type="password"
+                value={firstTimeConfirm}
+                onChange={(e) => setFirstTimeConfirm(e.target.value)}
+                placeholder="Confirmar senha"
+                className="w-full rounded-lg border border-[#292A3A] bg-[#0B0C14] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-violet-500"
+              />
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={savingFirstTimeAuth}
+                onClick={() => {
+                  window.localStorage.setItem("reims_web_onboarding_done", "1");
+                  setShowFirstTimeAuth(false);
+                }}
+                className="rounded-lg border border-[#292A3A] bg-[#1A1B28] px-3 py-2 text-xs font-medium text-slate-300 hover:bg-[#222436]"
+              >
+                Continuar sem senha
+              </button>
+              <button
+                type="button"
+                disabled={savingFirstTimeAuth || !firstTimePassword}
+                onClick={async () => {
+                  if (firstTimePassword !== firstTimeConfirm) {
+                    addToast("error", "As senhas não coincidem");
+                    return;
+                  }
+                  setSavingFirstTimeAuth(true);
+                  try {
+                    await api.updateWebAuth(true, firstTimePassword);
+                    window.localStorage.setItem("reims_web_onboarding_done", "1");
+                    setAuthRequired(true);
+                    setShowFirstTimeAuth(false);
+                    addToast("success", "Senha configurada com sucesso");
+                  } catch (err) {
+                    addToast(
+                      "error",
+                      "Erro ao configurar senha",
+                      err instanceof Error ? err.message : String(err)
+                    );
+                  } finally {
+                    setSavingFirstTimeAuth(false);
+                  }
+                }}
+                className="rounded-lg bg-violet-600 px-3 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+              >
+                {savingFirstTimeAuth ? "Salvando..." : "Definir senha"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

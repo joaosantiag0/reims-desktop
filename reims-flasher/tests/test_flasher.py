@@ -104,3 +104,76 @@ def test_worker_cli_writes_result_json(tmp_path: Path) -> None:
     assert data["success"] is True
     assert data["verified"] is True
     assert data["bytes_written"] == iso_path.stat().st_size
+
+
+def test_main_dispatches_worker_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from reims_flasher import main as flasher_main
+
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"FROZEN-WORKER" * 16)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+    result_file = tmp_path / "result.json"
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "Reims USB Flasher",
+            "--worker",
+            "--iso",
+            str(iso_path),
+            "--device",
+            str(target_dev),
+            "--raw-device",
+            str(target_dev),
+            "--size",
+            "4096",
+            "--result-file",
+            str(result_file),
+            "--target-override",
+            str(target_dev),
+        ],
+    )
+    assert flasher_main.main() == 0
+    data = json.loads(result_file.read_text(encoding="utf-8"))
+    assert data["success"] is True
+    assert data["bytes_written"] == iso_path.stat().st_size
+
+
+def test_elevated_worker_uses_worker_flag_when_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    drive = UsbDrive(
+        device_path="/dev/disk9",
+        raw_device_path="/dev/rdisk9",
+        model="Test USB",
+        size_bytes=100_000,
+        is_removable=True,
+    )
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        captured_cmds.append(cmd)
+        # Extract --result-file from osascript command string
+        osa_script = cmd[2]
+        import re
+
+        m = re.search(r"--result-file\s+([^\s\"]+)", osa_script)
+        assert m is not None
+        Path(m.group(1)).write_text(
+            json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": False}),
+            encoding="utf-8",
+        )
+        return object()
+
+    monkeypatch.setattr("sys.frozen", True, raising=False)
+    monkeypatch.setattr("sys.executable", "/Applications/Reims USB Flasher.app/Contents/MacOS/Reims USB Flasher")
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="darwin")._run_elevated_worker(iso_path, drive, verify=False)
+    assert res.success is True
+    assert len(captured_cmds) == 1
+    assert "--worker" in captured_cmds[0][2]
+    assert "-m reims_flasher.worker" not in captured_cmds[0][2]

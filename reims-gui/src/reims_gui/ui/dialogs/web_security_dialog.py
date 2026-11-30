@@ -19,7 +19,10 @@ from reims_gui.core.web_security import (
     verify_totp,
 )
 from reims_gui.i18n.translator import t
-from reims_gui.qt_compat import QtWidgets
+from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+
+if QT_BACKEND == "MockQt":  # pragma: no cover - mock-only helper
+    from reims_gui.qt_compat import _MockQtObject
 
 QCheckBox = QtWidgets.QCheckBox
 QFrame = QtWidgets.QFrame
@@ -274,10 +277,17 @@ class WebSecurityDialog(QtWidgets.QDialog):
         self.panel._on_saved = self.accept
 
     def __getattr__(self, name: str):
-        """Delegate panel widget/handler access (dlg.chk_*, dlg._handle_save, ...)."""
+        """Delegate panel widget/handler access (dlg.chk_*, dlg._handle_save, ...).
+
+        While __init__ is still running (panel not yet assigned, e.g. QDialog
+        method calls in MockQt mode), fall back to a mock stub instead of
+        raising, so wrapper init does not crash before the panel exists.
+        """
         try:
             panel = object.__getattribute__(self, "panel")
         except AttributeError:
+            if QT_BACKEND == "MockQt":
+                return _MockQtObject()
             raise AttributeError(name) from None
         return getattr(panel, name)
 

@@ -4,13 +4,17 @@ import type {
   CreateVmPayload,
   CreationTask,
   DoctorHealth,
+  DownloadItem,
   GpuDevice,
+  HostDiskInfo,
   HostOverview,
   StatsSample,
+  UsbDeviceInfo,
   VmBackup,
   VmInfo,
   VmSettings,
   VmSnapshot,
+  WebSecurityStatus,
 } from "@/types/vm";
 
 const TOKEN_KEY = "reims.token";
@@ -56,17 +60,79 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 // INTEGRATED BACKEND ENDPOINTS (FastAPI -> reims-ctl / host sysfs)
 // ============================================================================
 
-export async function getAuthStatus(): Promise<{ auth_required: boolean }> {
+export async function getAuthStatus(): Promise<{ auth_required: boolean; totp_required?: boolean }> {
   return request("/api/auth/status");
 }
 
-export async function login(password: string): Promise<{ token: string; auth_required: boolean }> {
-  const data = await request<{ token: string; auth_required: boolean }>("/api/login", {
+export async function login(
+  password: string,
+  totpCode?: string
+): Promise<{
+  token?: string;
+  auth_required: boolean;
+  totp_required?: boolean;
+  requires_2fa?: boolean;
+}> {
+  const data = await request<{
+    token?: string;
+    auth_required: boolean;
+    totp_required?: boolean;
+    requires_2fa?: boolean;
+  }>("/api/login", {
     method: "POST",
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({
+      password,
+      ...(totpCode ? { totp_code: totpCode } : {}),
+    }),
   });
-  setStoredToken(data.token);
+  if (data.token) {
+    setStoredToken(data.token);
+  }
   return data;
+}
+
+export async function getWebSecurity(): Promise<WebSecurityStatus> {
+  return request("/api/web-security");
+}
+
+export async function updateWebAuth(
+  enabled: boolean,
+  password?: string
+): Promise<{ ok: boolean; auth_enabled: boolean; totp_enabled: boolean; token?: string | null }> {
+  const data = await request<{
+    ok: boolean;
+    auth_enabled: boolean;
+    totp_enabled: boolean;
+    token?: string | null;
+  }>("/api/web-security/auth", {
+    method: "POST",
+    body: JSON.stringify({ enabled, ...(password ? { password } : {}) }),
+  });
+  if (data.token) {
+    setStoredToken(data.token);
+  } else if (!data.auth_enabled) {
+    setStoredToken(null);
+  }
+  return data;
+}
+
+export async function setupWeb2fa(): Promise<{ secret: string; otpauth_uri: string }> {
+  return request("/api/web-security/2fa/setup", { method: "POST" });
+}
+
+export async function confirmWeb2fa(code: string): Promise<{ ok: boolean; totp_enabled: boolean }> {
+  return request("/api/web-security/2fa/confirm", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export async function disableWeb2fa(): Promise<{ ok: boolean; totp_enabled: boolean }> {
+  return request("/api/web-security/2fa/disable", { method: "POST" });
+}
+
+export async function disableWebService(): Promise<{ ok: boolean; detail: string }> {
+  return request("/api/web-security/service/disable", { method: "POST" });
 }
 
 export async function logout(): Promise<void> {
@@ -95,6 +161,21 @@ export async function createVm(payload: CreateVmPayload): Promise<{ task_id: str
       memory_mib: payload.memory_mib,
       disk_size_gb: payload.disk_size_gb,
       gpu_name: payload.gpu_name,
+      offline_installer: payload.offline_installer,
+      custom_installer_path: payload.custom_installer_path || null,
+      existing_disk_path: payload.existing_disk_path || null,
+      disk_mode: payload.disk_mode,
+      opencore_path: payload.opencore_path || null,
+      ipsw: payload.ipsw || null,
+      graphics: payload.graphics,
+      displays: payload.displays,
+      resolution: payload.resolution,
+      borderless: payload.borderless,
+      audio_enabled: payload.audio_enabled,
+      network_enabled: payload.network_enabled,
+      ssh_port: payload.ssh_port,
+      mac_address: payload.mac_address || null,
+      logs_enabled: payload.logs_enabled,
     }),
   });
 }
@@ -153,11 +234,92 @@ export async function getStats(): Promise<StatsSample> {
   return normalizeStatsSample(raw);
 }
 
-export async function getVmLogs(name: string, tail = 120): Promise<string[]> {
+export async function getVmLogs(name: string, tail = 120, serial = false): Promise<string[]> {
   const res = await request<{ name: string; lines: string[] }>(
-    `/api/vms/${encodeURIComponent(name)}/logs?tail=${tail}`
+    `/api/vms/${encodeURIComponent(name)}/logs?tail=${tail}&serial=${serial ? "true" : "false"}`
   );
   return res.lines;
+}
+
+export async function insertInstaller(name: string, path: string): Promise<string> {
+  const res = await request<{ ok: boolean; message: string }>(
+    `/api/vms/${encodeURIComponent(name)}/installer`,
+    { method: "POST", body: JSON.stringify({ path }) }
+  );
+  return res.message;
+}
+
+export async function ejectInstaller(name: string): Promise<string> {
+  const res = await request<{ ok: boolean; message: string }>(
+    `/api/vms/${encodeURIComponent(name)}/installer`,
+    { method: "DELETE" }
+  );
+  return res.message;
+}
+
+export async function updateOpenCore(name: string, bootSelection?: boolean): Promise<string> {
+  const res = await request<{ ok: boolean; message: string }>(
+    `/api/vms/${encodeURIComponent(name)}/update-opencore`,
+    {
+      method: "POST",
+      body: JSON.stringify(bootSelection === undefined ? {} : { boot_selection: bootSelection }),
+    }
+  );
+  return res.message;
+}
+
+export async function listVmUsb(name: string): Promise<UsbDeviceInfo[]> {
+  return request(`/api/vms/${encodeURIComponent(name)}/usb`);
+}
+
+export async function updateVmUsb(name: string, add: string[], remove: string[]): Promise<string> {
+  const res = await request<{ ok: boolean; message: string }>(
+    `/api/vms/${encodeURIComponent(name)}/usb`,
+    { method: "POST", body: JSON.stringify({ add, remove }) }
+  );
+  return res.message;
+}
+
+export async function listVmDisks(name: string): Promise<HostDiskInfo[]> {
+  return request(`/api/vms/${encodeURIComponent(name)}/disks`);
+}
+
+export async function updateVmDisks(name: string, add: string[], remove: string[]): Promise<string> {
+  const res = await request<{ ok: boolean; message: string }>(
+    `/api/vms/${encodeURIComponent(name)}/disks`,
+    { method: "POST", body: JSON.stringify({ add, remove }) }
+  );
+  return res.message;
+}
+
+export async function resizeVmDisk(
+  name: string,
+  payload: { add_gb?: number; new_size_gb?: number }
+): Promise<{ ok: boolean; name: string; disk_size_gb: number; message: string }> {
+  return request(`/api/vms/${encodeURIComponent(name)}/disk/resize`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateVmReport(name: string): Promise<string> {
+  const res = await request<{ ok: boolean; path: string }>(
+    `/api/vms/${encodeURIComponent(name)}/report`,
+    { method: "POST" }
+  );
+  return res.path;
+}
+
+export async function listDownloads(): Promise<DownloadItem[]> {
+  return request("/api/downloads");
+}
+
+export async function deleteDownload(itemName: string): Promise<string> {
+  const res = await request<{ ok: boolean; message: string }>(
+    `/api/downloads/${encodeURIComponent(itemName)}`,
+    { method: "DELETE" }
+  );
+  return res.message;
 }
 
 export async function getVmSettings(name: string): Promise<VmSettings> {

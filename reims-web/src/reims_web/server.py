@@ -47,13 +47,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.password_from:
         os.environ["REIMS_WEB_PASSWORD_FILE"] = args.password_from
 
-    password = read_password_from_sources()
-    if password is None and not args.mock and not args.dev:
+    auth = AuthManager.from_sources()
+    if not auth.enabled and not args.mock and not args.dev:
         logging.getLogger(__name__).warning(
-            "No admin password configured (REIMS_WEB_PASSWORD or --password-from): "
+            "No admin password configured (REIMS_WEB_PASSWORD, --password-from, or web-auth.json): "
             "running in open mode. Do not expose this service beyond localhost."
         )
-    auth = AuthManager(password)
 
     app = create_app(mock=args.mock, auth_manager=auth)
 

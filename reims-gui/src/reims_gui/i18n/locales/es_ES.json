@@ -28,6 +28,7 @@
   "vm.specs.ip_unavailable": "No disponible",
   "vm.specs.gpu": "GPU Física / vGPU",
   "vm.actions.start": "Iniciar VM",
+  "vm.start.failed": "No se pudo iniciar la VM '{name}'. Comprueba el diagnóstico del host e inténtalo de nuevo.",
   "vm.actions.stop": "Apagar",
   "vm.actions.force_stop": "Forzar Parada",
   "vm.actions.view": "Terminal View",

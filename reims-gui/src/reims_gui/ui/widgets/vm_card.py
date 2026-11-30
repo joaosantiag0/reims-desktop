@@ -29,6 +29,7 @@ class VmCard(QFrame):
     ):
         super().__init__(parent)
         self.vm = vm
+        self._starting = False
         self.on_start = on_start
         self.on_stop = on_stop
         self.on_view = on_view
@@ -135,7 +136,9 @@ class VmCard(QFrame):
         self.lbl_ip_val.setText(vm.ip_address or t("vm.specs.ip_unavailable"))
 
         # Status badge & buttons logic
-        if vm.status == VmStatus.RUNNING:
+        if self._starting and vm.status != VmStatus.RUNNING:
+            self._apply_starting_state()
+        elif vm.status == VmStatus.RUNNING:
             self.lbl_status.setText(f"● {t('vm.status.running')}")
             self.lbl_status.setStyleSheet("background-color: rgba(34, 197, 94, 0.15); color: #22C55E; border: 1px solid rgba(34, 197, 94, 0.4); border-radius: 12px; padding: 3px 10px; font-size: 11px; font-weight: 600;")
             self.btn_toggle.setText(t("vm.actions.stop"))
@@ -151,6 +154,22 @@ class VmCard(QFrame):
             self.btn_toggle.setStyleSheet("background-color: #2563EB; color: #FFFFFF; border: 1px solid #1D4ED8;")
             self.btn_view.setEnabled(False)
             self.btn_delete.setEnabled(True)
+
+    def _apply_starting_state(self):
+        """Show the 'starting' indicator: amber badge and disabled buttons."""
+        self.lbl_status.setText(f"● {t('vm.status.starting')}")
+        self.lbl_status.setStyleSheet("background-color: rgba(245, 158, 11, 0.15); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.4); border-radius: 12px; padding: 3px 10px; font-size: 11px; font-weight: 600;")
+        self.btn_toggle.setText(f"▶ {t('vm.actions.start')}")
+        self.btn_toggle.setObjectName("primaryBtn")
+        self.btn_toggle.setStyleSheet("background-color: #2563EB; color: #FFFFFF; border: 1px solid #1D4ED8;")
+        self.btn_toggle.setEnabled(False)
+        self.btn_view.setEnabled(False)
+        self.btn_delete.setEnabled(False)
+
+    def set_starting(self, starting: bool):
+        """Mark this card as 'VM is starting' (shows indicator and disables actions)."""
+        self._starting = bool(starting)
+        self.update_data(self.vm)
 
     def _handle_toggle(self):
         if self.vm.status == VmStatus.RUNNING:

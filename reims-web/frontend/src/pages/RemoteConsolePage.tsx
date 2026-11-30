@@ -25,7 +25,6 @@ export function RemoteConsolePage({
   const [selectedVm, setSelectedVm] = useState<string>(
     initialVmName || vms[0]?.name || ""
   );
-  const [protocol, setProtocol] = useState<"mjpeg" | "novnc" | "spice" | "vnc">("mjpeg");
   const [quality, setQuality] = useState<"high" | "balanced" | "low">("balanced");
   const [connected, setConnected] = useState(false);
   const [info, setInfo] = useState<ConsoleInfo | null>(null);
@@ -154,17 +153,6 @@ export function RemoteConsolePage({
           </select>
 
           <select
-            value={protocol}
-            onChange={(e) => setProtocol(e.target.value as typeof protocol)}
-            className="rounded-lg border border-[#292A3A] bg-[#141520] px-3 py-1.5 text-xs text-white"
-          >
-            <option value="mjpeg">Live Stream (MJPEG + xdotool)</option>
-            <option value="novnc">noVNC (WebSocket)</option>
-            <option value="spice">SPICE</option>
-            <option value="vnc">VNC nativo</option>
-          </select>
-
-          <select
             value={quality}
             onChange={(e) => setQuality(e.target.value as typeof quality)}
             className="rounded-lg border border-[#292A3A] bg-[#141520] px-3 py-1.5 text-xs text-white"
@@ -244,7 +232,7 @@ export function RemoteConsolePage({
           ref={stageRef}
           className="flex min-h-[460px] items-center justify-center rounded-xl border border-[#292A3A] bg-[#05060A] overflow-hidden"
         >
-          {connected && info?.stream_url && protocol === "mjpeg" ? (
+          {connected && info?.stream_url ? (
             <img
               key={streamKey}
               ref={imgRef}
@@ -299,14 +287,10 @@ export function RemoteConsolePage({
             <div className="p-8 text-center">
               <Monitor className="mx-auto h-12 w-12 text-slate-600" />
               <h3 className="mt-3 text-sm font-medium text-white">
-                {protocol !== "mjpeg"
-                  ? `Protocolo ${protocol.toUpperCase()} aguardando suporte no backend`
-                  : "Console desconectado"}
+                Console desconectado
               </h3>
               <p className="mt-1 max-w-md text-xs text-slate-400">
-                {protocol !== "mjpeg"
-                  ? "Selecione 'Live Stream (MJPEG + xdotool)' para visualizar e controlar a tela da VM em tempo real."
-                  : "Selecione uma VM e clique em Conectar para iniciar o stream de vídeo e controle remoto."}
+                Selecione uma VM e clique em Conectar para iniciar o stream de vídeo e controle remoto.
               </p>
             </div>
           )}

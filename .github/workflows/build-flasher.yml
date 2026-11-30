@@ -1,0 +1,142 @@
+name: Build Reims USB Flasher
+
+on:
+  push:
+    branches: ["master", "main", "development"]
+    paths:
+      - "reims-flasher/**"
+      - ".github/workflows/build-flasher.yml"
+    tags:
+      - "v*"
+  pull_request:
+    branches: ["master", "main", "development"]
+    paths:
+      - "reims-flasher/**"
+      - ".github/workflows/build-flasher.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Flasher (${{ matrix.os_label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            os_label: macos
+            artifact_name: reims-flasher-macos
+            archive_file: reims-flasher/dist/reims-flasher-macos.zip
+            data_sep: ":"
+          - os: ubuntu-24.04
+            os_label: linux-x86_64
+            artifact_name: reims-flasher-linux-x86_64
+            archive_file: reims-flasher/dist/reims-flasher-linux-x86_64.tar.gz
+            data_sep: ":"
+          - os: windows-latest
+            os_label: windows
+            artifact_name: reims-flasher-windows
+            archive_file: reims-flasher/dist/reims-flasher-windows.zip
+            data_sep: ";"
+
+    runs-on: ${{ matrix.os }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux Qt Runtime Dependencies
+        if: matrix.os_label == 'linux-x86_64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-x11-0 \
+            libegl1 \
+            libgl1 \
+            libglx-mesa0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-xfixes0 \
+            libxcb-xinerama0 \
+            libxcb-cursor0
+
+      - name: Install Python Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install PySide6 pytest pyinstaller
+
+      - name: Run reims-flasher Tests
+        shell: bash
+        run: |
+          PYTHONPATH=reims-flasher/src python -m pytest -v reims-flasher/tests
+
+      - name: Build with PyInstaller
+        shell: bash
+        working-directory: reims-flasher
+        run: |
+          PYTHONPATH=src pyinstaller --noconfirm --windowed --name "Reims USB Flasher" \
+            --paths src \
+            --add-data "src/reims_flasher/i18n/locales${{ matrix.data_sep }}reims_flasher/i18n/locales" \
+            src/reims_flasher/main.py
+
+      - name: Smoke-test & Package (macOS)
+        if: matrix.os_label == 'macos'
+        working-directory: reims-flasher
+        run: |
+          "dist/Reims USB Flasher.app/Contents/MacOS/Reims USB Flasher" --worker --help
+          ditto -c -k --sequesterRsrc --keepParent "dist/Reims USB Flasher.app" "dist/reims-flasher-macos.zip"
+
+      - name: Smoke-test & Package (Linux)
+        if: matrix.os_label == 'linux-x86_64'
+        working-directory: reims-flasher
+        run: |
+          "dist/Reims USB Flasher/Reims USB Flasher" --worker --help
+          tar -czf "dist/reims-flasher-linux-x86_64.tar.gz" -C dist "Reims USB Flasher"
+
+      - name: Smoke-test & Package (Windows)
+        if: matrix.os_label == 'windows'
+        shell: pwsh
+        working-directory: reims-flasher
+        run: |
+          & "dist\Reims USB Flasher\Reims USB Flasher.exe" --worker --help
+          Compress-Archive -Path "dist\Reims USB Flasher" -DestinationPath "dist\reims-flasher-windows.zip" -Force
+
+      - name: Upload Flasher Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.archive_file }}
+
+  release:
+    name: Attach Flasher to GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download All Flasher Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: flasher-artifacts
+          merge-multiple: true
+
+      - name: Upload Flasher Assets to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            flasher-artifacts/reims-flasher-macos.zip
+            flasher-artifacts/reims-flasher-linux-x86_64.tar.gz
+            flasher-artifacts/reims-flasher-windows.zip

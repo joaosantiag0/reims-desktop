@@ -1,5 +1,6 @@
 from __future__ import annotations
 import logging
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -17,11 +18,12 @@ QScrollArea = QtWidgets.QScrollArea
 QVBoxLayout = QtWidgets.QVBoxLayout
 QWidget = QtWidgets.QWidget
 
-from reims_gui.core import prefs
+from reims_gui.core import prefs, power_settings
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import DoctorHealth, GpuDevice, VmInfo, VmStatus
 from reims_gui.core.updater import SystemUpdater
 from reims_gui.i18n.translator import Translator, t
+from reims_gui.qt_compat import QT_BACKEND, QtCore, QtGui, Qt, QTimer, QtWidgets, Signal
 from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
 from reims_gui.ui.dialogs.settings_dialog import SettingsDialog
 from reims_gui.ui.dialogs.vm_creation_dialog import VmCreationDialog
@@ -31,6 +33,26 @@ from reims_gui.ui.widgets.resource_chart import ResourceMonitorBar
 from reims_gui.ui.widgets.vm_card import VmCard
 
 logger = logging.getLogger(__name__)
+
+
+class VmStartWorker(QtCore.QThread):
+    """Thread em segundo plano que inicia a VM sem travar a interface."""
+
+    finished_signal = Signal(bool, str)  # (sucesso, nome_da_vm)
+
+    def __init__(self, client: ReimsCtlClient, name: str, parent=None):
+        super().__init__(parent)
+        self.client = client
+        self.name = name
+
+    def run(self):
+        try:
+            success = bool(self.client.start_vm(self.name))
+        except Exception as e:
+            logger.error("Exceção na thread de inicialização da VM: %s", e)
+            success = False
+        if hasattr(self.finished_signal, "emit"):
+            self.finished_signal.emit(success, self.name)
 
 
 class MainWindow(QMainWindow):
@@ -43,6 +65,8 @@ class MainWindow(QMainWindow):
         self.translator = Translator.get_instance()
         self.cards: List[VmCard] = []
         self._active_vm_name: Optional[str] = None
+        self._starting_vm_name: Optional[str] = None
+        self._start_worker: Optional["VmStartWorker"] = None
         # CLI override: when True, start the last VM without prompting.
         self.open_last_vm_flag = bool(open_last_vm)
 
@@ -65,8 +89,14 @@ class MainWindow(QMainWindow):
         # Initial data load
         self.refresh_data()
 
-        # After the window appears, offer (or automatically) open the last VM
-        QTimer.singleShot(400, self._maybe_open_last_vm)
+        # After the window appears, offer (or automatically) open the last VM.
+        # Skipped in test mode: the timer fires unpredictably during event-loop
+        # spins in tests and can open a modal prompt.
+        if not os.environ.get("REIMS_GUI_TEST_MODE"):
+            QTimer.singleShot(400, self._maybe_open_last_vm)
+            # Re-apply screen/energy options saved by the user (screensaver,
+            # DPMS) — the X server resets them at every session start.
+            QTimer.singleShot(100, self._reapply_power_session)
 
         # Periodic refresh timer (every 4 seconds)
         self.timer = QTimer(self)
@@ -211,9 +241,39 @@ class MainWindow(QMainWindow):
             row = i // cols
             col = i % cols
             self.vm_grid.addWidget(card, row, col)
+            # Re-aplica o indicador de "iniciando" aos cards reconstruídos no refresh.
+            if self._starting_vm_name == vm.name:
+                card.set_starting(True)
 
     def _handle_start_vm(self, name: str):
-        success = self.client.start_vm(name)
+        # Guarda: já existe um start em andamento (evita duplo clique / start concorrente).
+        if self._starting_vm_name is not None:
+            logger.info(f"Ignoring start request for '{name}': '{self._starting_vm_name}' is already starting")
+            return
+        self._starting_vm_name = name
+        self._apply_starting_state()
+
+        if QT_BACKEND == "MockQt" or os.environ.get("REIMS_GUI_TEST_MODE"):
+            # Sem event loop de threads no modo mock (ou em modo de teste):
+            # roda síncrono e sinaliza direto — evita corrida de QThread +
+            # processEvents nos testes, que é intermitente sob carga.
+            try:
+                success = bool(self.client.start_vm(name))
+            except Exception as e:
+                logger.error("Falha ao iniciar VM '%s': %s", name, e)
+                success = False
+            self._on_start_finished(success, name)
+            return
+
+        self._start_worker = VmStartWorker(client=self.client, name=name, parent=self)
+        self._start_worker.finished_signal.connect(self._on_start_finished)
+        self._start_worker.start()
+
+    def _on_start_finished(self, success: bool, name: str):
+        self._starting_vm_name = None
+        self._start_worker = None
+        self._apply_starting_state()
+
         if success:
             # Remember it so Reims Desktop can offer to reopen it next boot.
             prefs.set_last_vm(name)
@@ -221,6 +281,19 @@ class MainWindow(QMainWindow):
             self.refresh_data()
             if hasattr(self, "showMinimized"):
                 self.showMinimized()
+        else:
+            logger.error(f"Failed to start VM: {name}")
+            if hasattr(self, "parent") and QT_BACKEND != "MockQt":
+                QMessageBox.warning(self, t("vm.actions.start"), t("vm.start.failed", name=name))
+
+    def _apply_starting_state(self):
+        """Propagate the current 'starting' state to the visible VM cards.
+
+        Cards are rebuilt on every periodic refresh, so the state is re-applied
+        both to existing cards and inside _render_vms for new ones.
+        """
+        for card in self.cards:
+            card.set_starting(self._starting_vm_name == card.vm.name)
 
     def _handle_stop_vm(self, name: str):
         success = self.client.stop_vm(name)
@@ -262,6 +335,15 @@ class MainWindow(QMainWindow):
         if confirm == QMessageBox.StandardButton.Yes:
             self.client.delete_vm(name)
             self.refresh_data()
+
+    def _reapply_power_session(self) -> None:
+        """Re-aplica opções de tela/energia da sessão X atual (best-effort)."""
+        try:
+            power_settings.reapply_session_settings(
+                mock=getattr(self.client, "mock", False)
+            )
+        except Exception as e:  # pragma: no cover - defensive
+            logger.debug(f"Could not reapply session power settings: {e}")
 
     def _maybe_open_last_vm(self, vms: Optional[List[VmInfo]] = None):
         """At startup, offer (or automatically) open the last VM the user ran.

@@ -1,20 +1,38 @@
 """Unit tests for MainWindow and UI initialization."""
 from __future__ import annotations
 
+import os
 import unittest
+
+os.environ.setdefault("REIMS_GUI_TEST_MODE", "1")
+
 from pathlib import Path
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.ui.main_window import MainWindow
+
+_ENSURE_QAPP = {"app": None}
+
+
+def _ensure_qapp():
+    """Create (or reuse) the QApplication, keeping a live module-level reference.
+
+    PyQt5 destroys the QApplication when its last Python reference dies, which
+    would crash any later QWidget construction, so the instance is kept here.
+    """
+    from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+    if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
+        app = QtWidgets.QApplication.instance()
+        if not app:
+            app = QtWidgets.QApplication([])
+        _ENSURE_QAPP["app"] = app
+    return _ENSURE_QAPP["app"]
 
 
 class TestMainWindow(unittest.TestCase):
 
     def test_main_window_init_and_icon(self):
-        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
-        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
-            app = QtWidgets.QApplication.instance()
-            if not app:
-                app = QtWidgets.QApplication([])
+        from reims_gui.qt_compat import QT_BACKEND
+        _ensure_qapp()
 
         client = ReimsCtlClient(mock=True)
         window = MainWindow(client=client)
@@ -30,11 +48,7 @@ class TestMainWindow(unittest.TestCase):
     def test_refresh_data_resumes_desktop_when_active_vm_exits(self):
         from unittest import mock
         from reims_gui.core.models import VmInfo, VmStatus, GraphicsType
-        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
-        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
-            app = QtWidgets.QApplication.instance()
-            if not app:
-                app = QtWidgets.QApplication([])
+        _ensure_qapp()
 
         client = ReimsCtlClient(mock=True)
         client.mock = False
@@ -63,11 +77,7 @@ class TestMainWindow(unittest.TestCase):
 
     def test_vm_settings_dialog_roundtrip(self):
         from reims_gui.ui.dialogs.vm_settings_dialog import VmSettingsDialog
-        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
-        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
-            app = QtWidgets.QApplication.instance()
-            if not app:
-                app = QtWidgets.QApplication([])
+        _ensure_qapp()
 
         client = ReimsCtlClient(mock=True)
         settings = client.get_vm_settings("macOS-Tahoe-Dev")
@@ -85,11 +95,7 @@ class TestMainWindow(unittest.TestCase):
 
     def test_new_vm_dialog_advanced_accordion_toggle(self):
         from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
-        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
-        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
-            app = QtWidgets.QApplication.instance()
-            if not app:
-                app = QtWidgets.QApplication([])
+        _ensure_qapp()
 
         client = ReimsCtlClient(mock=True)
         dlg = NewVmDialog(available_gpus=client.list_gpus())

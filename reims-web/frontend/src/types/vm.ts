@@ -92,6 +92,21 @@ export interface CreateVmPayload {
   memory_mib: number;
   disk_size_gb: number;
   gpu_name: string | null;
+  offline_installer?: boolean;
+  custom_installer_path?: string;
+  existing_disk_path?: string;
+  disk_mode?: "copy" | "in-place";
+  opencore_path?: string;
+  ipsw?: string;
+  graphics?: "reims-vgpu" | "vmware-svga";
+  displays?: number;
+  resolution?: string;
+  borderless?: boolean;
+  audio_enabled?: boolean;
+  network_enabled?: boolean;
+  ssh_port?: number;
+  mac_address?: string;
+  logs_enabled?: boolean;
   // Extended wizard fields (stored client-side until backend supports them):
   description?: string;
   storage_type?: "qcow2" | "raw";
@@ -127,13 +142,40 @@ export interface VmSettings {
   memory_mib: number;
   graphics: "reims-vgpu" | "vmware-svga";
   gpu_name: string | null;
+  displays: number;
   resolution: string;
   borderless: boolean;
+  capture: boolean;
   audio_enabled: boolean;
+  audio_backend: string;
   network_enabled: boolean;
   ssh_port: number;
+  mac_address: string;
   disk_controller: "ahci" | "nvme" | "virtio";
   logs_enabled: boolean;
+  log_level: string;
+  stop_timeout_secs: number;
+  extra_args: string;
+  extra_env: Record<string, string>;
+}
+
+export interface UsbDeviceInfo {
+  id: string;
+  name: string;
+  port: string;
+  attached: boolean;
+}
+
+export interface HostDiskInfo {
+  path: string;
+  name: string;
+  attached: boolean;
+}
+
+export interface DownloadItem {
+  name: string;
+  size: string;
+  what: string;
 }
 
 export interface VmSnapshot {
@@ -173,6 +215,17 @@ export interface ToastMessage {
   kind: "success" | "error" | "info";
   title: string;
   description?: string;
+}
+
+export interface WebSecurityStatus {
+  auth_enabled: boolean;
+  totp_enabled: boolean;
+  service: {
+    enabled: boolean;
+    active: boolean;
+    available: boolean;
+    detail: string;
+  };
 }
 
 export type NavPage =

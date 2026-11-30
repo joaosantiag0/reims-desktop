@@ -28,6 +28,7 @@
   "vm.specs.ip_unavailable": "Unavailable",
   "vm.specs.gpu": "Physical GPU / vGPU",
   "vm.actions.start": "Start VM",
+  "vm.start.failed": "Failed to start VM '{name}'. Check the host diagnostics and try again.",
   "vm.actions.stop": "Shut Down",
   "vm.actions.force_stop": "Force Stop",
   "vm.actions.view": "Terminal View",

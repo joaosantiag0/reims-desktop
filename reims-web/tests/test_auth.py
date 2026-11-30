@@ -37,6 +37,32 @@ class TestAuthManager(unittest.TestCase):
         auth = AuthManager("pw")
         self.assertFalse(auth.validate_token("forged-token"))
 
+    def test_totp_setup_and_disable(self):
+        import tempfile
+        from pathlib import Path
+        from reims_gui.core.web_security import totp_code
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "web-auth.json"
+            auth = AuthManager(None, config_path=cfg_path)
+            auth.configure_auth(enabled=True, new_password="pw")
+            self.assertTrue(auth.enabled)
+            self.assertTrue(auth.check_password("pw"))
+
+            setup = auth.begin_totp_setup()
+            self.assertFalse(auth.confirm_totp_setup("000000") and totp_code(setup["secret"]) != "000000")
+            self.assertTrue(auth.confirm_totp_setup(totp_code(setup["secret"])))
+            self.assertTrue(auth.totp_enabled)
+            self.assertTrue(auth.check_totp(totp_code(setup["secret"])))
+
+            reloaded = AuthManager.from_sources(config_path=cfg_path)
+            self.assertTrue(reloaded.enabled)
+            self.assertTrue(reloaded.totp_enabled)
+            self.assertTrue(reloaded.check_password("pw"))
+
+            auth.disable_totp()
+            self.assertFalse(auth.totp_enabled)
+
 
 class TestPasswordSources(unittest.TestCase):
 

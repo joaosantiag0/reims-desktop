@@ -98,6 +98,32 @@ if not QT_BACKEND:
             return int(self.val)
         def findData(self, *args: Any, **kwargs: Any) -> int:
             return 0
+        def count(self, *args: Any, **kwargs: Any) -> int:
+            return len(self.__dict__.get("_labels", []))
+        def item(self, index: int) -> Any:
+            obj = _MockQtObject()
+            labels = self.__dict__.get("_labels", [])
+            obj.__dict__["text"] = labels[index] if 0 <= index < len(labels) else _MockStr("")
+            return obj
+        def clear(self, *args: Any, **kwargs: Any) -> None:
+            self.__dict__["_labels"] = []
+        def addItem(self, *args: Any, **kwargs: Any) -> None:
+            items = self.__dict__.setdefault("_labels", [])
+            first = args[0] if args else kwargs.get("item")
+            if isinstance(first, str):
+                items.append(first)
+        def flags(self, *args: Any, **kwargs: Any) -> int:
+            return 63
+        def setFlags(self, flags: int) -> None:
+            self._flags = int(flags)
+        def checkState(self, *args: Any, **kwargs: Any) -> int:
+            return 0
+        def setCheckState(self, state: int) -> None:
+            self._check_state = int(state)
+        def setData(self, *args: Any, **kwargs: Any) -> None:
+            return None
+        def data(self, *args: Any, **kwargs: Any) -> Any:
+            return None
         def windowTitle(self) -> str:
             return "Reims Control Center"
 
@@ -107,6 +133,16 @@ if not QT_BACKEND:
         QThread = _MockQtObject
         Signal = staticmethod(lambda *args, **kwargs: _MockQtObject())
         Slot = staticmethod(lambda *args, **kwargs: (lambda f: f))
+
+        class Qt:
+            class ItemDataRole:
+                UserRole = 256
+            class ItemFlag:
+                ItemIsEnabled = 32
+                ItemIsUserCheckable = 16
+            class CheckState:
+                Unchecked = 0
+                Checked = 2
 
     class _MockQtGui:
         QIcon = _MockQtObject
@@ -133,6 +169,8 @@ if not QT_BACKEND:
         QComboBox = _MockQtObject
         QTabWidget = _MockQtObject
         QGroupBox = _MockQtObject
+        QListWidget = _MockQtObject
+        QListWidgetItem = _MockQtObject
         QMessageBox = _MockQtObject
         QProgressBar = _MockQtObject
         QTextEdit = _MockQtObject

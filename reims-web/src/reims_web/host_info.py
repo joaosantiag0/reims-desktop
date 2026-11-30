@@ -19,7 +19,8 @@ try:
 except ImportError:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-from reims_gui.core.models import VmInfo
+from reims_gui.core.ctl_client import build_upstream_set_cmd, parse_vm_toml_data
+from reims_gui.core.models import VmInfo, VmSettings
 from reims_gui.core.system_stats import read_cpu_temp_celsius
 
 
@@ -133,61 +134,73 @@ def get_host_overview(vms: List[VmInfo], mock: bool = False) -> Dict[str, Any]:
     }
 
 
-def read_vm_logs(name: str, tail_lines: int = 120, mock: bool = False) -> List[str]:
+def read_vm_logs(
+    name: str,
+    tail_lines: int = 120,
+    serial: bool = False,
+    mock: bool = False,
+) -> List[str]:
     if mock:
+        if serial:
+            return [
+                f"[mock] Serial console for '{name}'",
+                "[mock] OpenCore 1.0.x boot log",
+            ]
         return [
             f"[mock] VM '{name}' initialized",
             "[mock] OpenCore EFI bootloader loaded",
             "[mock] reims-graphics-pci Vulkan surface ready",
         ]
-    log_path = _vms_root() / name / "logs" / "qemu.log"
+    log_name = "serial.log" if serial else "qemu.log"
+    log_path = _vms_root() / name / "logs" / log_name
     if not log_path.is_file():
         return []
     lines = log_path.read_text(errors="ignore").splitlines()
     return lines[-tail_lines:]
 
 
+def _settings_to_dict(s: VmSettings) -> Dict[str, Any]:
+    return {
+        "cpus": s.cpus,
+        "memory_mib": s.memory_mib,
+        "graphics": s.graphics,
+        "gpu_name": s.gpu_name,
+        "displays": s.displays,
+        "resolution": s.resolution,
+        "borderless": s.borderless,
+        "capture": s.capture,
+        "audio_enabled": s.audio_enabled,
+        "audio_backend": s.audio_backend,
+        "network_enabled": s.network_enabled,
+        "ssh_port": s.ssh_port,
+        "mac_address": s.mac_address,
+        "disk_controller": s.disk_controller,
+        "logs_enabled": s.logs_enabled,
+        "log_level": s.log_level,
+        "stop_timeout_secs": s.stop_timeout_secs,
+        "extra_args": s.extra_args,
+        "extra_env": dict(s.extra_env),
+    }
+
+
 def read_vm_settings(name: str, vm: Optional[VmInfo] = None, mock: bool = False) -> Dict[str, Any]:
     if mock or tomllib is None:
-        return {
-            "cpus": vm.cpus if vm else 4,
-            "memory_mib": vm.memory_mib if vm else 8192,
-            "graphics": vm.graphics.value if vm else "reims-vgpu",
-            "gpu_name": vm.gpu_name if vm else None,
-            "resolution": "1920x1080",
-            "borderless": False,
-            "audio_enabled": True,
-            "network_enabled": True,
-            "ssh_port": vm.ssh_port or 0 if vm else 0,
-            "disk_controller": "ahci",
-            "logs_enabled": False,
-        }
+        return _settings_to_dict(
+            VmSettings(
+                cpus=vm.cpus if vm else 4,
+                memory_mib=vm.memory_mib if vm else 8192,
+                graphics=vm.graphics.value if vm else "reims-vgpu",
+                gpu_name=vm.gpu_name if vm else None,
+                ssh_port=vm.ssh_port or 0 if vm else 0,
+            )
+        )
 
     toml_path = _vms_root() / name / "vm.toml"
     if not toml_path.is_file():
         raise FileNotFoundError(f"vm.toml not found for {name}")
 
     data = tomllib.loads(toml_path.read_text(encoding="utf-8", errors="ignore"))
-    display = data.get("display", {})
-    gpu = data.get("gpu", {})
-    audio = data.get("audio", {})
-    network = data.get("network", {})
-    logs = data.get("logs", {})
-    q35 = data.get("q35", {})
-
-    return {
-        "cpus": int(data.get("cpus", vm.cpus if vm else 4)),
-        "memory_mib": int(data.get("memory_mib", vm.memory_mib if vm else 8192)),
-        "graphics": str(data.get("graphics", "reims-vgpu")),
-        "gpu_name": gpu.get("name") or None,
-        "resolution": str(display.get("resolution", "1920x1080")),
-        "borderless": bool(display.get("borderless", False)),
-        "audio_enabled": bool(audio.get("enabled", True)),
-        "network_enabled": bool(network.get("enabled", True)),
-        "ssh_port": int(network.get("ssh_port", 0) or 0),
-        "disk_controller": str(q35.get("disk_controller", "ahci")),
-        "logs_enabled": bool(logs.get("enabled", False)),
-    }
+    return _settings_to_dict(parse_vm_toml_data(data, vm=vm))
 
 
 def update_vm_settings(
@@ -196,48 +209,41 @@ def update_vm_settings(
     ctl_binary: str,
     mock: bool = False,
 ) -> Dict[str, Any]:
+    raw_env = payload.get("extra_env") or {}
+    extra_env = (
+        {str(k).strip(): str(v) for k, v in raw_env.items() if str(k).strip()}
+        if isinstance(raw_env, dict)
+        else {}
+    )
+    settings = VmSettings(
+        cpus=max(1, int(payload.get("cpus", 4))),
+        memory_mib=max(2048, int(payload.get("memory_mib", 8192))),
+        graphics=str(payload.get("graphics", "reims-vgpu"))
+        if payload.get("graphics") in ("reims-vgpu", "vmware-svga")
+        else "reims-vgpu",
+        gpu_name=str(payload["gpu_name"]).strip() if payload.get("gpu_name") else None,
+        displays=max(1, min(4, int(payload.get("displays", 1)))),
+        resolution=str(payload.get("resolution") or "1920x1080").strip(),
+        borderless=bool(payload.get("borderless", False)),
+        capture=bool(payload.get("capture", True)),
+        audio_enabled=bool(payload.get("audio_enabled", True)),
+        audio_backend=str(payload.get("audio_backend") or "auto").strip(),
+        network_enabled=bool(payload.get("network_enabled", True)),
+        ssh_port=max(0, int(payload.get("ssh_port", 0) or 0)),
+        mac_address=str(payload.get("mac_address") or "").strip(),
+        disk_controller=str(payload.get("disk_controller", "ahci"))
+        if payload.get("disk_controller") in ("ahci", "nvme", "virtio")
+        else "ahci",
+        logs_enabled=bool(payload.get("logs_enabled", False)),
+        log_level=str(payload.get("log_level") or "info").strip(),
+        stop_timeout_secs=max(0, int(payload.get("stop_timeout_secs", 90) or 0)),
+        extra_args=str(payload.get("extra_args") or "").strip(),
+        extra_env=extra_env,
+    )
     if mock:
-        return {
-            "cpus": int(payload.get("cpus", 4)),
-            "memory_mib": int(payload.get("memory_mib", 8192)),
-            "graphics": str(payload.get("graphics", "reims-vgpu")),
-            "gpu_name": payload.get("gpu_name") or None,
-            "resolution": str(payload.get("resolution", "1920x1080")),
-            "borderless": bool(payload.get("borderless", False)),
-            "audio_enabled": bool(payload.get("audio_enabled", True)),
-            "network_enabled": bool(payload.get("network_enabled", True)),
-            "ssh_port": int(payload.get("ssh_port", 0) or 0),
-            "disk_controller": str(payload.get("disk_controller", "ahci")),
-            "logs_enabled": bool(payload.get("logs_enabled", False)),
-        }
+        return _settings_to_dict(settings)
 
-    args: List[str] = [ctl_binary, "set", name]
-    if "cpus" in payload:
-        cpus = max(1, int(payload["cpus"]))
-        args.extend(["--cpus", str(cpus)])
-    if "memory_mib" in payload:
-        mem = max(2048, int(payload["memory_mib"]))
-        args.extend(["--memory", f"{mem}M"])
-    if "graphics" in payload and payload["graphics"] in ("reims-vgpu", "vmware-svga"):
-        args.extend(["--graphics", str(payload["graphics"])])
-    if "gpu_name" in payload:
-        gpu_val = str(payload["gpu_name"]).strip() if payload["gpu_name"] else "auto"
-        args.extend(["--gpu", gpu_val or "auto"])
-    if "resolution" in payload and payload["resolution"]:
-        args.extend(["--resolution", str(payload["resolution"]).strip()])
-    if "borderless" in payload:
-        args.extend(["--borderless", "true" if payload["borderless"] else "false"])
-    if "audio_enabled" in payload:
-        args.extend(["--audio", "true" if payload["audio_enabled"] else "false"])
-    if "network_enabled" in payload:
-        args.extend(["--network", "true" if payload["network_enabled"] else "false"])
-    if "ssh_port" in payload:
-        args.extend(["--ssh-port", str(max(0, int(payload["ssh_port"] or 0)))])
-    if "disk_controller" in payload and payload["disk_controller"] in ("ahci", "nvme", "virtio"):
-        args.extend(["--disk-controller", str(payload["disk_controller"])])
-    if "logs_enabled" in payload:
-        args.extend(["--logs", "true" if payload["logs_enabled"] else "false"])
-
+    args = build_upstream_set_cmd(ctl_binary, name, settings)
     res = subprocess.run(args, capture_output=True, text=True, timeout=30)
     if res.returncode != 0:
         err = (res.stderr or res.stdout or "reims-ctl set failed").strip()

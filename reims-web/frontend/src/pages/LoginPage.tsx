@@ -1,10 +1,12 @@
 import React, { useState } from "react";
-import { Lock } from "lucide-react";
+import { KeyRound, Lock } from "lucide-react";
 import { Button } from "@/components/ui/Primitives";
 import * as api from "@/services/api";
 
 export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
   const [password, setPassword] = useState("");
+  const [totpCode, setTotpCode] = useState("");
+  const [needs2fa, setNeeds2fa] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -13,10 +15,18 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
     setError(null);
     setLoading(true);
     try {
-      await api.login(password);
+      const res = await api.login(password, needs2fa ? totpCode : undefined);
+      if (res.requires_2fa) {
+        setNeeds2fa(true);
+        return;
+      }
       onSuccess();
-    } catch {
-      setError("Senha inválida. Verifique as credenciais do servidor.");
+    } catch (err) {
+      if (err instanceof api.ApiError && err.message === "invalid_totp") {
+        setError("Código 2FA inválido. Verifique seu aplicativo autenticador.");
+      } else {
+        setError("Senha inválida. Verifique as credenciais do servidor.");
+      }
     } finally {
       setLoading(false);
     }
@@ -47,22 +57,54 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
         </div>
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Senha do administrador
-            </label>
-            <div className="relative">
-              <Lock className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••••••"
-                className="w-full rounded-xl border border-[#292A3A] bg-[#090A10]/80 py-2.5 pr-3 pl-9 text-sm text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
-              />
+          {!needs2fa ? (
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                Senha do administrador
+              </label>
+              <div className="relative">
+                <Lock className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••••"
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10]/80 py-2.5 pr-3 pl-9 text-sm text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                Código 2FA (TOTP)
+              </label>
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  value={totpCode}
+                  onChange={(e) => setTotpCode(e.target.value)}
+                  placeholder="000000"
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10]/80 py-2.5 pr-3 pl-9 font-mono text-sm tracking-widest text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNeeds2fa(false);
+                  setTotpCode("");
+                  setError(null);
+                }}
+                className="mt-2 text-xs text-slate-400 hover:text-slate-200"
+              >
+                Voltar para senha
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
@@ -71,7 +113,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
           )}
 
           <Button type="submit" variant="primary" className="w-full" loading={loading}>
-            Entrar no painel
+            {needs2fa ? "Verificar código 2FA" : "Entrar no painel"}
           </Button>
         </form>
       </div>

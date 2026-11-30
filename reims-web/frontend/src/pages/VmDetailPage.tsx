@@ -16,8 +16,38 @@ import {
 } from "lucide-react";
 import { Button, Card } from "@/components/ui/Primitives";
 import * as api from "@/services/api";
-import type { GpuDevice, HostOverview, StatsSample, VmInfo, VmSettings, VmSnapshot } from "@/types/vm";
+import type {
+  GpuDevice,
+  HostDiskInfo,
+  HostOverview,
+  StatsSample,
+  UsbDeviceInfo,
+  VmInfo,
+  VmSettings,
+  VmSnapshot,
+} from "@/types/vm";
 import { STATUS_META, formatUptime } from "@/utils/format";
+
+function parseEnvText(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq <= 0) continue;
+    const k = trimmed.slice(0, eq).trim();
+    const v = trimmed.slice(eq + 1).trim();
+    if (k) out[k] = v;
+  }
+  return out;
+}
+
+function formatEnvText(env: Record<string, string> | undefined): string {
+  if (!env) return "";
+  return Object.entries(env)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
 
 type DetailTab = "overview" | "performance" | "console" | "snapshots" | "settings" | "logs";
 
@@ -50,12 +80,19 @@ export function VmDetailPage({
   const [snapName, setSnapName] = useState("");
   const [snapBusy, setSnapBusy] = useState(false);
   const [settings, setSettings] = useState<VmSettings | null>(null);
+  const [envText, setEnvText] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
+  const [serialLogs, setSerialLogs] = useState(false);
+  const [installerPath, setInstallerPath] = useState("");
+  const [usbDevices, setUsbDevices] = useState<UsbDeviceInfo[]>([]);
+  const [hostDisks, setHostDisks] = useState<HostDiskInfo[]>([]);
+  const [expandGb, setExpandGb] = useState(50);
+  const [maintBusy, setMaintBusy] = useState(false);
   const meta = STATUS_META[vm.status] || STATUS_META.stopped;
 
-  const loadLogs = async () => {
+  const loadLogs = async (useSerial = serialLogs) => {
     try {
-      const lines = await api.getVmLogs(vm.name, 120);
+      const lines = await api.getVmLogs(vm.name, 120, useSerial);
       setLogs(lines);
     } catch {
       setLogs([]);
@@ -66,8 +103,19 @@ export function VmDetailPage({
     try {
       const data = await api.getVmSettings(vm.name);
       setSettings(data);
+      setEnvText(formatEnvText(data.extra_env));
     } catch (e) {
       onToast("error", "Não foi possível ler as configurações da VM", String(e));
+    }
+    try {
+      const [usbs, disks] = await Promise.all([
+        api.listVmUsb(vm.name),
+        api.listVmDisks(vm.name),
+      ]);
+      setUsbDevices(usbs);
+      setHostDisks(disks);
+    } catch {
+      // Optional on non-Linux hosts
     }
   };
 
@@ -91,8 +139,13 @@ export function VmDetailPage({
     if (!settings) return;
     setSavingSettings(true);
     try {
-      const updated = await api.updateVmSettings(vm.name, settings);
+      const payload: VmSettings = {
+        ...settings,
+        extra_env: parseEnvText(envText),
+      };
+      const updated = await api.updateVmSettings(vm.name, payload);
       setSettings(updated);
+      setEnvText(formatEnvText(updated.extra_env));
       onRefresh();
       onToast(
         "success",
@@ -103,6 +156,97 @@ export function VmDetailPage({
       onToast("error", "Erro ao salvar configurações", String(err));
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleInsertInstaller = async () => {
+    if (!installerPath.trim()) return;
+    setMaintBusy(true);
+    try {
+      const msg = await api.insertInstaller(vm.name, installerPath.trim());
+      setInstallerPath("");
+      onToast("success", "Instalador anexado", msg);
+    } catch (err) {
+      onToast("error", "Erro ao anexar instalador", String(err));
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleEjectInstaller = async () => {
+    setMaintBusy(true);
+    try {
+      const msg = await api.ejectInstaller(vm.name);
+      onToast("success", "Instalador ejetado", msg);
+    } catch (err) {
+      onToast("error", "Erro ao ejetar instalador", String(err));
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleUpdateOpenCore = async () => {
+    setMaintBusy(true);
+    try {
+      const msg = await api.updateOpenCore(vm.name);
+      onToast("success", "OpenCore atualizado", msg);
+    } catch (err) {
+      onToast("error", "Erro ao atualizar OpenCore", String(err));
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleReport = async () => {
+    setMaintBusy(true);
+    try {
+      const path = await api.generateVmReport(vm.name);
+      onToast("success", "Relatório gerado", path);
+    } catch (err) {
+      onToast("error", "Erro ao gerar relatório", String(err));
+    } finally {
+      setMaintBusy(false);
+    }
+  };
+
+  const handleToggleUsb = async (dev: UsbDeviceInfo) => {
+    try {
+      await api.updateVmUsb(vm.name, dev.attached ? [] : [dev.id], dev.attached ? [dev.id] : []);
+      setUsbDevices(await api.listVmUsb(vm.name));
+      onToast("success", dev.attached ? "USB removido" : "USB anexado", dev.name);
+    } catch (err) {
+      onToast("error", "Erro no passthrough USB", String(err));
+    }
+  };
+
+  const handleToggleDisk = async (disk: HostDiskInfo) => {
+    try {
+      await api.updateVmDisks(vm.name, disk.attached ? [] : [disk.path], disk.attached ? [disk.path] : []);
+      setHostDisks(await api.listVmDisks(vm.name));
+      onToast("success", disk.attached ? "Disco removido" : "Disco anexado", disk.name);
+    } catch (err) {
+      onToast("error", "Erro no passthrough de disco", String(err));
+    }
+  };
+
+  const handleExpandDisk = async () => {
+    if (vm.status === "running") {
+      onToast("error", "VM em execução", "Desligue a VM antes de expandir o disco virtual.");
+      return;
+    }
+    setMaintBusy(true);
+    try {
+      const res = await api.resizeVmDisk(vm.name, { add_gb: expandGb });
+      onToast(
+        "success",
+        res.message,
+        "Dentro do macOS, execute: sudo diskutil apfs resizeContainer disk0s2 0"
+      );
+      onRefresh();
+    } catch (err) {
+      onToast("error", "Erro ao expandir disco", String(err));
+    } finally {
+      setMaintBusy(false);
     }
   };
 
@@ -420,17 +564,54 @@ export function VmDetailPage({
 
                 <div>
                   <label className="mb-1.5 block font-medium text-slate-300">
-                    Resolução da Janela
+                    Monitores (`--displays`, 1–4)
                   </label>
-                  <select
+                  <input
+                    type="number"
+                    min={1}
+                    max={4}
+                    value={settings.displays}
+                    onChange={(e) => setSettings({ ...settings, displays: Number(e.target.value) })}
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Resolução da Janela (WIDTHxHEIGHT)
+                  </label>
+                  <input
+                    type="text"
+                    list="res-presets"
                     value={settings.resolution}
                     onChange={(e) => setSettings({ ...settings, resolution: e.target.value })}
+                    placeholder="1920x1080"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                  <datalist id="res-presets">
+                    <option value="1280x720" />
+                    <option value="1600x900" />
+                    <option value="1920x1080" />
+                    <option value="2560x1440" />
+                    <option value="2880x1800" />
+                    <option value="3840x2160" />
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Backend de Áudio (`--audio-backend`)
+                  </label>
+                  <select
+                    value={settings.audio_backend || "auto"}
+                    onChange={(e) => setSettings({ ...settings, audio_backend: e.target.value })}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   >
-                    <option value="1920x1080">1920×1080 (Full HD)</option>
-                    <option value="2560x1440">2560×1440 (QHD)</option>
-                    <option value="1600x900">1600×900</option>
-                    <option value="1280x720">1280×720 (HD)</option>
+                    <option value="auto">auto (melhor disponível)</option>
+                    <option value="pipewire">pipewire</option>
+                    <option value="pa">pa (PulseAudio)</option>
+                    <option value="alsa">alsa</option>
+                    <option value="none">none (mudo no host)</option>
                   </select>
                 </div>
 
@@ -467,13 +648,81 @@ export function VmDetailPage({
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   />
                 </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Endereço MAC (`--mac`)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.mac_address}
+                    onChange={(e) => setSettings({ ...settings, mac_address: e.target.value })}
+                    placeholder="52:54:00:12:34:56"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Timeout de Desligamento (segundos, 0 = sem limite)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3600}
+                    value={settings.stop_timeout_secs}
+                    onChange={(e) => setSettings({ ...settings, stop_timeout_secs: Number(e.target.value) })}
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Nível de Log (`--log-level` / `REIMS_VGPU_LOG`)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.log_level}
+                    onChange={(e) => setSettings({ ...settings, log_level: e.target.value })}
+                    placeholder="info"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Argumentos Extras QEMU (`--extra-args`)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.extra_args}
+                    onChange={(e) => setSettings({ ...settings, extra_args: e.target.value })}
+                    placeholder="-device ..."
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    Variáveis de Ambiente (`--env KEY=VALUE`, uma por linha)
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={envText}
+                    onChange={(e) => setEnvText(e.target.value)}
+                    placeholder="REIMS_VGPU_WINDOW=0"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 {[
-                  { key: "audio_enabled", label: "Áudio (PipeWire)" },
+                  { key: "audio_enabled", label: "Áudio ativo" },
                   { key: "network_enabled", label: "Rede (virtio-net)" },
                   { key: "borderless", label: "Janela sem bordas" },
+                  { key: "capture", label: "Capturar mouse/teclado" },
                   { key: "logs_enabled", label: "Logs detalhados vGPU" },
                 ].map((opt) => (
                   <label
@@ -499,6 +748,105 @@ export function VmDetailPage({
                   Salvar Configurações
                 </Button>
               </div>
+
+              {/* Maintenance & Passthrough */}
+              <div className="space-y-4 border-t border-[#292A3A] pt-5">
+                <h4 className="text-sm font-semibold text-white">Manutenção & Passthrough (`reims-ctl`)</h4>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={installerPath}
+                    onChange={(e) => setInstallerPath(e.target.value)}
+                    placeholder="/caminho/para/BaseSystem.dmg"
+                    className="flex-1 min-w-[220px] rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
+                  />
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy || !installerPath.trim()} onClick={handleInsertInstaller}>
+                    Anexar Instalador
+                  </Button>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleEjectInstaller}>
+                    Ejetar Instalador
+                  </Button>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleUpdateOpenCore}>
+                    Atualizar OpenCore
+                  </Button>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleReport}>
+                    Gerar Relatório (.zip)
+                  </Button>
+                </div>
+
+                {usbDevices.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="font-medium text-slate-300">Dispositivos USB do Host (`reims-ctl usb`)</div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {usbDevices.map((dev) => (
+                        <div key={dev.id} className="flex items-center justify-between rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2">
+                          <div>
+                            <div className="font-medium text-white">{dev.name}</div>
+                            <div className="font-mono text-[11px] text-slate-400">{dev.id} {dev.port ? `(${dev.port})` : ""}</div>
+                          </div>
+                          <Button type="button" variant={dev.attached ? "danger" : "secondary"} size="sm" onClick={() => handleToggleUsb(dev)}>
+                            {dev.attached ? "Remover" : "Anexar"}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-medium text-white">Expandir Disco Virtual (QCOW2)</div>
+                      <div className="text-[11px] text-slate-400">
+                        Tamanho atual: {vm.disk_size_gb ? `${vm.disk_size_gb} GB` : "Auto"} · Requer VM desligada.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={4096}
+                        value={expandGb}
+                        onChange={(e) => setExpandGb(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-24 rounded-xl border border-[#292A3A] bg-[#13141E] px-2.5 py-1.5 text-sm text-white"
+                      />
+                      <span className="text-xs text-slate-400">GB</span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={maintBusy || vm.status === "running"}
+                        onClick={handleExpandDisk}
+                      >
+                        Expandir (+{expandGb} GB)
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    Após expandir e ligar o macOS, estenda a partição APFS no Utilitário de Disco ou com{" "}
+                    <code className="text-slate-300">sudo diskutil apfs resizeContainer disk0s2 0</code>.
+                  </div>
+                </div>
+
+                {hostDisks.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="font-medium text-slate-300">Discos Físicos do Host (`reims-ctl disks`)</div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {hostDisks.map((d) => (
+                        <div key={d.path} className="flex items-center justify-between rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2">
+                          <div>
+                            <div className="font-medium text-white">{d.name}</div>
+                            <div className="font-mono text-[11px] text-slate-400">{d.path}</div>
+                          </div>
+                          <Button type="button" variant={d.attached ? "danger" : "secondary"} size="sm" onClick={() => handleToggleDisk(d)}>
+                            {d.attached ? "Remover" : "Anexar"}
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </form>
           )}
         </Card>
@@ -506,12 +854,27 @@ export function VmDetailPage({
 
       {tab === "logs" && (
         <Card className="p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-white">Logs do QEMU (`qemu.log`)</h3>
-            <Button variant="secondary" size="sm" onClick={loadLogs}>
-              <RefreshCw className="h-3.5 w-3.5" />
-              Atualizar
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">
+              {serialLogs ? "Logs do Console Serial (`serial.log`)" : "Logs do QEMU (`qemu.log`)"}
+            </h3>
+            <div className="flex items-center gap-2">
+              <Button
+                variant={serialLogs ? "primary" : "secondary"}
+                size="sm"
+                onClick={() => {
+                  const next = !serialLogs;
+                  setSerialLogs(next);
+                  loadLogs(next);
+                }}
+              >
+                {serialLogs ? "Ver QEMU Log" : "Ver Serial Log"}
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => loadLogs(serialLogs)}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Atualizar
+              </Button>
+            </div>
           </div>
           <pre className="max-h-96 overflow-auto rounded-xl border border-[#292A3A] bg-[#090A10] p-3 font-mono text-xs text-slate-300">
             {logs.length > 0 ? logs.join("\n") : "Nenhum log encontrado para esta VM."}
