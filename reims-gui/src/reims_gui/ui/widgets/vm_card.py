@@ -108,17 +108,21 @@ class VmCard(QFrame):
         self.btn_toggle.clicked.connect(self._handle_toggle)
         actions_row.addWidget(self.btn_toggle)
 
+        # Bound methods, não lambdas: o lambda guarda uma referência Python ao
+        # card dentro da conexão Qt, mantendo o wrapper vivo após o Qt destruir
+        # o widget (dispara "QObject: shared QObject was deleted directly" e
+        # pode derrubar o processo no shutdown).
         self.btn_view = QPushButton(t("vm.actions.view"))
-        self.btn_view.clicked.connect(lambda: self.on_view(self.vm.name))
+        self.btn_view.clicked.connect(self._handle_view)
         actions_row.addWidget(self.btn_view)
 
         self.btn_settings = QPushButton(t("vm.actions.settings"))
-        self.btn_settings.clicked.connect(lambda: self.on_settings(self.vm.name) if self.on_settings else None)
+        self.btn_settings.clicked.connect(self._handle_settings)
         actions_row.addWidget(self.btn_settings)
 
         self.btn_delete = QPushButton(t("vm.actions.delete"))
         self.btn_delete.setObjectName("dangerBtn")
-        self.btn_delete.clicked.connect(lambda: self.on_delete(self.vm.name))
+        self.btn_delete.clicked.connect(self._handle_delete)
         actions_row.addWidget(self.btn_delete)
 
         main_layout.addLayout(actions_row)
@@ -170,6 +174,16 @@ class VmCard(QFrame):
         """Mark this card as 'VM is starting' (shows indicator and disables actions)."""
         self._starting = bool(starting)
         self.update_data(self.vm)
+
+    def _handle_view(self) -> None:
+        self.on_view(self.vm.name)
+
+    def _handle_settings(self) -> None:
+        if self.on_settings:
+            self.on_settings(self.vm.name)
+
+    def _handle_delete(self) -> None:
+        self.on_delete(self.vm.name)
 
     def _handle_toggle(self):
         if self.vm.status == VmStatus.RUNNING:

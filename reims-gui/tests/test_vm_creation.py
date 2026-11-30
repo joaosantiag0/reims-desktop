@@ -122,6 +122,82 @@ class TestVmCreation(unittest.TestCase):
             req = dlg.get_request()
             self.assertEqual(req.memory_mib, 8192)
 
+    def test_gpu_combo_does_not_hold_python_objects(self):
+        """Regressão: item data não pode guardar o dataclass GpuDevice.
+
+        O shiboken libera o objeto Python quando o QComboBox é destruído no
+        shutdown do interpretador — depois do runtime Python. Isso gerava
+        "QObject: shared QObject was deleted directly" e SIGSEGV (exit 139)
+        ao final da suíte. O combo guarda apenas o índice.
+        """
+        gpus = [
+            GpuDevice(name="NVIDIA RTX 4070", vendor_id=0x10DE, device_id=0x2786, is_default=True),
+            GpuDevice(name="AMD Radeon 780M", vendor_id=0x1002, device_id=0x15BF),
+        ]
+        dlg = NewVmDialog(available_gpus=gpus)
+        if QT_BACKEND == "MockQt":
+            self.skipTest("MockQt não armazena item data")
+
+        for index in range(dlg.cmb_gpu.count()):
+            data = dlg.cmb_gpu.itemData(index)
+            self.assertNotIsInstance(data, GpuDevice,
+                                     "QComboBox item data must not hold the GPU dataclass")
+            self.assertIsInstance(data, int)
+            self.assertGreaterEqual(data, 0)
+            self.assertLess(data, len(gpus))
+
+        # A resolução de volta para o dataclass continua correta.
+        dlg.cmb_gpu.setCurrentIndex(1)
+        self.assertEqual(dlg._selected_gpu(), gpus[1])
+        self.assertEqual(dlg.get_request().gpu, gpus[1])
+
+        # Sem GPUs (Auto/Lavapipe) não há seleção e o request fica sem GPU.
+        dlg_auto = NewVmDialog(available_gpus=[])
+        self.assertIsNone(dlg_auto._selected_gpu())
+        self.assertIsNone(dlg_auto.get_request().gpu)
+
+        dlg.close()
+        dlg_auto.close()
+
+
+class TestDialogTeardownIsSafe(unittest.TestCase):
+    """O fechamento do NewVmDialog não pode deixar wrappers inválidos."""
+
+    def test_deleting_dialog_emits_no_qt_warning(self):
+        if QT_BACKEND == "MockQt":
+            self.skipTest("Sem Qt real neste ambiente")
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        src = Path(__file__).resolve().parents[1] / "src"
+        script = (
+            "import sys\n"
+            "from PySide6.QtCore import qInstallMessageHandler\n"
+            "msgs = []\n"
+            "qInstallMessageHandler(lambda mode, ctx, msg: msgs.append(str(msg)))\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from reims_gui.qt_compat import QtWidgets\n"
+            "from reims_gui.core.ctl_client import ReimsCtlClient\n"
+            "from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog\n"
+            "app = QtWidgets.QApplication([])\n"
+            "def build():\n"
+            "    client = ReimsCtlClient(mock=True)\n"
+            "    dlg = NewVmDialog(available_gpus=client.list_gpus())\n"
+            "    dlg.close()\n"
+            "build()\n"
+            "bad = [m for m in msgs if 'shared QObject' in m]\n"
+            "print('BAD' if bad else 'CLEAN')\n"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", script, str(src)],
+            capture_output=True, text=True,
+            env={**__import__("os").environ, "QT_QPA_PLATFORM": "offscreen"},
+        )
+        self.assertEqual(res.returncode, 0, f"dialog teardown crashed: {res.stderr[-800:]}")
+        self.assertIn("CLEAN", res.stdout)
+        self.assertNotIn("shared QObject", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

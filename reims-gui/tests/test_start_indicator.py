@@ -95,6 +95,53 @@ class TestVmCardStartingIndicator(unittest.TestCase):
             card.close()
 
 
+    def test_action_buttons_use_bound_methods_not_lambdas(self):
+        """Regressão: handlers como lambdas prendem o wrapper no Qt.
+
+        O lambda guarda o card no receiver da conexão, o wrapper Python
+        sobrevive à destruição do widget e o shutdown emite
+        "QObject: shared QObject was deleted directly" (SIGSEGV no CI).
+        """
+        if QT_BACKEND == "MockQt":
+            self.skipTest("MockQt não expõe conexões reais")
+        calls = []
+        # O card habilita "Visualizar" só com a VM ligada e "Excluir" só com a
+        # parada; exercita cada handler no estado em que o botão fica ativo.
+        running_card = VmCard(
+            vm=_make_vm(status=VmStatus.RUNNING),
+            on_start=lambda n: None,
+            on_stop=lambda n: None,
+            on_view=lambda n: calls.append(("view", n)),
+            on_delete=lambda n: calls.append(("delete", n)),
+            on_settings=lambda n: calls.append(("settings", n)),
+        )
+        stopped_card = VmCard(
+            vm=_make_vm(status=VmStatus.STOPPED),
+            on_start=lambda n: None,
+            on_stop=lambda n: None,
+            on_view=lambda n: calls.append(("view", n)),
+            on_delete=lambda n: calls.append(("delete", n)),
+            on_settings=lambda n: calls.append(("settings", n)),
+        )
+        running_card.btn_view.click()
+        running_card.btn_settings.click()
+        stopped_card.btn_delete.click()
+        stopped_card.btn_settings.click()
+        self.assertEqual(
+            [c[0] for c in calls], ["view", "settings", "delete", "settings"]
+        )
+        for card in (running_card, stopped_card):
+            if hasattr(card, "close"):
+                card.close()
+
+    def test_card_without_settings_handler_ignores_click(self):
+        card = VmCard(vm=_make_vm(), on_start=lambda n: None, on_stop=lambda n: None,
+                      on_view=lambda n: None, on_delete=lambda n: None)
+        card.btn_settings.click()  # não deve levantar TypeError
+        if hasattr(card, "close"):
+            card.close()
+
+
 class TestMainWindowStartFlow(unittest.TestCase):
     def setUp(self):
         self.app = _ensure_qapp()

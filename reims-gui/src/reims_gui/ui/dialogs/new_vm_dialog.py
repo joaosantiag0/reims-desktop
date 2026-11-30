@@ -101,7 +101,10 @@ class NewVmDialog(QDialog):
         self.slider_cpu.setValue(6)
         self.lbl_cpu_val = QLabel("6 Cores")
         self.lbl_cpu_val.setStyleSheet("font-weight: 600; min-width: 60px;")
-        self.slider_cpu.valueChanged.connect(lambda v: self.lbl_cpu_val.setText(f"{v} Cores"))
+        # Bound method instead of a lambda: o lambda captura o wrapper QLabel e
+        # o mantém vivo depois que o Qt já o destruiu, o que emite
+        # "QObject: shared QObject was deleted directly" no shutdown.
+        self.slider_cpu.valueChanged.connect(self._on_cpu_changed)
         cpu_layout.addWidget(self.slider_cpu)
         cpu_layout.addWidget(self.lbl_cpu_val)
         form.addRow(t("wizard.field.cpus"), cpu_layout)
@@ -114,7 +117,7 @@ class NewVmDialog(QDialog):
         self.slider_ram.setValue(default_ram_gb)
         self.lbl_ram_val = QLabel(f"{default_ram_gb} GB")
         self.lbl_ram_val.setStyleSheet("font-weight: 600; min-width: 60px;")
-        self.slider_ram.valueChanged.connect(lambda v: self.lbl_ram_val.setText(f"{v} GB"))
+        self.slider_ram.valueChanged.connect(self._on_ram_changed)
         ram_layout.addWidget(self.slider_ram)
         ram_layout.addWidget(self.lbl_ram_val)
         form.addRow(t("wizard.field.memory"), ram_layout)
@@ -127,11 +130,16 @@ class NewVmDialog(QDialog):
         form.addRow(t("wizard.field.disk"), self.spin_disk)
 
         # Physical GPU
+        # O item guarda o índice do GpuDevice, não o objeto Python: um dataclass
+        # mantido como item data é liberado pelo shiboken no shutdown do
+        # interpretador (QComboBox destruído depois do runtime Python), o que
+        # emitia "QObject: shared QObject was deleted directly" e derrubava o
+        # processo com SIGSEGV ao final da suíte de testes.
         self.cmb_gpu = QComboBox()
         if self.available_gpus:
-            for gpu in self.available_gpus:
+            for index, gpu in enumerate(self.available_gpus):
                 prefix = "★ [Padrão] " if gpu.is_default else ""
-                self.cmb_gpu.addItem(f"{prefix}{gpu.name}", gpu)
+                self.cmb_gpu.addItem(f"{prefix}{gpu.name}", index)
         else:
             self.cmb_gpu.addItem("Auto / Lavapipe")
         form.addRow(t("wizard.field.gpu"), self.cmb_gpu)
@@ -230,8 +238,24 @@ class NewVmDialog(QDialog):
         if hasattr(self, "adjustSize"):
             self.adjustSize()
 
+    def _on_cpu_changed(self, value: int) -> None:
+        self.lbl_cpu_val.setText(f"{value} Cores")
+
+    def _on_ram_changed(self, value: int) -> None:
+        self.lbl_ram_val.setText(f"{value} GB")
+
+    def _selected_gpu(self) -> Optional[GpuDevice]:
+        """Resolves the GPU picked in the combo back to the dataclass."""
+        data = self.cmb_gpu.currentData() if hasattr(self.cmb_gpu, "currentData") else None
+        if isinstance(data, GpuDevice):
+            # Compatibilidade: builds antigas podiam guardar o próprio objeto.
+            return data
+        if isinstance(data, int) and 0 <= data < len(self.available_gpus):
+            return self.available_gpus[data]
+        return None
+
     def get_request(self) -> NewVmRequest:
-        selected_gpu = self.cmb_gpu.currentData()
+        selected_gpu = self._selected_gpu()
         # Parse version string
         ver_text = self.cmb_version.currentText()
         if "26" in ver_text or "Tahoe" in ver_text:
