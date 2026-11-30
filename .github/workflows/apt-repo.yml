@@ -119,11 +119,20 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Wait for GitHub Pages to serve this publish
-        run: sleep 45
-
       - name: Compare published Packages with this commit
         run: |
-          python3 scripts/check_published_apt.py \
-            --base-url https://joaosantiag0.github.io/reims-desktop \
-            --commit "$(git rev-parse HEAD)"
+          # O Pages pode servir a versão anterior por alguns instantes após o
+          # deploy: tenta de novo antes de falhar. O stdout/stderr do checker
+          # explica o que está desatualizado.
+          for attempt in 1 2 3 4 5 6; do
+            echo "== Tentativa ${attempt} =="
+            if python3 scripts/check_published_apt.py \
+                 --base-url https://joaosantiag0.github.io/reims-desktop \
+                 --commit "$(git rev-parse HEAD)"; then
+              exit 0
+            fi
+            echo "Repositório ainda não reflete o commit; aguardando 30s..."
+            sleep 30
+          done
+          echo "ERRO: repositório publicado continua desatualizado após 3 minutos." >&2
+          exit 1
