@@ -121,6 +121,40 @@ key is shipped by `reims-core` as
 by the pre-configured `reims.list` source, replacing the old
 `[trusted=yes]` setup).
 
+The repository publishes exactly three packages — `reims-core`, `reims-gui`
+and `reims-web`. Every build carries its origin commit in the version
+(`0.1.0+build.<UTC timestamp>+<commit>`), and the published tree includes a
+`reims-commit` stamp in the same format as the ISO. The `apt-repo.yml`
+workflow runs [`scripts/check_published_apt.py`](scripts/check_published_apt.py)
+twice — before deploying and against the live GitHub Pages site — so a stale
+publish (wrong commit, missing package) fails CI instead of going unnoticed.
+
+#### `reims-vgpu` is a Release asset, not an APT package
+
+`reims-vgpu` (the upstream QEMU build with `reims-graphics-pci`, ~212 MB) is
+**intentionally absent from the APT repository** — this is not a packaging
+bug:
+
+| | `reims-core` / `reims-gui` / `reims-web` | `reims-vgpu` |
+| :--- | :--- | :--- |
+| Distribution | APT repository (`noble/main`, GitHub Pages) | GitHub Release asset `reims-vgpu-amd64.deb` |
+| Updated by | `sudo apt update && sudo apt upgrade` | `reims-firstboot-setup` (first boot) |
+| Why | Small packages the Pages 100 MB file limit can host | ~212 MB; GitHub Pages rejects files over 100 MB |
+| Source | This repository's templates | Built from upstream `steelbrain/reims-vgpu` |
+
+Consequences worth knowing:
+
+* A plain `apt upgrade` updates the Reims Desktop components but **never** the
+  upstream stack. The stack is fetched from
+  `releases/latest/download/reims-vgpu-amd64.deb` by `reims-firstboot-setup`
+  on first boot, or manually with
+  `sudo apt install ./reims-vgpu-amd64.deb` after downloading the release asset.
+* Do not add `dist/reims-vgpu_*.deb` back into the repository: besides
+  exceeding the Pages limit, publishing the stub build with a higher version
+  would replace the *real* upstream QEMU through `apt upgrade`.
+* The APT landing page and install instructions must keep listing only the
+  three APT packages.
+
 ---
 
 ## ⚡ High-Speed Hardware Sync & Direct Boot

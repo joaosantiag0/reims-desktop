@@ -241,6 +241,10 @@ class TestDebianPackaging(unittest.TestCase):
             self.assertIn("Package: reims-vgpu", pkg_amd64)
             self.assertIn("Package: reims-core", pkg_amd64)  # all entra no amd64 também
 
+            # O normalize step do workflow remove reims-vgpu (Release asset) e o
+            # published Packages nunca o expõe; reims-web é publicado.
+            self.assertIn("Package: reims-web", pkg_all)
+
             # Release com checksums dos índices
             release = (out_dir / "dists" / "noble" / "Release").read_text()
             self.assertIn("Suite: noble", release)
@@ -251,6 +255,12 @@ class TestDebianPackaging(unittest.TestCase):
             index_html = (out_dir / "index.html").read_text()
             self.assertIn("signed-by=/usr/share/keyrings/reims-desktop-archive-keyring.gpg", index_html)
             self.assertNotIn("trusted=yes", index_html)
+
+            # Landing page must not tell users to apt-install reims-vgpu (it
+            # is a Release asset) and must document the distinction.
+            self.assertIn("reims-vgpu-amd64.deb", index_html)
+            self.assertNotIn("apt install reims-core reims-gui reims-vgpu", index_html)
+            self.assertIn("reims-firstboot-setup", index_html)
 
 
 if __name__ == "__main__":
