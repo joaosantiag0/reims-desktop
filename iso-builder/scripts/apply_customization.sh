@@ -137,6 +137,34 @@ for icon_name in reims-logo.png reims-desktop.png reims-gui.png calamares.png; d
     cp -f "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/pixmaps/${icon_name}"
 done
 
+# 6b. Bloatware: remove os pacotes de remove-packages.list do rootfs.
+# Sem rede: só pacotes já instalados são removidos (dpkg --purge), com fallback
+# para `apt-get purge` quando houver cache local. Nunca falha o build quando o
+# pacote não existe ou é protegido.
+REMOVE_LIST="${CUSTOM_DIR}/remove-packages.list"
+if [[ -f "${ROOTFS}/usr/bin/dpkg" ]]; then
+    remove_pkgs=()
+    while IFS= read -r pkg; do
+        [[ -z "${pkg}" || "${pkg}" == \#* ]] && continue
+        pkg="${pkg%%[[:space:]]*}"
+        [[ -n "${pkg}" ]] || continue
+        if chroot "${ROOTFS}" dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null \
+            | grep -q "install ok installed"; then
+            remove_pkgs+=("${pkg}")
+        fi
+    done < "${REMOVE_LIST}"
+
+    if [[ ${#remove_pkgs[@]} -gt 0 ]]; then
+        echo "==> Removendo ${#remove_pkgs[@]} pacote(s) de bloatware do rootfs..."
+        if ! chroot "${ROOTFS}" dpkg --purge --force-depends "${remove_pkgs[@]}" >/dev/null 2>&1; then
+            echo "AVISO: dpkg --purge parcialmente aplicado; tentando apt-get purge..." >&2
+            chroot "${ROOTFS}" apt-get purge -y "${remove_pkgs[@]}" >/dev/null 2>&1 || true
+        fi
+    else
+        echo "==> Nenhum pacote de remove-packages.list instalado no rootfs."
+    fi
+fi
+
 # 7. Plymouth (splash de boot)
 if [[ -f "${ROOTFS}/usr/share/plymouth/ubuntu-logo.png" ]]; then
     cp -f "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/ubuntu-logo.png"

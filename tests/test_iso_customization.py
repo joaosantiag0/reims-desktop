@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -58,6 +59,33 @@ class TestBuildIsoCustomization(unittest.TestCase):
         apply_pos = text.index('apply_customization.sh" "${BUILD_DIR}/chroot"')
         squash_pos = text.index("mksquashfs \"${BUILD_DIR}/chroot\"")
         self.assertLess(apply_pos, squash_pos, "customization must be applied before mksquashfs")
+
+    def test_apply_customization_removes_bloatware(self):
+        """remove-packages.list precisa ser APLICADA, não só validada.
+
+        A issue #1 apontou que o build nunca removia os pacotes da lista.
+        """
+        text = (ISO_SCRIPTS / "apply_customization.sh").read_text(encoding="utf-8")
+        self.assertIn("remove-packages.list", text)
+        self.assertIn("dpkg --purge", text)
+        # A remoção tem de acontecer dentro do chroot e antes do mksquashfs.
+        purge_pos = text.index("dpkg --purge")
+        self.assertGreater(purge_pos, 0)
+        build_text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
+        apply_pos = build_text.index('apply_customization.sh" "${BUILD_DIR}/chroot"')
+        squash_pos = build_text.index('mksquashfs "${BUILD_DIR}/chroot"')
+        self.assertLess(apply_pos, squash_pos)
+
+    def test_apply_customization_bloatware_survives_missing_dpkg(self):
+        """Um rootfs sem dpkg não pode quebrar a aplicação do branding."""
+        script = ISO_SCRIPTS / "apply_customization.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            rootfs = Path(tmp) / "chroot"
+            rootfs.mkdir()
+            res = subprocess.run(
+                [str(script), str(rootfs)], capture_output=True, text=True
+            )
+        self.assertEqual(res.returncode, 0, res.stderr[-1200:])
 
     def test_build_iso_embeds_reims_commit_stamp(self):
         text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
