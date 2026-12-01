@@ -64,10 +64,11 @@ class ImageFlasher:
             for mp in drive.mount_points:
                 subprocess.run(["umount", mp], check=False, capture_output=True, timeout=15)
         elif self.system_name == "windows":
-            # Offline/dismount via diskpart script on Windows
+            # Clear read-only and clean partition table via diskpart so Windows
+            # dismounts all volumes and releases sector locks on \\.\PhysicalDriveN.
             disk_num = drive.device_path.replace("\\\\.\\PhysicalDrive", "")
             if disk_num.isdigit():
-                script = f"select disk {disk_num}\noffline disk\nonline disk\nattributes disk clear readonly\n"
+                script = f"select disk {disk_num}\nattributes disk clear readonly\nclean\n"
                 with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as tf:
                     tf.write(script)
                     script_path = tf.name
@@ -147,13 +148,17 @@ class ImageFlasher:
         start_t = time.monotonic()
 
         try:
-            with open(iso_path, "rb") as src_f, open(dest_path, "r+b") as dst_f:
+            with open(iso_path, "rb") as src_f, open(dest_path, "r+b", buffering=0) as dst_f:
                 while True:
                     chunk = src_f.read(WRITE_CHUNK_SIZE)
                     if not chunk:
                         break
                     src_hasher.update(chunk)
-                    dst_f.write(chunk)
+                    write_buf = chunk
+                    remainder = len(write_buf) % 512
+                    if remainder:
+                        write_buf = write_buf + b"\x00" * (512 - remainder)
+                    dst_f.write(write_buf)
                     bytes_written += len(chunk)
                     elapsed = max(0.001, time.monotonic() - start_t)
                     if progress_cb:
@@ -178,7 +183,7 @@ class ImageFlasher:
             verify_hasher = hashlib.sha256()
             bytes_read = 0
             try:
-                with open(dest_path, "rb") as ver_f:
+                with open(dest_path, "rb", buffering=0) as ver_f:
                     while bytes_read < iso_size:
                         to_read = min(WRITE_CHUNK_SIZE, iso_size - bytes_read)
                         chunk = ver_f.read(to_read)

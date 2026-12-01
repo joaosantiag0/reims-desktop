@@ -228,4 +228,53 @@ def test_flash_direct_opens_raw_device_with_r_plus_b(
     assert result.success is True
     assert result.verified is True
     assert (raw_path, "r+b") in opened_modes
+
+
+def test_flash_direct_uses_unbuffered_io_and_pads_to_512_byte_sectors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows raw device writes must use buffering=0 and 512-byte sector alignment."""
+    iso_path = tmp_path / "unaligned.iso"
+    payload = b"SECTOR-TEST-" * 100  # 1200 bytes (not a multiple of 512)
+    iso_path.write_bytes(payload)
+
+    backing_file = tmp_path / "physical_drive_2.img"
+    backing_file.write_bytes(b"\xff" * 4096)
+
+    raw_path = r"\\.\PhysicalDrive2"
+    drive = UsbDrive(
+        device_path=raw_path,
+        raw_device_path=raw_path,
+        model="Windows USB",
+        size_bytes=backing_file.stat().st_size,
+        is_removable=True,
+        is_mock=False,
+    )
+
+    real_open = open
+    buffering_args: list[object] = []
+
+    def fake_open(file: object, mode: str = "r", *args: object, **kwargs: object) -> object:
+        if str(file) == raw_path:
+            buffering_args.append(kwargs.get("buffering"))
+            return real_open(backing_file, mode, *args, **kwargs)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: None)
+
+    result = ImageFlasher(system_name="windows").flash_direct(
+        iso_path=iso_path,
+        drive=drive,
+        verify=True,
+    )
+
+    assert result.success is True
+    assert result.verified is True
+    assert result.bytes_written == len(payload)
+    assert buffering_args == [0, 0]
+    written = backing_file.read_bytes()
+    assert written[: len(payload)] == payload
+    # Padded up to next 512-byte boundary (1536 bytes)
+    assert written[len(payload) : 1536] == b"\x00" * (1536 - len(payload))
     assert backing_file.read_bytes()[: len(payload)] == payload
