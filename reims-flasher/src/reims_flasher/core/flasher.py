@@ -147,7 +147,7 @@ class ImageFlasher:
         start_t = time.monotonic()
 
         try:
-            with open(iso_path, "rb") as src_f, open(dest_path, "r+b" if target_override else "wb") as dst_f:
+            with open(iso_path, "rb") as src_f, open(dest_path, "r+b") as dst_f:
                 while True:
                     chunk = src_f.read(WRITE_CHUNK_SIZE)
                     if not chunk:

@@ -182,3 +182,50 @@ def test_elevated_worker_uses_worker_flag_when_frozen(
     assert len(captured_cmds) == 1
     assert "--worker" in captured_cmds[0][2]
     assert "-m reims_flasher.worker" not in captured_cmds[0][2]
+
+
+def test_flash_direct_opens_raw_device_with_r_plus_b(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Raw devices (e.g. Windows \\\\.\\PhysicalDriveN) must be opened with 'r+b', not 'wb'."""
+    iso_path = tmp_path / "source.iso"
+    payload = b"WIN-RAW-DRIVE-TEST" * 64
+    iso_path.write_bytes(payload)
+
+    backing_file = tmp_path / "physical_drive_2.img"
+    backing_file.write_bytes(b"\x00" * (len(payload) + 1024))
+
+    raw_path = r"\\.\PhysicalDrive2"
+    drive = UsbDrive(
+        device_path=raw_path,
+        raw_device_path=raw_path,
+        model="Windows USB",
+        size_bytes=backing_file.stat().st_size,
+        is_removable=True,
+        is_mock=False,
+    )
+
+    real_open = open
+    opened_modes: list[tuple[str, str]] = []
+
+    def fake_open(file: object, mode: str = "r", *args: object, **kwargs: object) -> object:
+        if str(file) == raw_path:
+            opened_modes.append((str(file), mode))
+            if mode == "wb":
+                raise OSError(22, "Invalid argument", raw_path)
+            return real_open(backing_file, mode, *args, **kwargs)
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", fake_open)
+    monkeypatch.setattr("subprocess.run", lambda *a, **kw: None)
+
+    result = ImageFlasher(system_name="windows").flash_direct(
+        iso_path=iso_path,
+        drive=drive,
+        verify=True,
+    )
+
+    assert result.success is True
+    assert result.verified is True
+    assert (raw_path, "r+b") in opened_modes
+    assert backing_file.read_bytes()[: len(payload)] == payload
