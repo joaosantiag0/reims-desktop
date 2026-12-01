@@ -58,6 +58,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self._selected_iso_sha256: str = ""
         self._selected_iso_size: int = 0
         self._last_flashed_drive: Optional[UsbDrive] = None
+        self._flash_after_download = False
         self._busy = False
 
         self._bridge = _WorkerBridge()
@@ -71,7 +72,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
 
         Translator.get_instance().subscribe(lambda _lang: self.retranslate_ui())
 
-        self.setMinimumSize(720, 640)
+        self.setMinimumSize(720, 760)
         self.setStyleSheet(DARK_THEME_QSS)
         self._build_ui()
         self.retranslate_ui()
@@ -261,7 +262,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self.safety_note.setText(t("step2.safety_note"))
         self.step3_title.setText(t("step3.title"))
         self.verify_checkbox.setText(t("step3.verify_checkbox"))
-        self.flash_btn.setText(t("step3.flash_btn"))
+        self._update_flash_button_text()
         self.eject_btn.setText(t("step3.eject_btn"))
         if not self._busy:
             self.status_label.setText(t("step3.status_idle"))
@@ -276,15 +277,27 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         is_dl = bool(self.radio_download.isChecked())
         self.download_panel.setVisible(is_dl)
         self.local_panel.setVisible(not is_dl)
+        self._update_action_buttons()
+
+    def _update_flash_button_text(self) -> None:
+        needs_download = (
+            self.radio_download.isChecked()
+            and self._selected_iso_path is None
+            and len(self._releases) > 0
+        )
+        key = "step3.download_and_flash_btn" if needs_download else "step3.flash_btn"
+        self.flash_btn.setText(t(key))
 
     def _update_action_buttons(self) -> None:
         has_iso = self._selected_iso_path is not None
+        has_release = self.radio_download.isChecked() and len(self._releases) > 0
         has_drive = self.selected_drive() is not None
-        self.flash_btn.setEnabled(not self._busy and has_iso and has_drive)
+        self.flash_btn.setEnabled(not self._busy and (has_iso or has_release) and has_drive)
         self.download_btn.setEnabled(not self._busy and len(self._releases) > 0)
         self.refresh_releases_btn.setEnabled(not self._busy)
         self.refresh_drives_btn.setEnabled(not self._busy)
         self.browse_btn.setEnabled(not self._busy)
+        self._update_flash_button_text()
 
     def selected_drive(self) -> Optional[UsbDrive]:
         row = self.drive_list.currentRow()
@@ -371,10 +384,14 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self.status_label.setText(t("step1.download_complete", path=path_str))
         self.retranslate_ui()
         self._update_action_buttons()
+        if self._flash_after_download:
+            self._flash_after_download = False
+            self.confirm_and_flash()
 
     @Slot(str)
     def _on_download_failed(self, err: str) -> None:
         self._busy = False
+        self._flash_after_download = False
         self.status_label.setText(t("step1.download_error", error=err))
         self._update_action_buttons()
 
@@ -399,7 +416,12 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
 
     def confirm_and_flash(self) -> None:
         drive = self.selected_drive()
-        if not drive or not self._selected_iso_path:
+        if not drive:
+            return
+        if not self._selected_iso_path:
+            if self.radio_download.isChecked() and len(self._releases) > 0:
+                self._flash_after_download = True
+                self.start_download()
             return
 
         self._busy = True
