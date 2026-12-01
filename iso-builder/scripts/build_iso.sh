@@ -199,7 +199,6 @@ EOF
 cat << EOF > "${BUILD_DIR}/image/boot/grub/grub.cfg"
 set default=0
 set timeout=5
-search --no-floppy --set=root --file /casper/vmlinuz
 menuentry "Reims Desktop 24.04 (commit ${REIMS_COMMIT})" {
   search --no-floppy --set=root --file /casper/vmlinuz
   linux /casper/vmlinuz boot=casper quiet splash ---
