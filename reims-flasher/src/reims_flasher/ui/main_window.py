@@ -424,6 +424,22 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
                 self.start_download()
             return
 
+        reply = QtWidgets.QMessageBox.warning(
+            self,
+            t("dialog.confirm_title"),
+            t(
+                "dialog.confirm_body",
+                model=drive.model,
+                device=drive.device_path,
+                size=drive.human_size,
+                iso=self._selected_iso_path.name,
+            ),
+            QtWidgets.QMessageBox.StandardButton.Yes | QtWidgets.QMessageBox.StandardButton.No,
+            QtWidgets.QMessageBox.StandardButton.No,
+        )
+        if reply != QtWidgets.QMessageBox.StandardButton.Yes:
+            return
+
         self._busy = True
         self.progress_bar.setValue(0)
         self.eject_btn.setEnabled(False)

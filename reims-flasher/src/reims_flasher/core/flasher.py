@@ -147,8 +147,9 @@ class ImageFlasher:
         bytes_written = 0
         start_t = time.monotonic()
 
+        dst_mode = "wb" if (target_override is not None and not Path(dest_path).exists()) else "r+b"
         try:
-            with open(iso_path, "rb") as src_f, open(dest_path, "r+b", buffering=0) as dst_f:
+            with open(iso_path, "rb") as src_f, open(dest_path, dst_mode, buffering=0) as dst_f:
                 while True:
                     chunk = src_f.read(WRITE_CHUNK_SIZE)
                     if not chunk:
@@ -158,7 +159,12 @@ class ImageFlasher:
                     remainder = len(write_buf) % 512
                     if remainder:
                         write_buf = write_buf + b"\x00" * (512 - remainder)
-                    dst_f.write(write_buf)
+                    view = memoryview(write_buf)
+                    while view:
+                        written = dst_f.write(view)
+                        if written is None or written <= 0:
+                            raise FlashError(f"Short write to {dest_path}")
+                        view = view[written:]
                     bytes_written += len(chunk)
                     elapsed = max(0.001, time.monotonic() - start_t)
                     if progress_cb:

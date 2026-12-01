@@ -199,9 +199,7 @@ EOF
 cat << EOF > "${BUILD_DIR}/image/boot/grub/grub.cfg"
 set default=0
 set timeout=5
-search --no-floppy --set=root --file /casper/vmlinuz
 menuentry "Reims Desktop 24.04 (commit ${REIMS_COMMIT})" {
-  search --no-floppy --set=root --file /casper/vmlinuz
   linux /casper/vmlinuz boot=casper quiet splash ---
   initrd /casper/initrd
 }
@@ -209,7 +207,7 @@ EOF
 
 grub-mkstandalone -O x86_64-efi \
     -o "${BUILD_DIR}/image/boot/grub/grubx64.efi" \
-    --modules="part_gpt part_msdos fat iso9660 linux normal gzio boot all_video gfxterm echo search search_fs_file" \
+    --modules="part_gpt part_msdos fat iso9660 linux normal gzio boot all_video gfxterm echo" \
     --themes= --fonts= --locales= \
     "boot/grub/grub.cfg=${BUILD_DIR}/image/boot/grub/grub.cfg" \
     || { echo "ERRO: grub-mkstandalone falhou." >&2; exit 1; }
