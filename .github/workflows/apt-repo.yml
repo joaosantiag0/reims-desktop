@@ -78,7 +78,9 @@ jobs:
           echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
           echo "Building packages as ${REIMS_VERSION}"
           export REIMS_VERSION
-          ./packaging/scripts/build_all.sh
+          # --mock: o reims-vgpu (QEMU upstream, ~212 MB) é removido logo abaixo
+          # antes de gerar o repositório, então compilá-lo aqui só gastava runner.
+          ./packaging/scripts/build_all.sh --mock
 
       - name: Import APT signing key
         env:

@@ -1,17 +1,74 @@
 name: Reims Desktop CI
 
 # Branch model: main = production, nightly = rolling builds, development = tests only (no build).
+#
+# Estrutura (por que existem dois jobs):
+#   changes         -> descobre quais áreas o push/PR tocou (paths-filter)
+#   test-and-package-> suítes rápidas (core, reims-gui, reims-web). SEMPRE roda:
+#                      é o check exigido pela proteção da branch main
+#                      ("test-and-package" em required_status_checks).
+#   packaging       -> testes de empacotamento/ISO + build dos .deb + ISO dry-run.
+#                      Só roda quando algo que entra no pacote mudou.
+#
+# Os dois jobs rodam em paralelo, então o tempo de parede é o do mais lento,
+# não a soma. Paths intencionalmente cobertos no `packaging`: qualquer coisa que
+# altere o conteúdo de um .deb (reims-gui, reims-web), os scripts de build, os
+# templates de empacotamento, o ISO builder e os testes que os validam.
 on:
   push:
     branches: [ "main", "nightly", "development" ]
   pull_request:
     branches: [ "main", "nightly", "development" ]
 
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  # Um push novo no mesmo ref cancela o run anterior. Sem isso, commits
+  # empilhados rodavam inteiros (18-30 min cada) e só o último importava.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  QT_QPA_PLATFORM: offscreen
+
 jobs:
-  test-and-package:
+  changes:
+    name: Detect changed paths
     runs-on: ubuntu-24.04
-    env:
-      QT_QPA_PLATFORM: offscreen
+    outputs:
+      packaging: ${{ steps.filter.outputs.packaging }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          # Histórico completo, mas sem blobs: o filtro só precisa das árvores
+          # para o `git diff --name-only` e o clone fica em ~1 MB em vez de ~80 MB.
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            .github
+
+      - name: Path filters
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            packaging:
+              - 'packaging/**'
+              - 'iso-builder/**'
+              - 'scripts/**'
+              - 'reims-gui/**'
+              - 'reims-web/**'
+              - 'assets/**'
+              - 'tests/**'
+              - '.github/workflows/**'
+
+  test-and-package:
+    # Nome do job = contexto de status exigido na proteção da branch main.
+    name: test-and-package
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout Repository
@@ -21,6 +78,10 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            reims-gui/requirements.txt
+            reims-web/requirements.txt
 
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
@@ -66,6 +127,56 @@ jobs:
         run: |
           PYTHONPATH=reims-gui/src:reims-web/src python3 -m unittest discover -s reims-web/tests -p "test_*.py" -v
 
+  packaging:
+    name: packaging
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            reims-gui/requirements.txt
+            reims-web/requirements.txt
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: reims-web/frontend/package-lock.json
+
+      - name: Install System Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libxkbcommon-x11-0 \
+            libegl1 \
+            libgl1 \
+            libglx-mesa0 \
+            libxcb-icccm4 \
+            libxcb-image0 \
+            libxcb-keysyms1 \
+            libxcb-randr0 \
+            libxcb-render-util0 \
+            libxcb-shape0 \
+            libxcb-xfixes0 \
+            libxcb-xinerama0 \
+            libxcb-cursor0
+
+      - name: Install Python Dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r reims-gui/requirements.txt
+          pip install -r reims-web/requirements.txt
+
       - name: Run Debian Packaging Tests
         run: |
           python3 -m unittest discover -s packaging/tests -p "test_*.py" -v
@@ -77,10 +188,26 @@ jobs:
       - name: Build Debian Packages (reims-core, reims-gui, reims-web, reims-vgpu)
         if: github.ref_name != 'development' && github.base_ref != 'development'
         run: |
+          # --mock = modo simulado: nunca clona/compila o upstream no runner.
           ./packaging/scripts/build_all.sh --mock
+
+      - name: Verify All Four Packages Were Built
+        if: github.ref_name != 'development' && github.base_ref != 'development'
+        run: |
+          for pkg in reims-core reims-gui reims-web reims-vgpu; do
+            if ! compgen -G "dist/${pkg}_*.deb" >/dev/null; then
+              echo "Pacote ausente: dist/${pkg}_*.deb" >&2
+              exit 1
+            fi
+          done
+          ls -lh dist/*.deb
 
       - name: Validate ISO Builder Pipeline (Dry-Run)
         if: github.ref_name != 'development' && github.base_ref != 'development'
+        env:
+          # Se dist/ estiver vazio o script chamaria build_all.sh; em Linux isso
+          # iria para o build real do upstream. Aqui é só validação.
+          REIMS_STABLE: "1"
         run: |
           ./iso-builder/scripts/build_iso.sh --dry-run
 
@@ -90,3 +217,4 @@ jobs:
         with:
           name: reims-debian-packages
           path: dist/*.deb
+          if-no-files-found: error

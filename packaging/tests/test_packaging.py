@@ -115,7 +115,9 @@ class TestDebianPackaging(unittest.TestCase):
                 self.assertTrue(any("dist-packages/reims_gui" in n for n in names))
 
     def test_build_all_runner(self):
-        cmd = [str(self.scripts_dir / "build_all.sh")]
+        # --mock: modo simulado (sem clonar/compilar o upstream). Sem isso, um
+        # runner Linux x86_64 tentava o build real do reims-vgpu (~212 MB).
+        cmd = [str(self.scripts_dir / "build_all.sh"), "--mock"]
         res = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"build_all.sh failed: {res.stderr}")
         self.assertIn("reims-core_0.1.0_all.deb", res.stdout)
@@ -222,7 +224,11 @@ class TestDebianPackaging(unittest.TestCase):
                 (self.dist_dir / n).exists()
                 for n in ("reims-core_0.1.0_all.deb", "reims-gui_0.1.0_all.deb", "reims-vgpu_0.1.0_amd64.deb")
             ):
-                res = subprocess.run([str(self.scripts_dir / "build_all.sh")], capture_output=True, text=True)
+                res = subprocess.run(
+                    [str(self.scripts_dir / "build_all.sh"), "--mock"],
+                    capture_output=True,
+                    text=True,
+                )
                 self.assertEqual(res.returncode, 0, f"build_all.sh failed: {res.stderr}")
             generate_apt_repo(self.dist_dir, out_dir)
 

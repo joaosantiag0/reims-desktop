@@ -16,7 +16,10 @@ for arg in "${@:-}"; do
         --upstream)
             UPSTREAM_BUILD=true
             ;;
-        --stable|--simulated)
+        --mock|--stable|--simulated)
+            # --mock é o nome usado por CI/testes (build_all.sh --mock) e precisa
+            # ser sinônimo de "sem toolchain": antes caía no *) silenciosamente e
+            # o runner Linux acabava clonando/compilando o upstream.
             UPSTREAM_BUILD=false
             ;;
         *)
@@ -27,7 +30,8 @@ done
 # Padrão: upstream em Linux x86_64 (host real de build da ISO), simulado fora.
 # Isso garante que a ISO instale o stack REAL (reims-ctl/reims-util Rust + QEMU
 # custom com vGPU) — nada de stubs no sistema instalado.
-# REIMS_STABLE=1 (ou --stable) força o modo simulado p/ CI/testes sem toolchain.
+# REIMS_STABLE=1 (ou --stable/--simulated/--mock) força o modo simulado para
+# CI/testes sem toolchain Rust/QEMU.
 if [[ -z "${UPSTREAM_BUILD}" ]]; then
     if [[ "${REIMS_STABLE:-0}" == "1" ]]; then
         UPSTREAM_BUILD=false

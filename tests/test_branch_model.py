@@ -171,6 +171,96 @@ class TestReadmeMatchesBranchModel(unittest.TestCase):
         self.assertIn("/nightly", self.text)
 
 
+class TestCIFanOut(unittest.TestCase):
+    """O CI separa o check rápido do build caro (e não constrói duas vezes).
+
+    Regressões que estes testes travam:
+      * o job exigido pela proteção da main precisa continuar existindo com o
+        mesmo nome (`test-and-package`);
+      * o build completo não pode voltar para dentro do job de testes (ele
+        reconstruía os .deb depois de os testes já terem construído tudo);
+      * o build não pode rodar em `development`.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = _workflow("ci.yml")
+        cls.text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        cls.jobs = cls.doc["jobs"]
+
+    def test_required_status_check_job_still_exists(self):
+        # required_status_checks da main exige o contexto "test-and-package".
+        self.assertIn("test-and-package", self.jobs)
+
+    def test_fast_job_runs_unit_suites_and_no_build(self):
+        steps = self.jobs["test-and-package"]["steps"]
+        runs = "\n".join(s.get("run", "") for s in steps)
+        for suite in (
+            "discover -s tests -p",
+            "cd reims-gui",
+            "discover -s reims-web/tests",
+        ):
+            self.assertIn(suite, runs)
+        self.assertNotIn("build_all.sh", runs, "o build saiu do job de testes rápidos")
+
+    def test_packaging_job_builds_once_and_is_path_filtered(self):
+        packaging = self.jobs["packaging"]
+        self.assertEqual(packaging["if"], "needs.changes.outputs.packaging == 'true'")
+        runs = "\n".join(s.get("run", "") for s in packaging["steps"])
+        self.assertEqual(runs.count("build_all.sh"), 1)
+        self.assertIn("build_all.sh --mock", runs, "CI não pode compilar o upstream")
+
+    def test_packaging_job_skips_build_on_development(self):
+        steps = self.jobs["packaging"]["steps"]
+        build = next(s for s in steps if "build_all.sh" in s.get("run", ""))
+        self.assertIn("development", build["if"])
+
+    def test_path_filter_covers_what_lands_in_a_deb_or_iso(self):
+        filters = self.jobs["changes"]["steps"][-1]["with"]["filters"]
+        for area in ("packaging/**", "iso-builder/**", "reims-gui/**", "reims-web/**", "scripts/**"):
+            self.assertIn(f"- '{area}'", filters)
+
+    def test_superseded_runs_are_cancelled(self):
+        concurrency = self.doc["concurrency"]
+        self.assertEqual(concurrency["group"], "ci-${{ github.workflow }}-${{ github.ref }}")
+        self.assertTrue(concurrency["cancel-in-progress"])
+
+    def test_changes_job_uses_a_blobless_history(self):
+        # fetch-depth 0 num repo com ~270 MB de pack levaria o clone inteiro
+        # para dentro do job de detecção; o filtro só precisa das árvores.
+        checkout = self.jobs["changes"]["steps"][0]
+        self.assertEqual(checkout["with"]["filter"], "blob:none")
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+
+
+class TestPackagingTestsDoNotBuildUpstream(unittest.TestCase):
+    """Os testes de empacotamento nunca devem disparar o build real do upstream."""
+
+    def test_build_all_invocations_use_mock(self):
+        text = (REPO_ROOT / "packaging" / "tests" / "test_packaging.py").read_text(encoding="utf-8")
+        self.assertIn('"build_all.sh"), "--mock"', text)
+        self.assertNotIn('cmd = [str(self.scripts_dir / "build_all.sh")]', text)
+
+    def test_build_reims_binaries_mock_is_honoured(self):
+        text = (REPO_ROOT / "packaging" / "scripts" / "build_reims_binaries.sh").read_text(encoding="utf-8")
+        self.assertIn("--mock|--stable|--simulated)", text)
+
+
+class TestIsoWorkflowEmbedsTheRealStack(unittest.TestCase):
+    """A ISO não pode ser construída com o reims-vgpu simulado.
+
+    `build-iso.yml` passava `build_all.sh --mock`, mas o flag era ignorado pelo
+    script (caía no case `*)`), então a ISO sempre embutiu o QEMU real. Agora
+    que `--mock` funciona, o workflow não pode usá-lo: a ISO precisa bootar
+    mesmo sem rede para baixar o reims-vgpu da Release.
+    """
+
+    def test_iso_workflow_does_not_mock_the_upstream_stack(self):
+        text = (WORKFLOWS / "build-iso.yml").read_text(encoding="utf-8")
+        self.assertIn("build_all.sh", text)
+        self.assertNotIn("build_all.sh --mock", text)
+
+
 class TestReleaseWorkflowCompleteness(unittest.TestCase):
     """O release roda os mesmos testes do CI, então precisa das mesmas deps."""
 

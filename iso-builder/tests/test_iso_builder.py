@@ -91,7 +91,10 @@ class TestIsoBuilder(unittest.TestCase):
 
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
-        res = subprocess.run([str(script), "--dry-run"], capture_output=True, text=True)
+        # REIMS_STABLE=1: se dist/ estiver vazio o script chama build_all.sh,
+        # que em Linux x86_64 tentaria clonar/compilar o reims-vgpu upstream.
+        env = dict(os.environ, REIMS_STABLE="1")
+        res = subprocess.run([str(script), "--dry-run"], capture_output=True, text=True, env=env)
         self.assertEqual(
             res.returncode,
             0,

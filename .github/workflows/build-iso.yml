@@ -32,7 +32,10 @@ jobs:
 
       - name: Build All Reims Debian Packages
         run: |
-          ./packaging/scripts/build_all.sh --mock
+          # Sem --mock: a ISO embute o stack upstream real (reims-ctl/reims-util
+          # + QEMU com vGPU). O firstboot também busca reims-vgpu da Release,
+          # mas a ISO precisa funcionar mesmo se esse download falhar.
+          ./packaging/scripts/build_all.sh
 
       - name: Build Reims Desktop ISO
         env:
