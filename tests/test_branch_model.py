@@ -86,10 +86,19 @@ class TestNightlyChannelIsolation(unittest.TestCase):
         self.assertIn('echo "PUBLISH_DIR="', self.apt_text)
 
     def test_nightly_deploy_empties_only_its_own_subdir(self):
-        # O nightly limpa apenas a própria subpasta (pool/debs antigos não
-        # acumulam). A raiz preserva /nightly via checkout do gh-pages que o
-        # peaceiris faz quando destination_dir não é usado.
-        self.assertIn("empty_dest_dir: ${{ env.IS_NIGHTLY == 'true' }}", self.apt_text)
+        # `empty_dest_dir` não é um input de peaceiris/actions-gh-pages@v4 (o
+        # GitHub ignora inputs desconhecidos em silêncio, então o nightly
+        # acumulava pool/debs antigos). O input real é `keep_files`: com
+        # destination_dir ele roda `git rm -r '*'` dentro da subpasta, e na
+        # raiz (keep_files=true) preserva /nightly.
+        deploy = next(
+            step
+            for step in yaml.safe_load(self.apt_text)["jobs"]["build-and-deploy-apt"]["steps"]
+            if "actions-gh-pages" in str(step.get("uses", ""))
+        )
+        inputs = deploy["with"]
+        self.assertNotIn("empty_dest_dir", inputs, "input inexistente no @v4 (era ignorado)")
+        self.assertEqual(inputs["keep_files"], "${{ env.IS_NIGHTLY != 'true' }}")
 
     def test_concurrency_is_per_channel(self):
         # Um grupo compartilhado deixaria um push no nightly cancelar o publish
