@@ -23,6 +23,7 @@
   "step3.title": "3. Flash Bootable USB",
   "step3.verify_checkbox": "Verify written data after flashing (recommended)",
   "step3.flash_btn": "Flash USB Drive",
+  "step3.download_and_flash_btn": "Download and Flash USB",
   "step3.eject_btn": "Eject Drive",
   "step3.status_idle": "Select an ISO image and a target USB drive to begin.",
   "step3.status_downloading": "Downloading ISO: {percent}% ({speed})",

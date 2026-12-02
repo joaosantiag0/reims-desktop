@@ -23,6 +23,7 @@
   "step3.title": "3. Crear USB Booteable",
   "step3.verify_checkbox": "Verificar datos escritos al finalizar (recomendado)",
   "step3.flash_btn": "Grabar USB",
+  "step3.download_and_flash_btn": "Descargar y Grabar USB",
   "step3.eject_btn": "Expulsar USB",
   "step3.status_idle": "Selecciona una imagen ISO y una unidad USB de destino para comenzar.",
   "step3.status_downloading": "Descargando ISO: {percent}% ({speed})",
