@@ -111,15 +111,32 @@ class TestBuildIsoCustomization(unittest.TestCase):
         self.assertIn('compgen -G "${DIST_DIR}/${pkg}_*.deb"', text)
 
     def test_build_iso_dry_run_reports_stamp_and_customization(self):
+        # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar
+        # pacotes, não pode ser o build upstream do reims-vgpu (~15 min).
+        env = dict(os.environ, REIMS_STABLE="1")
         res = subprocess.run(
             [str(ISO_SCRIPTS / "build_iso.sh"), "--dry-run"],
             capture_output=True,
             text=True,
+            env=env,
         )
         self.assertEqual(res.returncode, 0, f"dry-run failed:\n{res.stdout}\n{res.stderr}")
         self.assertIn("REIMS_COMMIT", res.stdout)
         self.assertIn("apply_customization.sh validado (dry-run)", res.stdout)
         self.assertIn("Validação do pipeline de ISO concluída com 100% de sucesso!", res.stdout)
+        # Dry-run valida, não compila: com dist/ vazio isto disparava um build
+        # upstream completo só para imprimir a lista de pacotes.
+        self.assertNotIn("Compilando pacotes Debian", res.stdout)
+
+    def test_dry_run_exits_before_any_package_build(self):
+        text = (ISO_SCRIPTS / "build_iso.sh").read_text(encoding="utf-8")
+        dry_run_pos = text.index('if [[ "${DRY_RUN}" == "true" ]]')
+        build_pos = text.index('"${REPO_ROOT}/packaging/scripts/build_all.sh"')
+        self.assertLess(
+            dry_run_pos,
+            build_pos,
+            "o bloco de --dry-run precisa sair antes de qualquer build_all.sh",
+        )
 
     def test_apply_customization_populates_temp_rootfs(self):
         """Runs apply_customization.sh for real against a throwaway rootfs."""

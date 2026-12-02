@@ -23,6 +23,7 @@
   "step3.title": "3. Gerar Pendrive Bootável",
   "step3.verify_checkbox": "Verificar dados gravados após finalizar (recomendado)",
   "step3.flash_btn": "Gravar Pendrive",
+  "step3.download_and_flash_btn": "Baixar e Gravar Pendrive",
   "step3.eject_btn": "Ejetar Pendrive",
   "step3.status_idle": "Selecione uma imagem ISO e um pendrive de destino para começar.",
   "step3.status_downloading": "Baixando ISO: {percent}% ({speed})",

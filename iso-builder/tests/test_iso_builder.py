@@ -91,7 +91,10 @@ class TestIsoBuilder(unittest.TestCase):
 
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
-        res = subprocess.run([str(script), "--dry-run"], capture_output=True, text=True)
+        # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar
+        # pacotes, não pode ser o build upstream do reims-vgpu (~15 min).
+        env = dict(os.environ, REIMS_STABLE="1")
+        res = subprocess.run([str(script), "--dry-run"], capture_output=True, text=True, env=env)
         self.assertEqual(
             res.returncode,
             0,

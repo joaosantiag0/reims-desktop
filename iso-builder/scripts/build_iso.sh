@@ -51,7 +51,10 @@ if [[ ! -f "${CONFIG_DIR}/calamares/settings.conf" ]]; then
     exit 1
 fi
 
-# 2. Garante compilação dos pacotes Reims (.deb)
+# 2. Verifica (e, no build real, garante) os pacotes Reims (.deb)
+# O DRY-RUN é só validação: nunca compila. Antes ele chamava build_all.sh
+# quando dist/ estava vazio, e num runner Linux isso disparava o build upstream
+# do reims-vgpu (clone + QEMU, ~15 min) só para validar configuração.
 echo "==> Verificando pacotes .deb do Reims Desktop..."
 packages_present=true
 for pkg in reims-core reims-gui reims-web; do
@@ -59,10 +62,6 @@ for pkg in reims-core reims-gui reims-web; do
         packages_present=false
     fi
 done
-if [[ "${packages_present}" != "true" ]]; then
-    echo "==> Compilando pacotes Debian..."
-    "${REPO_ROOT}/packaging/scripts/build_all.sh"
-fi
 
 if [[ "${DRY_RUN}" == "true" ]]; then
     echo ""
@@ -71,11 +70,21 @@ if [[ "${DRY_RUN}" == "true" ]]; then
     echo "✓ Configurações do Calamares e temas validados."
     echo "✓ Customização (wallpaper, GRUB, LXQt, touchpad, Calamares) validada:"
     "${SCRIPT_DIR}/apply_customization.sh" --dry-run | sed 's/^/    /'
-    echo "✓ Pacotes Debian presentes:"
-    ls -lh "${DIST_DIR}"/*.deb
+    if [[ "${packages_present}" == "true" ]]; then
+        echo "✓ Pacotes Debian presentes:"
+        ls -lh "${DIST_DIR}"/*.deb
+    else
+        echo "✓ Pacotes Debian ausentes em ${DIST_DIR}: um build real compilaria"
+        echo "    reims-core, reims-gui, reims-web (build_all.sh) antes do debootstrap."
+    fi
     echo "✓ Commit de auditoria embutido na ISO: ${REIMS_COMMIT} (REIMS_COMMIT)"
     echo "✓ Validação do pipeline de ISO concluída com 100% de sucesso!"
     exit 0
+fi
+
+if [[ "${packages_present}" != "true" ]]; then
+    echo "==> Compilando pacotes Debian..."
+    "${REPO_ROOT}/packaging/scripts/build_all.sh"
 fi
 
 # 3. Execução Real do Build (Requer Linux e privilégios de root)
@@ -200,6 +209,7 @@ cat << EOF > "${BUILD_DIR}/image/boot/grub/grub.cfg"
 set default=0
 set timeout=5
 menuentry "Reims Desktop 24.04 (commit ${REIMS_COMMIT})" {
+  search --no-floppy --set=root --file /casper/vmlinuz
   linux /casper/vmlinuz boot=casper quiet splash ---
   initrd /casper/initrd
 }
@@ -207,7 +217,7 @@ EOF
 
 grub-mkstandalone -O x86_64-efi \
     -o "${BUILD_DIR}/image/boot/grub/grubx64.efi" \
-    --modules="part_gpt part_msdos fat iso9660 linux normal gzio boot all_video gfxterm echo" \
+    --modules="part_gpt part_msdos fat iso9660 linux normal gzio boot all_video gfxterm echo search search_fs_file" \
     --themes= --fonts= --locales= \
     "boot/grub/grub.cfg=${BUILD_DIR}/image/boot/grub/grub.cfg" \
     || { echo "ERRO: grub-mkstandalone falhou." >&2; exit 1; }

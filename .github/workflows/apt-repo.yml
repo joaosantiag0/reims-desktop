@@ -78,7 +78,9 @@ jobs:
           echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
           echo "Building packages as ${REIMS_VERSION}"
           export REIMS_VERSION
-          ./packaging/scripts/build_all.sh
+          # --mock: o reims-vgpu (QEMU upstream, ~212 MB) é removido logo abaixo
+          # antes de gerar o repositório, então compilá-lo aqui só gastava runner.
+          ./packaging/scripts/build_all.sh --mock
 
       - name: Import APT signing key
         env:
@@ -137,11 +139,13 @@ jobs:
           destination_dir: ${{ env.PUBLISH_DIR }}
           publish_dir: ./repo
           publish_branch: gh-pages
-          # nightly alvo limpo: evita pool/debs antigos acumulando na subpasta.
-          # (Com destination_dir, o src do peaceiris já faz checkout do gh-pages
-          # existente e preserva o resto da árvore, incluindo /nightly quando o
-          # destino é a raiz.)
-          empty_dest_dir: ${{ env.IS_NIGHTLY == 'true' }}
+          # Alvo limpo por canal: `keep_files: false` + destination_dir faz a
+          # action rodar `git rm -r '*'` DENTRO da subpasta, então pool/debs
+          # antigos não acumulam no /nightly. Na raiz (produção) keep_files tem
+          # de continuar true, senão o deploy da main apagaria /nightly.
+          # (O input `empty_dest_dir` que existia aqui não existe no @v4 e era
+          # silenciosamente ignorado pelo GitHub, deixando lixo acumular.)
+          keep_files: ${{ env.IS_NIGHTLY != 'true' }}
 
   verify-published:
     name: Verify published repository is current

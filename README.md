@@ -87,6 +87,24 @@ Workflow: land changes on `nightly`, let CI and nightly builds prove them, then
 merge `nightly` → `main` to ship. Nightly is rebuilt daily at 04:17 UTC and on
 every push.
 
+### CI cost model
+
+`ci.yml` runs two jobs in parallel, so the wall clock is the slowest job, not
+the sum:
+
+| Job | When | Contents |
+| :--- | :--- | :--- |
+| `test-and-package` | always | Unit/pipeline suites (`tests/`, `reims-gui`, `reims-web`). This is the required status check on `main`. |
+| `packaging` | only when a path that lands in a `.deb` or the ISO changed (`packaging/**`, `iso-builder/**`, `reims-gui/**`, `reims-web/**`, `scripts/**`, `assets/**`, `tests/**`) | Packaging + ISO tests, `.deb` build, ISO dry-run and the artifact upload. |
+
+Rules that keep it fast (and that the test suite guards):
+
+- Tests never build the upstream QEMU stack: `build_all.sh --mock` (alias of
+  `--simulated`/`--stable`) selects the stubbed packaging path.
+- A newer push to the same branch cancels the run it superseded.
+- Fixtures are synthetic: `tests/test_apt_repo.py` packages tiny `.deb` files
+  instead of compiling the whole repository just to obtain inputs.
+
 ---
 
 ## 🔄 Continuous Update System

@@ -22,6 +22,13 @@ class TestReimsBinariesPackaging(unittest.TestCase):
         cmd = [str(self.scripts_dir / "build_reims_binaries.sh"), "--mock"]
         res = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, f"build_reims_binaries.sh failed: {res.stderr}")
+        # Regressão: --mock não era reconhecido pelo case e caía no *) silencioso,
+        # então o runner Linux seguia para o build upstream (clone + QEMU).
+        self.assertIn(
+            "[MODO ESTÁVEL/SIMULADO]",
+            res.stdout,
+            f"--mock não selecionou o modo simulado:\n{res.stdout}",
+        )
 
         vgpu_deb = self.dist_dir / "reims-vgpu_0.1.0_amd64.deb"
         self.assertTrue(vgpu_deb.exists(), "reims-vgpu deb was not created")

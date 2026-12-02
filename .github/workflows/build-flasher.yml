@@ -87,7 +87,12 @@ jobs:
         shell: bash
         working-directory: reims-flasher
         run: |
+          EXTRA_ARGS=""
+          if [ "${{ matrix.os_label }}" = "windows" ]; then
+            EXTRA_ARGS="--uac-admin"
+          fi
           PYTHONPATH=src pyinstaller --noconfirm --windowed --name "Reims USB Flasher" \
+            $EXTRA_ARGS \
             --paths src \
             --add-data "src/reims_flasher/i18n/locales${{ matrix.data_sep }}reims_flasher/i18n/locales" \
             src/reims_flasher/main.py

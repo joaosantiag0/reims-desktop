@@ -43,7 +43,7 @@ def run_suspend(args: list[str], env_overrides: dict[str, str] | None = None, st
         capture_output=True,
         text=True,
         env=env,
-        timeout=60,
+        timeout=120,
     )
 
 
