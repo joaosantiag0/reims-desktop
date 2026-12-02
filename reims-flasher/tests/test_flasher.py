@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -159,21 +161,16 @@ def test_elevated_worker_uses_worker_flag_when_frozen(
 
     def fake_run(cmd: list[str], **kwargs: object) -> object:
         captured_cmds.append(cmd)
-        # Extract --result-file from osascript command string
-        osa_script = cmd[2]
-        import re
-
-        # The path is shlex-quoted by the flasher. On POSIX it appears bare; on
-        # Windows `shlex.quote` wraps it in single quotes, which the old
-        # [^\s"]+ class captured literally, producing an invalid path. Strip
-        # surrounding quotes before using it.
-        m = re.search(r"--result-file\s+(\"[^\"]+\"|'[^']+'|\S+)", osa_script)
-        assert m is not None
-        result_path = m.group(1).strip("'\"")
+        assert cmd[0] == "osascript"
+        # The shell command travels as an osascript argument, so nothing is
+        # interpolated into the AppleScript source.
+        assert cmd[-2] == "--"
+        worker_args = shlex.split(cmd[-1])
+        result_path = Path(worker_args[worker_args.index("--result-file") + 1])
         # The file must not be pre-created by the unprivileged parent: the elevated
         # worker creates it (a user-owned 0600 file in /tmp is not writable there).
-        assert not Path(result_path).exists()
-        Path(result_path).write_text(
+        assert not result_path.exists()
+        result_path.write_text(
             json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": False}),
             encoding="utf-8",
         )
@@ -186,8 +183,9 @@ def test_elevated_worker_uses_worker_flag_when_frozen(
     res = ImageFlasher(system_name="darwin")._run_elevated_worker(iso_path, drive, verify=False)
     assert res.success is True
     assert len(captured_cmds) == 1
-    assert "--worker" in captured_cmds[0][2]
-    assert "-m reims_flasher.worker" not in captured_cmds[0][2]
+    worker_args = shlex.split(captured_cmds[0][-1])
+    assert "--worker" in worker_args
+    assert "-m reims_flasher.worker" not in worker_args
 
 
 def _drive() -> UsbDrive:
@@ -198,6 +196,62 @@ def _drive() -> UsbDrive:
         size_bytes=100_000,
         is_removable=True,
     )
+
+
+def _worker_argv(
+    iso_path: Path, target_dev: Path, result_file: Path | None = None
+) -> list[str]:
+    argv = [
+        "--iso",
+        str(iso_path),
+        "--device",
+        str(target_dev),
+        "--raw-device",
+        str(target_dev),
+        "--size",
+        "4096",
+        "--target-override",
+        str(target_dev),
+    ]
+    if result_file is not None:
+        argv += ["--result-file", str(result_file)]
+    return argv
+
+
+def test_worker_writes_result_file_when_stdout_is_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windowed builds run with sys.stdout/sys.stderr = None (PyInstaller console=False)."""
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"WORKER-NO-STDOUT" * 32)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+    result_file = tmp_path / "result.json"
+
+    monkeypatch.setattr("sys.stdout", None)
+    monkeypatch.setattr("sys.stderr", None)
+
+    rc = worker.main(_worker_argv(iso_path, target_dev, result_file))
+
+    assert rc == 0
+    data = json.loads(result_file.read_text(encoding="utf-8"))
+    assert data["success"] is True
+
+
+def test_worker_result_file_is_written_atomically(tmp_path: Path) -> None:
+    """The parent must never observe a partially written JSON document."""
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"WORKER-ATOMIC" * 32)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+    result_dir = tmp_path / "results"
+    result_file = result_dir / "result.json"
+
+    rc = worker.main(_worker_argv(iso_path, target_dev, result_file))
+
+    assert rc == 0
+    assert [p.name for p in result_dir.iterdir()] == ["result.json"]
+    assert json.loads(result_file.read_text(encoding="utf-8"))["success"] is True
 
 
 def test_worker_reports_result_on_stdout(
@@ -337,6 +391,159 @@ def test_elevated_worker_reports_denied_pkexec_authorization(
 
     with pytest.raises(FlashError, match="authorization"):
         ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=False)
+
+
+def test_elevated_worker_reports_cancelled_macos_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="execution error: User canceled. (-128)"
+        )
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(FlashError, match="cancelled"):
+        ImageFlasher(system_name="darwin")._run_elevated_worker(iso_path, _drive(), verify=False)
+
+
+def test_elevated_worker_macos_keeps_iso_path_out_of_the_applescript_literal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ISO name with quotes/backslashes must not break or inject AppleScript."""
+    iso_path = tmp_path / 'my "quoted" \'iso\' (1).iso'
+    payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": True})
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        captured_cmds.append(cmd)
+        assert kwargs.get("check") is False
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="darwin")._run_elevated_worker(iso_path, _drive(), verify=True)
+
+    assert res.success is True
+    cmd = captured_cmds[0]
+    script = cmd[2]
+    # The path must not appear in the AppleScript source, only in the argv passed to
+    # `on run`; otherwise a quote in the filename terminates the string literal.
+    assert "quoted" not in script
+    assert cmd[-2] == "--"
+    worker_args = shlex.split(cmd[-1])
+    assert worker_args[worker_args.index("--iso") + 1] == str(iso_path.resolve())
+
+
+def test_elevated_worker_uses_absolute_iso_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`do shell script` runs with cwd `/`, so a relative ISO path must be resolved."""
+    monkeypatch.chdir(tmp_path)
+    payload = json.dumps({"success": True, "bytes_written": 4})
+    captured_args: list[str] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        captured_args.extend(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    ImageFlasher(system_name="linux")._run_elevated_worker(
+        Path("relative.iso"), _drive(), verify=False
+    )
+
+    iso_arg = captured_args[captured_args.index("--iso") + 1]
+    assert Path(iso_arg).is_absolute()
+    assert Path(iso_arg) == (tmp_path / "relative.iso").resolve()
+
+
+def test_elevated_worker_falls_back_to_the_result_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Platforms without readable stdout (Windows) report through the result file."""
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": True})
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        result_arg = Path(cmd[cmd.index("--result-file") + 1])
+        result_arg.write_text(payload, encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=True)
+
+    assert res.success is True
+    assert res.bytes_written == 4
+    assert res.verified is True
+
+
+def test_elevated_worker_windows_reads_the_result_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ShellExecuteW has no stdout: the worker must publish the result file."""
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": False})
+    calls: list[tuple[object, ...]] = []
+
+    def fake_shell_execute(*args: object) -> int:
+        calls.append(args)
+        params = str(args[3])
+        result_arg = params.split("--result-file ", 1)[1].strip().strip('"')
+        Path(result_arg).write_text(payload, encoding="utf-8")
+        return 42  # > 32 means success for ShellExecuteW
+
+    shell32 = types.SimpleNamespace(ShellExecuteW=fake_shell_execute)
+    monkeypatch.setattr("ctypes.windll", types.SimpleNamespace(shell32=shell32), raising=False)
+    monkeypatch.setattr("sys.executable", r"C:\Reims\Reims USB Flasher.exe")
+
+    res = ImageFlasher(system_name="windows")._run_elevated_worker(iso_path, _drive(), verify=False)
+
+    assert res.success is True
+    assert len(calls) == 1
+    assert calls[0][1] == "runas"
+
+
+def test_elevated_worker_reports_missing_result_with_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(FlashError, match="exit code 1") as excinfo:
+        ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=False)
+    assert "boom" in str(excinfo.value)
+
+
+def test_elevated_worker_tolerates_incomplete_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `null`/missing field must not raise TypeError out of the parser."""
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": True, "bytes_written": None, "sha256": None})
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=False)
+
+    assert res.success is True
+    assert res.bytes_written == 0
+    assert res.sha256 == ""
 
 
 def test_flash_direct_opens_raw_device_with_r_plus_b(

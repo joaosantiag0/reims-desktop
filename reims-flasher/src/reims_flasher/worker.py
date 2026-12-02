@@ -12,27 +12,48 @@ from reims_flasher.core.flasher import RESULT_MARKER, ImageFlasher
 from reims_flasher.core.models import UsbDrive
 
 
+def _emit(line: str, stream: object) -> None:
+    """Write one line to `stream`, tolerating a missing or closed stream.
+
+    PyInstaller windowed builds (`console=False`) run with ``sys.stdout``/``stderr``
+    set to ``None``, and pkexec/osascript may close the pipe at any moment. No I/O
+    error here may turn a finished flash into a crash.
+    """
+    if stream is None:
+        return
+    try:
+        print(line, file=stream, flush=True)  # type: ignore[arg-type]
+    except (OSError, ValueError):
+        pass
+
+
 def _write_result_file(result_file: Path, text: str) -> None:
     """Best-effort result file for the unprivileged parent process.
 
     Never fatal: stdout is the primary channel, so a read-only or foreign-owned
-    temp path must not turn a successful flash into a crash.
+    temp path must not turn a successful flash into a crash. The payload is written
+    to a sibling temp file and moved into place, so a parent polling the path (the
+    Windows ShellExecuteW flow) never reads a half-written JSON document.
     """
+    tmp_file = result_file.with_name(f".{result_file.name}.{os.getpid()}.tmp")
     try:
         result_file.parent.mkdir(parents=True, exist_ok=True)
-        result_file.write_text(text, encoding="utf-8")
-    except OSError as exc:
-        print(
-            f"reims-flasher worker: could not write {result_file}: {exc}",
-            file=sys.stderr,
-            flush=True,
-        )
-        return
-    try:
+        with open(tmp_file, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
         # The parent runs as the unprivileged user and must be able to read it.
-        os.chmod(result_file, 0o644)
-    except OSError:
-        pass
+        os.chmod(tmp_file, 0o644)
+        os.replace(tmp_file, result_file)
+    except OSError as exc:
+        _emit(
+            f"reims-flasher worker: could not write {result_file}: {exc}",
+            sys.stderr,
+        )
+        try:
+            tmp_file.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -75,11 +96,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         code = 1
 
     text = json.dumps(payload)
-    # stdout is the primary result channel: the elevated parent captures it directly,
-    # so a failure to write the result file never masks the real outcome.
-    print(f"{RESULT_MARKER}{text}", flush=True)
+    # The file goes first so platforms without a usable stdout (Windows
+    # ShellExecuteW) can poll it while the process is still finishing. stdout is the
+    # primary channel everywhere else: the elevated parent captures it directly, so a
+    # failure to write the result file never masks the real outcome.
     if args.result_file:
         _write_result_file(Path(args.result_file), text)
+    _emit(f"{RESULT_MARKER}{text}", sys.stdout)
     return code
 
 

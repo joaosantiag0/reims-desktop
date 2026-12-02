@@ -29,8 +29,21 @@ RESULT_MARKER = "@@REIMS_FLASHER_RESULT@@"
 # pkexec exit codes: 126 = not authorized, 127 = auth dialog dismissed/not available.
 PKEXEC_AUTH_EXIT_CODES = (126, 127)
 
+# Windows has no stdout to read from (ShellExecuteW), so the parent polls the result
+# file. A large flash can legitimately take a long time.
+RESULT_WAIT_TIMEOUT_SECONDS = 1800.0
+RESULT_WAIT_POLL_SECONDS = 0.5
 
-def parse_worker_result(stdout: Optional[str]) -> Optional[dict]:
+# Passed to `osascript`: the whole shell command is supplied as `argv[1]`, so the
+# ISO path never ends up inside an AppleScript string literal (see _elevate_macos).
+OSA_ELEVATED_RUNNER = (
+    "on run argv\n"
+    "    do shell script (item 1 of argv) with administrator privileges\n"
+    "end run"
+)
+
+
+def parse_worker_result(stdout: Optional[str]) -> Optional[dict[str, object]]:
     """Extract the worker JSON payload emitted after `RESULT_MARKER` on stdout."""
     if not stdout:
         return None
@@ -45,6 +58,14 @@ def parse_worker_result(stdout: Optional[str]) -> Optional[dict]:
         if isinstance(payload, dict):
             return payload
     return None
+
+
+def _as_int(value: object, default: int = 0) -> int:
+    """Coerce a worker-reported number, tolerating `null`/garbage in the payload."""
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
 
 
 class FlashError(RuntimeError):
@@ -289,7 +310,36 @@ class ImageFlasher:
         # process) over the file.
         result_dir = Path(tempfile.mkdtemp(prefix="reims-flasher-"))
         result_file = result_dir / "result.json"
+        try:
+            worker_args = self._worker_command(iso_path, drive, verify, result_file)
+            completed = self._launch_elevated(worker_args, result_file)
 
+            data = parse_worker_result(completed.stdout)
+            if data is None:
+                data = self._read_result_file(result_file)
+            if data is None:
+                raise self._missing_result_error(completed)
+            if not data.get("success"):
+                raise FlashError(str(data.get("error") or "Unknown elevated worker error"))
+            return FlashResult(
+                success=True,
+                device_path=str(data.get("device_path") or drive.device_path),
+                iso_path=str(iso_path),
+                bytes_written=_as_int(data.get("bytes_written")),
+                sha256=str(data.get("sha256") or ""),
+                verified=bool(data.get("verified", verify)),
+            )
+        finally:
+            shutil.rmtree(result_dir, ignore_errors=True)
+
+    @staticmethod
+    def _worker_command(
+        iso_path: Path,
+        drive: UsbDrive,
+        verify: bool,
+        result_file: Path,
+    ) -> list[str]:
+        """Build the worker argv, with absolute paths (elevation may change the cwd)."""
         if getattr(sys, "frozen", False):
             base_cmd = [sys.executable, "--worker"]
         else:
@@ -298,7 +348,7 @@ class ImageFlasher:
         worker_args = [
             *base_cmd,
             "--iso",
-            str(iso_path),
+            str(Path(iso_path).expanduser().resolve()),
             "--device",
             drive.device_path,
             "--raw-device",
@@ -310,73 +360,97 @@ class ImageFlasher:
         ]
         if verify:
             worker_args.append("--verify")
+        return worker_args
 
-        stdout: Optional[str] = None
-        stderr: Optional[str] = None
-        try:
-            if self.system_name == "darwin":
-                quoted_cmd = " ".join(shlex.quote(a) for a in worker_args)
-                osa_script = f'do shell script "{quoted_cmd}" with administrator privileges'
-                completed = subprocess.run(
-                    ["osascript", "-e", osa_script], check=False, capture_output=True, text=True
-                )
-                stdout, stderr = completed.stdout, completed.stderr
-                if completed.returncode != 0 and "User canceled" in (stderr or ""):
-                    raise FlashError(
-                        "Administrator authorization was cancelled; the drive was not modified."
-                    )
-            elif self.system_name == "linux":
-                completed = subprocess.run(
-                    ["pkexec", *worker_args], check=False, capture_output=True, text=True
-                )
-                stdout, stderr = completed.stdout, completed.stderr
-                if completed.returncode in PKEXEC_AUTH_EXIT_CODES and not (
-                    parse_worker_result(stdout) or self._read_result_file(result_file)
-                ):
-                    raise FlashError(
-                        "Administrator authorization was denied or cancelled; "
-                        "the drive was not modified."
-                    )
-            elif self.system_name == "windows":
-                import ctypes
+    def _launch_elevated(
+        self,
+        worker_args: list[str],
+        result_file: Path,
+    ) -> subprocess.CompletedProcess[str]:
+        """Run the worker with OS-native elevation and return the completed call."""
+        handlers: dict[str, Callable[[list[str], Path], subprocess.CompletedProcess[str]]] = {
+            "darwin": self._elevate_macos,
+            "linux": self._elevate_linux,
+            "windows": self._elevate_windows,
+        }
+        handler = handlers.get(self.system_name)
+        if handler is None:
+            raise FlashError(f"Privilege elevation not supported on {self.system_name}")
+        return handler(worker_args, result_file)
 
-                params = subprocess.list2cmdline(worker_args[1:])
-                rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)  # type: ignore[attr-defined]
-                if rc <= 32:
-                    raise FlashError(f"UAC elevation failed (ShellExecuteW code {rc})")
-                # Wait for worker result file to be populated (stdout is not usable here)
-                deadline = time.monotonic() + 1800
-                while time.monotonic() < deadline:
-                    if result_file.exists() and result_file.stat().st_size > 0:
-                        break
-                    time.sleep(0.5)
-            else:
-                raise FlashError(f"Privilege elevation not supported on {self.system_name}")
+    def _elevate_macos(
+        self,
+        worker_args: list[str],
+        result_file: Path,
+    ) -> subprocess.CompletedProcess[str]:
+        # `do shell script` runs with cwd `/`, so paths must already be absolute. The
+        # command is passed as an osascript argument instead of being interpolated into
+        # the AppleScript source: an ISO named `a"b.iso` (or any name with a quote or a
+        # backslash) used to break the script and could inject AppleScript that runs as
+        # administrator.
+        shell_command = " ".join(shlex.quote(arg) for arg in worker_args)
+        return subprocess.run(
+            ["osascript", "-e", OSA_ELEVATED_RUNNER, "--", shell_command],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
 
-            data = parse_worker_result(stdout)
-            if data is None:
-                data = self._read_result_file(result_file)
-            if data is None:
-                detail = (stderr or "").strip() or (stdout or "").strip()
-                message = "Elevated flash worker did not produce a result"
-                if detail:
-                    message = f"{message}: {detail}"
-                raise FlashError(message)
-            if not data.get("success"):
-                raise FlashError(data.get("error") or "Unknown elevated worker error")
-            return FlashResult(
-                success=True,
-                device_path=str(data.get("device_path", drive.device_path)),
-                iso_path=str(iso_path),
-                bytes_written=int(data.get("bytes_written", 0)),
-                sha256=str(data.get("sha256", "")),
-                verified=bool(data.get("verified", verify)),
+    def _elevate_linux(
+        self,
+        worker_args: list[str],
+        result_file: Path,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["pkexec", *worker_args],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    def _elevate_windows(
+        self,
+        worker_args: list[str],
+        result_file: Path,
+    ) -> subprocess.CompletedProcess[str]:
+        import ctypes
+
+        params = subprocess.list2cmdline(worker_args[1:])
+        shell32 = ctypes.windll.shell32  # type: ignore[attr-defined]
+        rc = shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)
+        if rc <= 32:
+            raise FlashError(f"UAC elevation failed (ShellExecuteW code {rc})")
+
+        # ShellExecuteW returns immediately and exposes no stdout: the worker must
+        # publish the result file for the parent to observe.
+        deadline = time.monotonic() + RESULT_WAIT_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if result_file.exists() and result_file.stat().st_size > 0:
+                break
+            time.sleep(RESULT_WAIT_POLL_SECONDS)
+        return subprocess.CompletedProcess(worker_args, 0, stdout="", stderr="")
+
+    def _missing_result_error(self, completed: subprocess.CompletedProcess[str]) -> FlashError:
+        """Build the error for an elevated run that reported no usable result."""
+        stderr = completed.stderr or ""
+        if self.system_name == "linux" and completed.returncode in PKEXEC_AUTH_EXIT_CODES:
+            return FlashError(
+                "Administrator authorization was denied or cancelled; "
+                "the drive was not modified."
             )
-        finally:
-            shutil.rmtree(result_dir, ignore_errors=True)
+        if self.system_name == "darwin" and "User canceled" in stderr:
+            return FlashError(
+                "Administrator authorization was cancelled; the drive was not modified."
+            )
+        detail = stderr.strip() or (completed.stdout or "").strip()
+        message = (
+            "Elevated flash worker did not produce a result "
+            f"(exit code {completed.returncode})"
+        )
+        return FlashError(f"{message}: {detail}" if detail else message)
 
     @staticmethod
-    def _read_result_file(result_file: Path) -> Optional[dict]:
+    def _read_result_file(result_file: Path) -> Optional[dict[str, object]]:
         """Read the result JSON written by the elevated worker, if any."""
         try:
             if not result_file.exists() or result_file.stat().st_size == 0:
