@@ -1,44 +1,87 @@
+"""Tests for scripts/generate_apt_repo.py.
+
+Fixtures are tiny synthetic .debs built in a temporary directory with the
+pure-Python packager from packaging/scripts/make_deb.py.
+
+This suite used to call packaging/scripts/build_all.sh in setUpClass whenever
+dist/ had no .deb, which meant a full repository build (npm + upstream QEMU
+clone + a ~212 MB reims-vgpu deb) ran inside the unit-test job: ~14 minutes of
+CI for fixtures that generate_apt_repo.py never needed to be real packages.
+"""
 from __future__ import annotations
 
 import gzip
-import os
-import subprocess
-import shutil
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.generate_apt_repo import extract_control_info, generate_apt_repo
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+sys.path.insert(0, str(REPO_ROOT / "packaging" / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+from make_deb import build_deb_native  # noqa: E402
+
+from generate_apt_repo import extract_control_info, generate_apt_repo  # noqa: E402
+
+ARCH_ALL_DEB = "reims-web_0.1.0_all.deb"
+ARCH_AMD64_DEB = "reims-vgpu_0.1.0_amd64.deb"
+
+
+def _make_fixture_deb(workdir: Path, filename: str, arch: str, version: str = "0.1.0") -> Path:
+    """Builds a minimal valid .deb without dpkg-deb or any network access."""
+    package = filename.split("_", 1)[0]
+    root = workdir / f"stage-{package}-{arch}"
+    (root / "DEBIAN").mkdir(parents=True)
+    (root / "DEBIAN" / "control").write_text(
+        f"Package: {package}\n"
+        f"Version: {version}\n"
+        f"Architecture: {arch}\n"
+        "Maintainer: Reims Desktop Tests <tests@example.invalid>\n"
+        "Section: misc\n"
+        "Priority: optional\n"
+        "Description: Synthetic fixture package for the APT repository tests\n",
+        encoding="utf-8",
+    )
+
+    bin_dir = root / "usr" / "bin"
+    bin_dir.mkdir(parents=True)
+    launcher = bin_dir / package
+    launcher.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    launcher.chmod(0o755)
+
+    return build_deb_native(root, workdir / filename)
 
 
 class TestAptRepoGenerator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.repo_root = Path(__file__).resolve().parent.parent
-        cls.dist_dir = cls.repo_root / "dist"
+        cls._workdir = tempfile.TemporaryDirectory()
+        cls.deb_dir = Path(cls._workdir.name) / "dist"
+        cls.deb_dir.mkdir()
+        cls.deb_files = [
+            _make_fixture_deb(cls.deb_dir, ARCH_AMD64_DEB, "amd64"),
+            _make_fixture_deb(cls.deb_dir, ARCH_ALL_DEB, "all"),
+        ]
 
-        # Os testes rodam em qualquer ambiente: constrói os debs se faltarem
-        if not list(cls.dist_dir.glob("*.deb")):
-            build_script = cls.repo_root / "packaging" / "scripts" / "build_all.sh"
-            os.chmod(build_script, 0o755)
-            subprocess.run([str(build_script)], check=True, capture_output=True, text=True)
+    @classmethod
+    def tearDownClass(cls):
+        cls._workdir.cleanup()
 
-    def test_generate_apt_repo(self):
-        deb_files = list(self.dist_dir.glob("*.deb"))
-        self.assertGreater(len(deb_files), 0, "No .deb packages found in dist/")
-
-        # Test control extraction on first deb
-        fields, size, sha256, md5 = extract_control_info(deb_files[0])
-        self.assertIn("Package", fields)
-        self.assertIn("Version", fields)
+    def test_extract_control_info(self):
+        fields, size, sha256, md5 = extract_control_info(self.deb_dir / ARCH_ALL_DEB)
+        self.assertEqual(fields["Package"], "reims-web")
+        self.assertEqual(fields["Version"], "0.1.0")
+        self.assertEqual(fields["Architecture"], "all")
         self.assertGreater(size, 0)
         self.assertEqual(len(sha256), 64)
         self.assertEqual(len(md5), 32)
 
-        # Test full repository generation
+    def test_generate_apt_repo(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             out_dir = Path(tmpdir) / "repo"
-            generate_apt_repo(self.dist_dir, out_dir, suite="noble", component="main")
+            generate_apt_repo(self.deb_dir, out_dir, suite="noble", component="main")
 
             # Check index.html
             index_file = out_dir / "index.html"
@@ -48,7 +91,7 @@ class TestAptRepoGenerator(unittest.TestCase):
             # Check pool
             pool_dir = out_dir / "pool" / "main"
             self.assertTrue(pool_dir.exists())
-            self.assertEqual(len(list(pool_dir.glob("*.deb"))), len(deb_files))
+            self.assertEqual(len(list(pool_dir.glob("*.deb"))), len(self.deb_files))
 
             # Check dists
             dists_dir = out_dir / "dists" / "noble"
@@ -72,7 +115,41 @@ class TestAptRepoGenerator(unittest.TestCase):
                 # Check gzip decompression
                 with gzip.open(pkg_gz, "rt", encoding="utf-8") as gz:
                     decompressed = gz.read()
-                    self.assertEqual(decompressed, pkg_content)
+                self.assertEqual(decompressed, pkg_content)
+
+    def test_packages_are_split_by_architecture(self):
+        """amd64 recebe todas as packages; binary-all só as Architecture: all."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir) / "repo"
+            generate_apt_repo(self.deb_dir, out_dir)
+
+            dists_dir = out_dir / "dists" / "noble" / "main"
+            pkg_all = (dists_dir / "binary-all" / "Packages").read_text(encoding="utf-8")
+            pkg_amd64 = (dists_dir / "binary-amd64" / "Packages").read_text(encoding="utf-8")
+
+            self.assertIn("Package: reims-web", pkg_all)
+            self.assertNotIn("Package: reims-vgpu", pkg_all)
+            self.assertIn("Package: reims-web", pkg_amd64)
+            self.assertIn("Package: reims-vgpu", pkg_amd64)
+
+    def test_version_and_size_come_from_the_package(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir) / "repo"
+            generate_apt_repo(self.deb_dir, out_dir)
+
+            pkg_all = (out_dir / "dists" / "noble" / "main" / "binary-all" / "Packages").read_text(
+                encoding="utf-8"
+            )
+            expected_size = (self.deb_dir / ARCH_ALL_DEB).stat().st_size
+            self.assertIn("Version: 0.1.0", pkg_all)
+            self.assertIn(f"Size: {expected_size}", pkg_all)
+
+    def test_empty_deb_dir_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            empty = Path(tmpdir) / "empty"
+            empty.mkdir()
+            with self.assertRaises(FileNotFoundError):
+                generate_apt_repo(empty, Path(tmpdir) / "repo")
 
 
 if __name__ == "__main__":
