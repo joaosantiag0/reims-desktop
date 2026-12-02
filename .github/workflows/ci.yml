@@ -1,11 +1,11 @@
 name: Reims Desktop CI
 
-# Branch model: main = production, nightly = rolling builds (see README).
+# Branch model: main = production, nightly = rolling builds, development = tests only (no build).
 on:
   push:
-    branches: [ "main", "nightly" ]
+    branches: [ "main", "nightly", "development" ]
   pull_request:
-    branches: [ "main", "nightly" ]
+    branches: [ "main", "nightly", "development" ]
 
 jobs:
   test-and-package:
@@ -75,14 +75,17 @@ jobs:
           python3 -m unittest discover -s iso-builder/tests -p "test_*.py" -v
 
       - name: Build Debian Packages (reims-core, reims-gui, reims-web, reims-vgpu)
+        if: github.ref_name != 'development' && github.base_ref != 'development'
         run: |
           ./packaging/scripts/build_all.sh --mock
 
       - name: Validate ISO Builder Pipeline (Dry-Run)
+        if: github.ref_name != 'development' && github.base_ref != 'development'
         run: |
           ./iso-builder/scripts/build_iso.sh --dry-run
 
       - name: Upload Debian Packages Artifacts
+        if: github.ref_name != 'development' && github.base_ref != 'development'
         uses: actions/upload-artifact@v4
         with:
           name: reims-debian-packages

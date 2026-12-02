@@ -1,8 +1,8 @@
-"""Guards the branch model: main = production, nightly = rolling.
+"""Guards the branch model: main = production, nightly = rolling, development = tests-only.
 
-Branches master/development are gone. Every workflow must trigger on exactly
-main + nightly, the nightly channel must never publish to the stable APT root,
-and stable releases must not be produced from nightly.
+Branch master is gone. CI triggers on main + nightly + development (tests-only),
+release/publishing workflows trigger on main + nightly, the nightly channel must
+never publish to the stable APT root, and stable releases must not be produced from nightly.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import check_published_apt as chk  # noqa: E402
 
-RETIRED_BRANCHES = ("master", "development")
+RETIRED_BRANCHES = ("master",)
 
 
 def _workflow(name: str) -> dict:
@@ -56,7 +56,7 @@ class TestBranchTriggers(unittest.TestCase):
 
     def test_ci_runs_on_main_and_nightly(self):
         branches = set(_branch_filters(_workflow("ci.yml")))
-        self.assertEqual(branches, {"main", "nightly"})
+        self.assertEqual(branches, {"main", "nightly", "development"})
 
     def test_flasher_runs_on_main_and_nightly(self):
         branches = set(_branch_filters(_workflow("build-flasher.yml")))
