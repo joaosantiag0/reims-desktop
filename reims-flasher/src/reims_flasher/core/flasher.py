@@ -7,6 +7,7 @@ import logging
 import os
 import platform
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,31 @@ from reims_flasher.core.models import FlashProgress, FlashResult, FlashStage, Us
 logger = logging.getLogger(__name__)
 
 WRITE_CHUNK_SIZE = 4 * 1024 * 1024  # 4 MiB
+
+# Line prefix the privileged worker uses to report its JSON result on stdout. The
+# elevated process (pkexec/osascript) inherits stdout, so this channel works even
+# when it cannot write the result file (different mount/sandbox, fs.protected_*).
+RESULT_MARKER = "@@REIMS_FLASHER_RESULT@@"
+
+# pkexec exit codes: 126 = not authorized, 127 = auth dialog dismissed/not available.
+PKEXEC_AUTH_EXIT_CODES = (126, 127)
+
+
+def parse_worker_result(stdout: Optional[str]) -> Optional[dict]:
+    """Extract the worker JSON payload emitted after `RESULT_MARKER` on stdout."""
+    if not stdout:
+        return None
+    for line in reversed(stdout.splitlines()):
+        idx = line.find(RESULT_MARKER)
+        if idx < 0:
+            continue
+        try:
+            payload = json.loads(line[idx + len(RESULT_MARKER) :])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
 
 
 class FlashError(RuntimeError):
@@ -254,8 +280,15 @@ class ImageFlasher:
         verify: bool,
     ) -> FlashResult:
         """Invoke `python -m reims_flasher.worker` with OS-native privilege elevation."""
-        with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as tf:
-            result_file = Path(tf.name)
+        # The worker runs as root/admin, i.e. in a different security context. A result
+        # file pre-created here (0600, owned by the user, inside the sticky /tmp) may be
+        # impossible for it to open: modern systemd sets fs.protected_regular=2, which
+        # returns EACCES even for root on O_CREAT opens of another user's file in a
+        # world-writable sticky directory. So hand the worker a private directory and
+        # let it create the file itself, and prefer stdout (captured from the elevated
+        # process) over the file.
+        result_dir = Path(tempfile.mkdtemp(prefix="reims-flasher-"))
+        result_file = result_dir / "result.json"
 
         if getattr(sys, "frozen", False):
             base_cmd = [sys.executable, "--worker"]
@@ -278,13 +311,32 @@ class ImageFlasher:
         if verify:
             worker_args.append("--verify")
 
+        stdout: Optional[str] = None
+        stderr: Optional[str] = None
         try:
             if self.system_name == "darwin":
                 quoted_cmd = " ".join(shlex.quote(a) for a in worker_args)
                 osa_script = f'do shell script "{quoted_cmd}" with administrator privileges'
-                subprocess.run(["osascript", "-e", osa_script], check=True, capture_output=True, text=True)
+                completed = subprocess.run(
+                    ["osascript", "-e", osa_script], check=False, capture_output=True, text=True
+                )
+                stdout, stderr = completed.stdout, completed.stderr
+                if completed.returncode != 0 and "User canceled" in (stderr or ""):
+                    raise FlashError(
+                        "Administrator authorization was cancelled; the drive was not modified."
+                    )
             elif self.system_name == "linux":
-                subprocess.run(["pkexec", *worker_args], check=True, capture_output=True, text=True)
+                completed = subprocess.run(
+                    ["pkexec", *worker_args], check=False, capture_output=True, text=True
+                )
+                stdout, stderr = completed.stdout, completed.stderr
+                if completed.returncode in PKEXEC_AUTH_EXIT_CODES and not (
+                    parse_worker_result(stdout) or self._read_result_file(result_file)
+                ):
+                    raise FlashError(
+                        "Administrator authorization was denied or cancelled; "
+                        "the drive was not modified."
+                    )
             elif self.system_name == "windows":
                 import ctypes
 
@@ -292,7 +344,7 @@ class ImageFlasher:
                 rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, params, None, 1)  # type: ignore[attr-defined]
                 if rc <= 32:
                     raise FlashError(f"UAC elevation failed (ShellExecuteW code {rc})")
-                # Wait briefly for worker result file to be populated
+                # Wait for worker result file to be populated (stdout is not usable here)
                 deadline = time.monotonic() + 1800
                 while time.monotonic() < deadline:
                     if result_file.exists() and result_file.stat().st_size > 0:
@@ -301,10 +353,15 @@ class ImageFlasher:
             else:
                 raise FlashError(f"Privilege elevation not supported on {self.system_name}")
 
-            if not result_file.exists() or result_file.stat().st_size == 0:
-                raise FlashError("Elevated flash worker did not produce a result")
-
-            data = json.loads(result_file.read_text(encoding="utf-8"))
+            data = parse_worker_result(stdout)
+            if data is None:
+                data = self._read_result_file(result_file)
+            if data is None:
+                detail = (stderr or "").strip() or (stdout or "").strip()
+                message = "Elevated flash worker did not produce a result"
+                if detail:
+                    message = f"{message}: {detail}"
+                raise FlashError(message)
             if not data.get("success"):
                 raise FlashError(data.get("error") or "Unknown elevated worker error")
             return FlashResult(
@@ -315,7 +372,16 @@ class ImageFlasher:
                 sha256=str(data.get("sha256", "")),
                 verified=bool(data.get("verified", verify)),
             )
-        except subprocess.CalledProcessError as exc:
-            raise FlashError(f"Elevated flash failed: {exc.stderr or exc}") from exc
         finally:
-            result_file.unlink(missing_ok=True)
+            shutil.rmtree(result_dir, ignore_errors=True)
+
+    @staticmethod
+    def _read_result_file(result_file: Path) -> Optional[dict]:
+        """Read the result JSON written by the elevated worker, if any."""
+        try:
+            if not result_file.exists() or result_file.stat().st_size == 0:
+                return None
+            payload = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None

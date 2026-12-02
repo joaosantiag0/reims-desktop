@@ -3,12 +3,36 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional
 
-from reims_flasher.core.flasher import ImageFlasher
+from reims_flasher.core.flasher import RESULT_MARKER, ImageFlasher
 from reims_flasher.core.models import UsbDrive
+
+
+def _write_result_file(result_file: Path, text: str) -> None:
+    """Best-effort result file for the unprivileged parent process.
+
+    Never fatal: stdout is the primary channel, so a read-only or foreign-owned
+    temp path must not turn a successful flash into a crash.
+    """
+    try:
+        result_file.parent.mkdir(parents=True, exist_ok=True)
+        result_file.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"reims-flasher worker: could not write {result_file}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    try:
+        # The parent runs as the unprivileged user and must be able to read it.
+        os.chmod(result_file, 0o644)
+    except OSError:
+        pass
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -51,10 +75,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         code = 1
 
     text = json.dumps(payload)
+    # stdout is the primary result channel: the elevated parent captures it directly,
+    # so a failure to write the result file never masks the real outcome.
+    print(f"{RESULT_MARKER}{text}", flush=True)
     if args.result_file:
-        Path(args.result_file).write_text(text, encoding="utf-8")
-    else:
-        print(text)
+        _write_result_file(Path(args.result_file), text)
     return code
 
 

@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from reims_flasher import worker
-from reims_flasher.core.flasher import FlashError, ImageFlasher
+from reims_flasher.core.flasher import RESULT_MARKER, FlashError, ImageFlasher, parse_worker_result
 from reims_flasher.core.models import FlashStage, UsbDrive
 
 
@@ -167,11 +170,14 @@ def test_elevated_worker_uses_worker_flag_when_frozen(
         m = re.search(r"--result-file\s+(\"[^\"]+\"|'[^']+'|\S+)", osa_script)
         assert m is not None
         result_path = m.group(1).strip("'\"")
+        # The file must not be pre-created by the unprivileged parent: the elevated
+        # worker creates it (a user-owned 0600 file in /tmp is not writable there).
+        assert not Path(result_path).exists()
         Path(result_path).write_text(
             json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": False}),
             encoding="utf-8",
         )
-        return object()
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr("sys.frozen", True, raising=False)
     monkeypatch.setattr("sys.executable", "/Applications/Reims USB Flasher.app/Contents/MacOS/Reims USB Flasher")
@@ -182,6 +188,155 @@ def test_elevated_worker_uses_worker_flag_when_frozen(
     assert len(captured_cmds) == 1
     assert "--worker" in captured_cmds[0][2]
     assert "-m reims_flasher.worker" not in captured_cmds[0][2]
+
+
+def _drive() -> UsbDrive:
+    return UsbDrive(
+        device_path="/dev/sdb",
+        raw_device_path="/dev/sdb",
+        model="Test USB",
+        size_bytes=100_000,
+        is_removable=True,
+    )
+
+
+def test_worker_reports_result_on_stdout(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"WORKER-STDOUT-DATA" * 32)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+
+    rc = worker.main(
+        [
+            "--iso",
+            str(iso_path),
+            "--device",
+            str(target_dev),
+            "--raw-device",
+            str(target_dev),
+            "--size",
+            "4096",
+            "--verify",
+            "--target-override",
+            str(target_dev),
+        ]
+    )
+
+    assert rc == 0
+    data = parse_worker_result(capsys.readouterr().out)
+    assert data is not None
+    assert data["success"] is True
+    assert data["bytes_written"] == iso_path.stat().st_size
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="needs POSIX permissions enforced against a non-root user",
+)
+def test_worker_survives_unwritable_result_file(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A result file the worker cannot write must not turn a good flash into a crash."""
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"WORKER-UNWRITABLE" * 32)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+    locked_dir = tmp_path / "locked"
+    locked_dir.mkdir(mode=0o500)
+
+    rc = worker.main(
+        [
+            "--iso",
+            str(iso_path),
+            "--device",
+            str(target_dev),
+            "--raw-device",
+            str(target_dev),
+            "--size",
+            "4096",
+            "--result-file",
+            str(locked_dir / "result.json"),
+            "--target-override",
+            str(target_dev),
+        ]
+    )
+
+    assert rc == 0
+    out = capsys.readouterr()
+    data = parse_worker_result(out.out)
+    assert data is not None and data["success"] is True
+    assert "could not write" in out.err
+
+
+def test_elevated_worker_succeeds_when_result_file_cannot_be_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Linux regression: root cannot write a user-owned 0600 file in sticky /tmp.
+
+    With `fs.protected_regular=2` (systemd >= 254) the elevated worker got
+    `PermissionError` while writing the result file and crashed *after* the flash
+    succeeded, so the GUI reported "Erro na Gravação". The result must travel over
+    stdout, and the result file must be created by the worker, not by the parent.
+    """
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": True})
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        calls.append(cmd)
+        assert cmd[0] == "pkexec"
+        assert kwargs.get("check") is False
+        result_arg = cmd[cmd.index("--result-file") + 1]
+        assert not Path(result_arg).exists(), "parent must not pre-create the result file"
+        assert Path(result_arg).parent.is_dir()
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=True)
+
+    assert res.success is True
+    assert res.bytes_written == 4
+    assert res.sha256 == "abcd"
+    assert res.verified is True
+    assert len(calls) == 1
+    result_arg = calls[0][calls[0].index("--result-file") + 1]
+    assert not Path(result_arg).parent.exists(), "temporary result directory must be cleaned up"
+
+
+def test_elevated_worker_surfaces_flash_failure_from_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed flash must report its real error, not a missing-result error."""
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": False, "error": "Verification failed: mismatch"})
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        return subprocess.CompletedProcess(cmd, 1, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(FlashError, match="Verification failed"):
+        ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=True)
+
+
+def test_elevated_worker_reports_denied_pkexec_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        return subprocess.CompletedProcess(cmd, 126, stdout="", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    with pytest.raises(FlashError, match="authorization"):
+        ImageFlasher(system_name="linux")._run_elevated_worker(iso_path, _drive(), verify=False)
 
 
 def test_flash_direct_opens_raw_device_with_r_plus_b(
