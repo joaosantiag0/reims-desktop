@@ -8,6 +8,7 @@
   "step1.mode_local": "Selecionar ISO Local",
   "step1.refresh_releases": "Buscar Versões",
   "step1.release_placeholder": "Clique em 'Buscar Versões' para carregar as ISOs disponíveis...",
+  "step1.loading_releases": "Carregando versões do GitHub...",
   "step1.download_btn": "Baixar ISO",
   "step1.browse_btn": "Procurar...",
   "step1.no_file": "Nenhum arquivo ISO selecionado",

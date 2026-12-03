@@ -1,11 +1,15 @@
 """UI smoke tests for FlasherMainWindow."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
+from typing import Callable, List, Optional
 
+from reims_flasher.core.models import IsoRelease
 from reims_flasher.i18n import Translator
 from reims_flasher.qt_compat import QT_BACKEND, QtWidgets
 from reims_flasher.ui.main_window import FlasherMainWindow
+from reims_flasher.ui.theme import DARK_THEME_QSS
 
 
 def _ensure_qapp() -> object:
@@ -15,6 +19,44 @@ def _ensure_qapp() -> object:
     if app is None:
         app = QtWidgets.QApplication([])
     return app
+
+
+def _pump(app: object, predicate: Callable[[], bool], timeout: float = 3.0) -> bool:
+    """Spin the Qt event loop until `predicate` holds (worker signals are queued)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        app.processEvents()  # type: ignore[attr-defined]
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+class _FakeIsoManager:
+    """IsoManager stub: no network, in-memory releases."""
+
+    def __init__(
+        self, releases: Optional[List[IsoRelease]] = None, error: Optional[str] = None
+    ) -> None:
+        self.releases = list(releases or [])
+        self.error = error
+        self.calls = 0
+
+    def fetch_releases(self) -> List[IsoRelease]:
+        self.calls += 1
+        if self.error is not None:
+            raise RuntimeError(self.error)
+        return list(self.releases)
+
+
+def _release() -> IsoRelease:
+    return IsoRelease(
+        tag_name="v1.0.0",
+        name="Reims Desktop 1.0.0",
+        asset_name="reims-os-1.0.0-amd64.iso",
+        download_url="https://example.invalid/reims-os-1.0.0-amd64.iso",
+        size_bytes=1024,
+    )
 
 
 def test_main_window_mock_drives_and_local_iso(tmp_path: Path, monkeypatch) -> None:
@@ -34,3 +76,82 @@ def test_main_window_mock_drives_and_local_iso(tmp_path: Path, monkeypatch) -> N
     Translator.get_instance().set_language("en_US")
     assert "Flash" in win.flash_btn.text() or QT_BACKEND == "MockQt"
     assert "Apple" in win.disclaimer_label.text() or QT_BACKEND == "MockQt"
+    win.close()
+
+
+def test_window_fetches_releases_when_shown(monkeypatch) -> None:
+    """Opening the app must already load the available versions."""
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    app = _ensure_qapp()
+    fake = _FakeIsoManager([_release()])
+    win = FlasherMainWindow(iso_manager=fake)
+    try:
+        # Before showing: only the placeholder, no network request.
+        assert fake.calls == 0
+        assert win.release_combo.count() == 1
+
+        win.show()
+        assert _pump(app, lambda: len(win._releases) == 1)
+
+        assert fake.calls == 1
+        assert win.release_combo.count() == 1
+        assert "reims-os-1.0.0-amd64.iso" in win.release_combo.itemText(0)
+        assert win.download_btn.isEnabled()
+    finally:
+        win.close()
+
+
+def test_release_fetch_failure_keeps_placeholder_and_unlocks_refresh(monkeypatch) -> None:
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    app = _ensure_qapp()
+    fake = _FakeIsoManager(error="boom")
+    win = FlasherMainWindow(iso_manager=fake)
+    try:
+        win.show()
+        assert _pump(app, lambda: fake.calls == 1 and not win._loading_releases)
+
+        assert win.release_combo.count() == 1  # placeholder, never empty
+        assert win.refresh_releases_btn.isEnabled()
+        assert "boom" in win.status_label.text()
+    finally:
+        win.close()
+
+
+def test_iso_mode_radio_switches_the_visible_panel(monkeypatch) -> None:
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    _ensure_qapp()
+    win = FlasherMainWindow(iso_manager=_FakeIsoManager())
+    try:
+        assert win.radio_download.isChecked()
+        assert win.download_panel.isVisibleTo(win)
+        assert not win.local_panel.isVisibleTo(win)
+
+        win.radio_local.setChecked(True)
+
+        assert win.local_panel.isVisibleTo(win)
+        assert not win.download_panel.isVisibleTo(win)
+    finally:
+        win.close()
+
+
+def test_theme_styles_the_combo_popup_and_the_radio_indicators() -> None:
+    """Regression guard: the release popup was white text on a white background."""
+    popup_rule = DARK_THEME_QSS.split("QComboBox QAbstractItemView {", 1)[1].split("}", 1)[0]
+    assert "background-color" in popup_rule
+    assert "color:" in popup_rule
+    assert "QRadioButton::indicator:checked" in DARK_THEME_QSS
+    assert "QListWidget::item:selected" in DARK_THEME_QSS
+
+
+def test_window_stops_listening_to_language_changes_after_close(monkeypatch) -> None:
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    _ensure_qapp()
+    win = FlasherMainWindow(iso_manager=_FakeIsoManager())
+    calls: List[str] = []
+    win.retranslate_ui = lambda: calls.append("retranslated")  # type: ignore[method-assign]
+
+    win.close()
+    Translator.get_instance().set_language("en_US")
+
+    assert calls == []
+

@@ -73,6 +73,13 @@ class Translator:
         if callback not in self._observers:
             self._observers.append(callback)
 
+    def unsubscribe(self, callback: Callable[[str], None]) -> None:
+        """Stop notifying `callback` (windows must unsubscribe when they close)."""
+        try:
+            self._observers.remove(callback)
+        except ValueError:
+            pass
+
     def translate(self, key: str, **kwargs: object) -> str:
         dict_data = self._translations.get(self._current_lang, {})
         val = dict_data.get(key)

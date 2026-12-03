@@ -60,6 +60,8 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self._last_flashed_drive: Optional[UsbDrive] = None
         self._flash_after_download = False
         self._busy = False
+        self._loading_releases = False
+        self._releases_requested = False
 
         self._bridge = _WorkerBridge()
         self._bridge.releases_loaded.connect(self._on_releases_loaded)
@@ -70,13 +72,30 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self._bridge.flash_finished.connect(self._on_flash_finished)
         self._bridge.flash_failed.connect(self._on_flash_failed)
 
-        Translator.get_instance().subscribe(lambda _lang: self.retranslate_ui())
+        self._translator_callback = lambda _lang: self.retranslate_ui()
+        Translator.get_instance().subscribe(self._translator_callback)
 
         self.setMinimumSize(720, 760)
         self.setStyleSheet(DARK_THEME_QSS)
         self._build_ui()
         self.retranslate_ui()
         self.refresh_drives()
+
+    def showEvent(self, event: object) -> None:  # noqa: N802 - Qt override
+        """Load the release list as soon as the window is displayed.
+
+        Kept out of __init__ so the window paints first and so tests that never
+        show the window do not touch the network.
+        """
+        super().showEvent(event)  # type: ignore[arg-type]
+        if not self._releases_requested:
+            self._releases_requested = True
+            QtCore.QTimer.singleShot(0, self.fetch_releases)
+
+    def closeEvent(self, event: object) -> None:  # noqa: N802 - Qt override
+        """Drop the translator subscription so closed windows can be collected."""
+        Translator.get_instance().unsubscribe(self._translator_callback)
+        super().closeEvent(event)  # type: ignore[arg-type]
 
     def _build_ui(self) -> None:
         central = QtWidgets.QWidget()
@@ -140,6 +159,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         dl_lay = QtWidgets.QHBoxLayout(self.download_panel)
         dl_lay.setContentsMargins(0, 4, 0, 0)
         self.release_combo = QtWidgets.QComboBox()
+        self.release_combo.addItem(t("step1.release_placeholder"))
         self.refresh_releases_btn = QtWidgets.QPushButton()
         self.refresh_releases_btn.clicked.connect(self.fetch_releases)
         self.download_btn = QtWidgets.QPushButton()
@@ -260,6 +280,8 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self.step2_title.setText(t("step2.title"))
         self.refresh_drives_btn.setText(t("step2.refresh_drives"))
         self.safety_note.setText(t("step2.safety_note"))
+        if not self._releases:
+            self._set_release_placeholder(loading=self._loading_releases)
         self.step3_title.setText(t("step3.title"))
         self.verify_checkbox.setText(t("step3.verify_checkbox"))
         self._update_flash_button_text()
@@ -294,7 +316,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         has_drive = self.selected_drive() is not None
         self.flash_btn.setEnabled(not self._busy and (has_iso or has_release) and has_drive)
         self.download_btn.setEnabled(not self._busy and len(self._releases) > 0)
-        self.refresh_releases_btn.setEnabled(not self._busy)
+        self.refresh_releases_btn.setEnabled(not self._busy and not self._loading_releases)
         self.refresh_drives_btn.setEnabled(not self._busy)
         self.browse_btn.setEnabled(not self._busy)
         self._update_flash_button_text()
@@ -323,8 +345,18 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
             self.drive_list.setCurrentRow(0)
         self._update_action_buttons()
 
+    def _set_release_placeholder(self, loading: bool) -> None:
+        """Show why the version list is empty (loading vs. nothing fetched yet)."""
+        key = "step1.loading_releases" if loading else "step1.release_placeholder"
+        self.release_combo.clear()
+        self.release_combo.addItem(t(key))
+
     def fetch_releases(self) -> None:
-        self._busy = True
+        if self._loading_releases:
+            return
+        self._loading_releases = True
+        if not self._releases:
+            self._set_release_placeholder(loading=True)
         self._update_action_buttons()
 
         def _run() -> None:
@@ -338,16 +370,19 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
 
     @Slot(list)
     def _on_releases_loaded(self, releases: List[IsoRelease]) -> None:
-        self._busy = False
+        self._loading_releases = False
         self._releases = releases
         self.release_combo.clear()
+        if not releases:
+            self._set_release_placeholder(loading=False)
         for rel in releases:
             self.release_combo.addItem(f"{rel.name} — {rel.asset_name} ({rel.human_size})")
         self._update_action_buttons()
 
     @Slot(str)
     def _on_releases_failed(self, err: str) -> None:
-        self._busy = False
+        self._loading_releases = False
+        self._set_release_placeholder(loading=False)
         self.status_label.setText(t("step3.status_error", error=err))
         self._update_action_buttons()
 
