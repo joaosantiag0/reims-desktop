@@ -23,11 +23,15 @@ xserver-xorg-video-all
 
 # 3. Conectividade: Wi-Fi e Bluetooth
 network-manager
+# Applet de rede na bandeja do LXQt (sem ele não há "Configurações de rede" na GUI)
+nm-tray
 bluez
 blueman
 wireless-tools
 wpasupplicant
 rfkill
+# Acesso remoto LAN (o postinst do reims-core habilita sshd quando presente)
+openssh-server
 
 # 4. Áudio (PipeWire moderno de baixa latência + codecs BT)
 pipewire
