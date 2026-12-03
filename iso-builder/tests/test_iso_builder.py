@@ -126,6 +126,17 @@ class TestIsoBuilder(unittest.TestCase):
         for pkg in ("grub-efi-amd64-bin", "grub-pc-bin", "efibootmgr"):
             self.assertIn(pkg, lines, f"pacote de boot '{pkg}' ausente do ISO")
 
+    def test_grub_finds_the_iso_by_its_own_marker(self):
+        """Um disco interno com outro /casper não pode roubar o boot do USB."""
+        script = (self.scripts_dir / "build_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("--file /.disk/reims-iso.marker", script)
+        self.assertNotIn(
+            "--file /casper/vmlinuz",
+            script,
+            "search por /casper/vmlinuz escolhe o disco interno quando ele também tem casper",
+        )
+        self.assertIn("reims-iso.marker", script)
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar
