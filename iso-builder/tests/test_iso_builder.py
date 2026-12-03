@@ -150,6 +150,30 @@ class TestIsoBuilder(unittest.TestCase):
         self.assertIn("calamares.slideshow", content)
         self.assertIn("Presentation", content)
 
+    def test_live_session_autologin_and_install_prompt(self):
+        """O live deve entrar sozinho e abrir o prompt de instalação."""
+        autologin = self.repo_root / "iso-builder" / "customization" / "reims-live-autologin.conf"
+        prompt = self.repo_root / "iso-builder" / "customization" / "reims-install-prompt.desktop"
+
+        self.assertTrue(autologin.exists())
+        autologin_text = autologin.read_text(encoding="utf-8")
+        self.assertIn("User=reims", autologin_text)
+        self.assertIn("Session=lxqt", autologin_text)
+
+        self.assertTrue(prompt.exists())
+        prompt_text = prompt.read_text(encoding="utf-8")
+        self.assertIn("/usr/bin/reims-installer-prompt", prompt_text)
+        # guarda: o prompt não pode aparecer no sistema instalado
+        self.assertIn("/cdrom/.disk/info", prompt_text)
+
+        modules = self.config_dir / "calamares" / "modules"
+        cleanup = modules / "reims_live_cleanup.conf"
+        self.assertTrue(cleanup.exists())
+        self.assertIn("10-reims-live-autologin.conf", cleanup.read_text(encoding="utf-8"))
+
+        settings = (self.config_dir / "calamares" / "settings.conf").read_text(encoding="utf-8")
+        self.assertIn("shellprocess@reims_live_cleanup", settings)
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar
