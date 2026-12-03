@@ -9,6 +9,8 @@
   "step1.refresh_releases": "Buscar Versiones",
   "step1.release_placeholder": "Haz clic en 'Buscar Versiones' para cargar las ISOs disponibles...",
   "step1.loading_releases": "Cargando versiones desde GitHub...",
+  "step1.release_timeout": "La búsqueda de versiones tardó demasiado. Inténtalo de nuevo o elige un ISO local.",
+  "step1.releases_from_cache": "Mostrando la lista en caché — GitHub no respondió ahora.",
   "step1.download_btn": "Descargar ISO",
   "step1.browse_btn": "Examinar...",
   "step1.no_file": "Ningún archivo ISO seleccionado",

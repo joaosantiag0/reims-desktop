@@ -23,6 +23,9 @@ from reims_flasher.ui.theme import DARK_THEME_QSS
 
 logger = logging.getLogger(__name__)
 
+# Keep the refresh button usable even if DNS hangs (getaddrinfo has no timeout).
+RELEASE_FETCH_TIMEOUT_MS = 30_000
+
 
 class _WorkerBridge(QtCore.QObject if QT_BACKEND != "MockQt" else object):  # type: ignore[misc]
     """Thread-safe Qt signal bridge for background download and flash tasks."""
@@ -71,6 +74,10 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self._bridge.download_failed.connect(self._on_download_failed)
         self._bridge.flash_finished.connect(self._on_flash_finished)
         self._bridge.flash_failed.connect(self._on_flash_failed)
+
+        self._release_watchdog = QtCore.QTimer(self)
+        self._release_watchdog.setSingleShot(True)
+        self._release_watchdog.timeout.connect(self._on_release_fetch_timeout)
 
         self._translator_callback = lambda _lang: self.retranslate_ui()
         Translator.get_instance().subscribe(self._translator_callback)
@@ -161,7 +168,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self.release_combo = QtWidgets.QComboBox()
         self.release_combo.addItem(t("step1.release_placeholder"))
         self.refresh_releases_btn = QtWidgets.QPushButton()
-        self.refresh_releases_btn.clicked.connect(self.fetch_releases)
+        self.refresh_releases_btn.clicked.connect(self._on_refresh_releases_clicked)
         self.download_btn = QtWidgets.QPushButton()
         self.download_btn.clicked.connect(self.start_download)
         dl_lay.addWidget(self.release_combo, 1)
@@ -351,25 +358,40 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
         self.release_combo.clear()
         self.release_combo.addItem(t(key))
 
-    def fetch_releases(self) -> None:
+    def _on_refresh_releases_clicked(self) -> None:
+        self.fetch_releases(force_refresh=True)
+
+    def fetch_releases(self, force_refresh: bool = False) -> None:
         if self._loading_releases:
             return
         self._loading_releases = True
+        self._release_watchdog.start(RELEASE_FETCH_TIMEOUT_MS)
         if not self._releases:
             self._set_release_placeholder(loading=True)
         self._update_action_buttons()
 
         def _run() -> None:
             try:
-                releases = self.iso_manager.fetch_releases()
+                releases = self.iso_manager.fetch_releases(force_refresh=force_refresh)
                 self._bridge.releases_loaded.emit(releases)
             except Exception as exc:
                 self._bridge.releases_failed.emit(str(exc))
 
         threading.Thread(target=_run, daemon=True).start()
 
+    @Slot()
+    def _on_release_fetch_timeout(self) -> None:
+        if not self._loading_releases:
+            return
+        self._loading_releases = False
+        self.status_label.setText(
+            t("step3.status_error", error=t("step1.release_timeout"))
+        )
+        self._update_action_buttons()
+
     @Slot(list)
     def _on_releases_loaded(self, releases: List[IsoRelease]) -> None:
+        self._release_watchdog.stop()
         self._loading_releases = False
         self._releases = releases
         self.release_combo.clear()
@@ -377,10 +399,13 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
             self._set_release_placeholder(loading=False)
         for rel in releases:
             self.release_combo.addItem(f"{rel.name} — {rel.asset_name} ({rel.human_size})")
+        if releases and getattr(self.iso_manager, "last_fetch_from_cache", False):
+            self.status_label.setText(t("step1.releases_from_cache"))
         self._update_action_buttons()
 
     @Slot(str)
     def _on_releases_failed(self, err: str) -> None:
+        self._release_watchdog.stop()
         self._loading_releases = False
         self._set_release_placeholder(loading=False)
         self.status_label.setText(t("step3.status_error", error=err))

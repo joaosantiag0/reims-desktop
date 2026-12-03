@@ -9,6 +9,8 @@
   "step1.refresh_releases": "Check Releases",
   "step1.release_placeholder": "Click 'Check Releases' to load available ISOs...",
   "step1.loading_releases": "Loading releases from GitHub...",
+  "step1.release_timeout": "Fetching releases took too long. Try again or pick a local ISO.",
+  "step1.releases_from_cache": "Showing the cached list — GitHub did not respond just now.",
   "step1.download_btn": "Download ISO",
   "step1.browse_btn": "Browse...",
   "step1.no_file": "No ISO file selected",

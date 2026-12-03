@@ -41,9 +41,11 @@ class _FakeIsoManager:
         self.releases = list(releases or [])
         self.error = error
         self.calls = 0
+        self.force_flags: List[bool] = []
 
-    def fetch_releases(self) -> List[IsoRelease]:
+    def fetch_releases(self, force_refresh: bool = False) -> List[IsoRelease]:
         self.calls += 1
+        self.force_flags.append(force_refresh)
         if self.error is not None:
             raise RuntimeError(self.error)
         return list(self.releases)
@@ -113,6 +115,38 @@ def test_release_fetch_failure_keeps_placeholder_and_unlocks_refresh(monkeypatch
         assert win.release_combo.count() == 1  # placeholder, never empty
         assert win.refresh_releases_btn.isEnabled()
         assert "boom" in win.status_label.text()
+    finally:
+        win.close()
+
+
+def test_refresh_button_forces_a_network_refresh(monkeypatch) -> None:
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    app = _ensure_qapp()
+    fake = _FakeIsoManager([_release()])
+    win = FlasherMainWindow(iso_manager=fake)
+    try:
+        win.show()
+        assert _pump(app, lambda: len(win._releases) == 1)
+        assert fake.force_flags == [False]  # startup prefers the cache
+
+        win.refresh_releases_btn.click()
+        assert _pump(app, lambda: len(fake.force_flags) == 2)
+        assert fake.force_flags[-1] is True
+    finally:
+        win.close()
+
+
+def test_release_watchdog_unlocks_a_hung_fetch(monkeypatch) -> None:
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    _ensure_qapp()
+    win = FlasherMainWindow(iso_manager=_FakeIsoManager())
+    try:
+        win._loading_releases = True
+        win._on_release_fetch_timeout()
+
+        assert win._loading_releases is False
+        assert win.refresh_releases_btn.isEnabled()
+        assert win.status_label.text() != ""
     finally:
         win.close()
 
