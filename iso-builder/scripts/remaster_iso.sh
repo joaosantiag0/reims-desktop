@@ -559,6 +559,16 @@ if [[ -d "${ROOTFS}/usr/lib/python3/dist-packages/reims_gui/assets" ]]; then
     cp -vf "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/lib/python3/dist-packages/reims_gui/assets/reims-logo.png"
 fi
 
+# O ISO base (Lubuntu) só traz /boot/vmlinuz como symlink; o kernel real fica em
+# casper/vmlinuz. Sem o arquivo /boot/vmlinuz-<ver>, o update-grub do sistema
+# instalado não encontra kernel nenhum: a primeira entrada do GRUB vira o memtest
+# e a instalação fica sem como iniciar. Copia o kernel do casper para o rootfs.
+KERNEL_VER="$(ls -1 "${ROOTFS}/lib/modules" 2>/dev/null | sort -V | tail -n 1 || true)"
+if [[ -n "${KERNEL_VER}" && ! -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" && -f "${STAGE_DIR}/iso/casper/vmlinuz" ]]; then
+    echo "==> Copiando kernel do casper para /boot/vmlinuz-${KERNEL_VER}..."
+    cp -f "${STAGE_DIR}/iso/casper/vmlinuz" "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}"
+fi
+
 # Sincroniza initrd e vmlinuz se um novo kernel/initrd real tiver sido gerado no chroot
 for candidate in "${ROOTFS}/boot/initrd.img-"*; do
     if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
