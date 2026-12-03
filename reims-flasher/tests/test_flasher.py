@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+import time
 import types
 from pathlib import Path
 
@@ -14,7 +16,7 @@ import pytest
 
 from reims_flasher import worker
 from reims_flasher.core.flasher import RESULT_MARKER, FlashError, ImageFlasher, parse_worker_result
-from reims_flasher.core.models import FlashStage, UsbDrive
+from reims_flasher.core.models import FlashProgress, FlashStage, UsbDrive
 
 
 def test_flash_direct_writes_and_verifies_target_file(tmp_path: Path) -> None:
@@ -252,6 +254,45 @@ def test_worker_result_file_is_written_atomically(tmp_path: Path) -> None:
     assert rc == 0
     assert [p.name for p in result_dir.iterdir()] == ["result.json"]
     assert json.loads(result_file.read_text(encoding="utf-8"))["success"] is True
+
+
+def test_worker_publishes_progress_file(tmp_path: Path) -> None:
+    """The elevated parent has no live stdout, so progress travels through a file."""
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"WORKER-PROGRESS" * 32)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+    progress_file = tmp_path / "progress.json"
+
+    rc = worker.main(
+        [*_worker_argv(iso_path, target_dev), "--progress-file", str(progress_file)]
+    )
+
+    assert rc == 0
+    payload = json.loads(progress_file.read_text(encoding="utf-8"))
+    assert payload["stage"] == FlashStage.DONE.value
+    assert payload["bytes_done"] == iso_path.stat().st_size
+    assert payload["bytes_total"] == iso_path.stat().st_size
+
+
+def test_worker_progress_errors_are_not_fatal(tmp_path: Path) -> None:
+    iso_path = tmp_path / "cli.iso"
+    iso_path.write_bytes(b"WORKER-PROGRESS-LOCKED" * 16)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 4096)
+    locked_dir = tmp_path / "locked"
+    locked_dir.mkdir(mode=0o500)
+
+    rc = worker.main(
+        [
+            *_worker_argv(iso_path, target_dev),
+            "--progress-file",
+            str(locked_dir / "progress.json"),
+        ]
+    )
+
+    assert rc == 0
+    assert not (locked_dir / "progress.json").exists()
 
 
 def test_worker_reports_result_on_stdout(
@@ -495,8 +536,9 @@ def test_elevated_worker_windows_reads_the_result_file(
     def fake_shell_execute(*args: object) -> int:
         calls.append(args)
         params = str(args[3])
-        result_arg = params.split("--result-file ", 1)[1].strip().strip('"')
-        Path(result_arg).write_text(payload, encoding="utf-8")
+        match = re.search(r"--result-file\s+(\"[^\"]+\"|\S+)", params)
+        assert match is not None
+        Path(match.group(1).strip('"')).write_text(payload, encoding="utf-8")
         return 42  # > 32 means success for ShellExecuteW
 
     shell32 = types.SimpleNamespace(ShellExecuteW=fake_shell_execute)
@@ -544,6 +586,68 @@ def test_elevated_worker_tolerates_incomplete_payload(
     assert res.success is True
     assert res.bytes_written == 0
     assert res.sha256 == ""
+
+
+def test_elevated_worker_forwards_progress_from_the_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Elevated flashes must report progress instead of freezing at "unmounting 0%"."""
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": True})
+    events: list[FlashProgress] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        progress_arg = Path(cmd[cmd.index("--progress-file") + 1])
+        progress_arg.write_text(
+            json.dumps({"stage": "unmounting", "bytes_done": 0, "bytes_total": 4}),
+            encoding="utf-8",
+        )
+        time.sleep(0.3)
+        progress_arg.write_text(
+            json.dumps({"stage": "writing", "bytes_done": 2, "bytes_total": 4, "speed_bps": 12.0}),
+            encoding="utf-8",
+        )
+        time.sleep(0.3)
+        progress_arg.write_text(
+            json.dumps({"stage": "done", "bytes_done": 4, "bytes_total": 4}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="linux")._run_elevated_worker(
+        iso_path, _drive(), verify=True, progress_cb=events.append
+    )
+
+    assert res.success is True
+    stages = [event.stage for event in events]
+    assert FlashStage.WRITING in stages
+    assert stages[-1] is FlashStage.DONE
+    assert events[-1].percent == 100
+
+
+def test_read_progress_file_ignores_partial_or_unknown_payloads(tmp_path: Path) -> None:
+    progress_file = tmp_path / "progress.json"
+
+    assert ImageFlasher._read_progress_file(progress_file) is None
+
+    progress_file.write_text('{"stage": "writing"', encoding="utf-8")  # half-written
+    assert ImageFlasher._read_progress_file(progress_file) is None
+
+    progress_file.write_text(json.dumps({"stage": "teleporting"}), encoding="utf-8")
+    assert ImageFlasher._read_progress_file(progress_file) is None
+
+    progress_file.write_text(
+        json.dumps({"stage": "writing", "bytes_done": None, "bytes_total": "8"}),
+        encoding="utf-8",
+    )
+    progress = ImageFlasher._read_progress_file(progress_file)
+    assert progress is not None
+    assert progress.stage is FlashStage.WRITING
+    assert progress.bytes_done == 0
+    assert progress.bytes_total == 8
 
 
 def test_flash_direct_opens_raw_device_with_r_plus_b(

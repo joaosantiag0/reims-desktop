@@ -11,9 +11,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 
 from reims_flasher.core.models import FlashProgress, FlashResult, FlashStage, UsbDrive
 
@@ -33,6 +35,10 @@ PKEXEC_AUTH_EXIT_CODES = (126, 127)
 # file. A large flash can legitimately take a long time.
 RESULT_WAIT_TIMEOUT_SECONDS = 1800.0
 RESULT_WAIT_POLL_SECONDS = 0.5
+
+# The parent polls the worker's progress file at this interval while the elevated
+# flash runs (see ImageFlasher._forward_elevated_progress).
+PROGRESS_POLL_SECONDS = 0.25
 
 # Passed to `osascript`: the whole shell command is supplied as `argv[1]`, so the
 # ISO path never ends up inside an AppleScript string literal (see _elevate_macos).
@@ -61,9 +67,17 @@ def parse_worker_result(stdout: Optional[str]) -> Optional[dict[str, object]]:
 
 
 def _as_int(value: object, default: int = 0) -> int:
-    """Coerce a worker-reported number, tolerating `null`/garbage in the payload."""
+    """Coerce a worker-reported integer, tolerating `null`/garbage in the payload."""
     try:
         return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def _as_float(value: object, default: float = 0.0) -> float:
+    """Coerce a worker-reported float, tolerating `null`/garbage in the payload."""
+    try:
+        return float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return default
 
@@ -292,13 +306,16 @@ class ImageFlasher:
             if "Permission denied" not in str(exc):
                 raise
 
-        return self._run_elevated_worker(iso_path, drive, verify=verify)
+        return self._run_elevated_worker(
+            iso_path, drive, verify=verify, progress_cb=progress_cb
+        )
 
     def _run_elevated_worker(
         self,
         iso_path: Path,
         drive: UsbDrive,
         verify: bool,
+        progress_cb: Optional[Callable[[FlashProgress], None]] = None,
     ) -> FlashResult:
         """Invoke `python -m reims_flasher.worker` with OS-native privilege elevation."""
         # The worker runs as root/admin, i.e. in a different security context. A result
@@ -310,9 +327,13 @@ class ImageFlasher:
         # process) over the file.
         result_dir = Path(tempfile.mkdtemp(prefix="reims-flasher-"))
         result_file = result_dir / "result.json"
+        progress_file = result_dir / "progress.json"
         try:
-            worker_args = self._worker_command(iso_path, drive, verify, result_file)
-            completed = self._launch_elevated(worker_args, result_file)
+            worker_args = self._worker_command(
+                iso_path, drive, verify, result_file, progress_file
+            )
+            with self._forward_elevated_progress(progress_file, progress_cb):
+                completed = self._launch_elevated(worker_args, result_file)
 
             data = parse_worker_result(completed.stdout)
             if data is None:
@@ -338,6 +359,7 @@ class ImageFlasher:
         drive: UsbDrive,
         verify: bool,
         result_file: Path,
+        progress_file: Path,
     ) -> list[str]:
         """Build the worker argv, with absolute paths (elevation may change the cwd)."""
         if getattr(sys, "frozen", False):
@@ -357,10 +379,74 @@ class ImageFlasher:
             str(drive.size_bytes),
             "--result-file",
             str(result_file),
+            "--progress-file",
+            str(progress_file),
         ]
         if verify:
             worker_args.append("--verify")
         return worker_args
+
+    @contextmanager
+    def _forward_elevated_progress(
+        self,
+        progress_file: Path,
+        progress_cb: Optional[Callable[[FlashProgress], None]],
+    ) -> Iterator[None]:
+        """Relay the elevated worker's progress file to `progress_cb` while it runs.
+
+        The elevated process gets no progress channel we can read from the parent
+        (stdout is buffered by `do shell script` and absent under ShellExecuteW), so
+        the worker publishes a progress file and this thread polls it. Without this
+        the GUI stayed frozen at "unmounting 0%" for the whole elevated flash.
+        """
+        if progress_cb is None:
+            yield
+            return
+
+        stop = threading.Event()
+
+        def _poll() -> None:
+            last: Optional[FlashProgress] = None
+            while True:
+                progress = self._read_progress_file(progress_file)
+                if progress is not None and progress != last:
+                    last = progress
+                    try:
+                        progress_cb(progress)
+                    except Exception:  # pragma: no cover - UI errors are not fatal
+                        logger.debug("elevated progress callback failed", exc_info=True)
+                if stop.is_set():
+                    return
+                stop.wait(PROGRESS_POLL_SECONDS)
+
+        poller = threading.Thread(target=_poll, name="reims-flasher-progress", daemon=True)
+        poller.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            poller.join(timeout=5)
+
+    @staticmethod
+    def _read_progress_file(progress_file: Path) -> Optional[FlashProgress]:
+        """Read the progress JSON published by the elevated worker, if any."""
+        try:
+            payload = json.loads(progress_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(payload, dict):
+            return None
+        try:
+            stage = FlashStage(str(payload.get("stage")))
+        except ValueError:
+            return None
+        return FlashProgress(
+            stage=stage,
+            bytes_done=_as_int(payload.get("bytes_done")),
+            bytes_total=_as_int(payload.get("bytes_total")),
+            speed_bps=_as_float(payload.get("speed_bps")),
+            message=str(payload.get("message") or ""),
+        )
 
     def _launch_elevated(
         self,
