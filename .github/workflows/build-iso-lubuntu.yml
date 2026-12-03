@@ -1,0 +1,107 @@
+name: Build Reims Desktop ISO (Lubuntu remaster)
+
+# Publica o ISO do Reims baseado no Lubuntu 24.04 (visual completo) no mesmo
+# release da tag v*. O ISO sai com < 2 GiB para caber no limite de asset do
+# GitHub Releases — é o arquivo que o Reims USB Flasher lista e baixa.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: iso-lubuntu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-iso-lubuntu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Free disk space
+        # O build precisa de ~25 GB livres (ISO base, árvore, rootfs e squashfs).
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: reims-web/frontend/package-lock.json
+
+      - name: Install ISO Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin mtools dosfstools
+
+      - name: Build Reims Debian Packages
+        run: ./packaging/scripts/build_all.sh
+
+      - name: Download Lubuntu 24.04 base ISO
+        run: |
+          set -euo pipefail
+          base_url="https://cdimage.ubuntu.com/lubuntu/releases/24.04/release"
+          curl -fsSL --retry 3 "${base_url}/SHA256SUMS" -o SHA256SUMS
+          # A pasta 24.04/release lista todos os point releases; o primeiro é o
+          # que está disponível nela.
+          file="$(awk '/desktop-amd64\.iso$/{sub(/^\*/,"",$2); print $2; exit}' SHA256SUMS)"
+          expected="$(awk -v f="$file" '{sub(/^\*/,"",$2)} $2 == f {print $1}' SHA256SUMS)"
+          [ -n "$file" ] && [ -n "$expected" ] || { echo "SHA256SUMS sem ISO desktop-amd64"; exit 1; }
+          echo "Base ISO: ${file}"
+          curl -fL --retry 3 -o lubuntu-base.iso "${base_url}/${file}"
+          echo "${expected}  lubuntu-base.iso" | sha256sum -c -
+
+      - name: Remaster with Reims customization
+        run: sudo ./iso-builder/scripts/remaster_iso.sh lubuntu-base.iso dist/reims-os-lubuntu-raw.iso
+
+      - name: Drop remaster workdir
+        if: always()
+        run: sudo rm -rf build/iso-remaster
+
+      - name: Slim and repack (GitHub 2 GiB asset limit)
+        run: sudo ./iso-builder/scripts/slim_iso.sh dist/reims-os-lubuntu-raw.iso dist/reims-os-lubuntu-24.04-amd64.iso
+
+      - name: Checksum
+        run: |
+          cd dist
+          sha256sum reims-os-lubuntu-24.04-amd64.iso > reims-os-lubuntu-24.04-amd64.iso.sha256
+          cat reims-os-lubuntu-24.04-amd64.iso.sha256
+          ls -lh reims-os-lubuntu-24.04-amd64.iso
+
+      - name: Upload ISO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reims-os-lubuntu-iso
+          path: |
+            dist/reims-os-lubuntu-24.04-amd64.iso
+            dist/reims-os-lubuntu-24.04-amd64.iso.sha256
+          retention-days: 7
+
+      - name: Attach ISO to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: |
+            dist/reims-os-lubuntu-24.04-amd64.iso
+            dist/reims-os-lubuntu-24.04-amd64.iso.sha256

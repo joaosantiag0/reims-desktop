@@ -174,6 +174,22 @@ class TestIsoBuilder(unittest.TestCase):
         settings = (self.config_dir / "calamares" / "settings.conf").read_text(encoding="utf-8")
         self.assertIn("shellprocess@reims_live_cleanup", settings)
 
+    def test_slim_iso_script_and_workflow(self):
+        """O ISO do Lubuntu precisa caber nos 2 GiB do GitHub (slim + workflow)."""
+        slim = self.scripts_dir / "slim_iso.sh"
+        self.assertTrue(slim.exists(), "slim_iso.sh ausente")
+        content = slim.read_text(encoding="utf-8")
+        for expected in ("-comp xz", "boot/grub/efi.img", "boot=casper", "/.disk/reims-iso.marker"):
+            self.assertIn(expected, content, f"slim_iso.sh sem '{expected}'")
+
+        workflow = self.repo_root / ".github" / "workflows" / "build-iso-lubuntu.yml"
+        self.assertTrue(workflow.exists(), "workflow do ISO Lubuntu ausente")
+        wf = workflow.read_text(encoding="utf-8")
+        self.assertIn('"v*"', wf)
+        self.assertIn("remaster_iso.sh", wf)
+        self.assertIn("slim_iso.sh", wf)
+        self.assertIn("softprops/action-gh-release", wf)
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar
