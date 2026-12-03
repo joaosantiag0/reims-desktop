@@ -30,6 +30,7 @@
   "step3.status_downloading": "Descargando ISO: {percent}% ({speed})",
   "step3.status_unmounting": "Desmontando {device}...",
   "step3.status_writing": "Escribiendo imagen: {percent}% ({speed})",
+  "step3.status_syncing": "Sincronizando con el dispositivo USB (no lo desconecte)...",
   "step3.status_verifying": "Verificando bloques escritos: {percent}%",
   "step3.status_done": "¡USB booteable creado con éxito!",
   "step3.status_error": "Error: {error}",

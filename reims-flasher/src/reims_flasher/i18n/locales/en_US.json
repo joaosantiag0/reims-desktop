@@ -30,6 +30,7 @@
   "step3.status_downloading": "Downloading ISO: {percent}% ({speed})",
   "step3.status_unmounting": "Unmounting {device}...",
   "step3.status_writing": "Writing image: {percent}% ({speed})",
+  "step3.status_syncing": "Flushing to the USB device (do not unplug)...",
   "step3.status_verifying": "Verifying written blocks: {percent}%",
   "step3.status_done": "Bootable USB created successfully!",
   "step3.status_error": "Error: {error}",

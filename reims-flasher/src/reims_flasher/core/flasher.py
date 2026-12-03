@@ -238,6 +238,17 @@ class ImageFlasher:
                             )
                         )
                 dst_f.flush()
+                if progress_cb:
+                    # Writes to a block device are buffered by the kernel: the loop
+                    # above finishes at RAM speed and the stick only really sees the
+                    # data during fsync, which can take minutes and gives no progress.
+                    progress_cb(
+                        FlashProgress(
+                            stage=FlashStage.SYNCING,
+                            bytes_done=iso_size,
+                            bytes_total=iso_size,
+                        )
+                    )
                 os.fsync(dst_f.fileno())
         except PermissionError as exc:
             raise FlashError(f"Permission denied writing to {dest_path}: {exc}") from exc

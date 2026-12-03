@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from reims_flasher.core.models import IsoRelease
+from reims_flasher.core.models import FlashProgress, FlashStage, IsoRelease
 from reims_flasher.i18n import Translator
 from reims_flasher.qt_compat import QT_BACKEND, QtWidgets
 from reims_flasher.ui.main_window import FlasherMainWindow
@@ -130,6 +130,33 @@ def test_iso_mode_radio_switches_the_visible_panel(monkeypatch) -> None:
 
         assert win.local_panel.isVisibleTo(win)
         assert not win.download_panel.isVisibleTo(win)
+    finally:
+        win.close()
+
+
+def test_syncing_stage_shows_a_busy_bar_and_writing_caps_at_99(monkeypatch) -> None:
+    """A flash that jumps to 100% while the stick is still flushing looks hung."""
+    monkeypatch.setenv("REIMS_FLASHER_MOCK", "1")
+    _ensure_qapp()
+    win = FlasherMainWindow(iso_manager=_FakeIsoManager())
+    try:
+        win._on_progress_updated(
+            FlashProgress(stage=FlashStage.WRITING, bytes_done=100, bytes_total=100)
+        )
+        assert win.progress_bar.maximum() == 100
+        assert win.progress_bar.value() == 99
+
+        win._on_progress_updated(
+            FlashProgress(stage=FlashStage.SYNCING, bytes_done=100, bytes_total=100)
+        )
+        assert win.progress_bar.minimum() == 0
+        assert win.progress_bar.maximum() == 0  # indeterminate busy bar
+
+        win._on_progress_updated(
+            FlashProgress(stage=FlashStage.VERIFYING_WRITE, bytes_done=50, bytes_total=100)
+        )
+        assert win.progress_bar.maximum() == 100
+        assert win.progress_bar.value() == 50
     finally:
         win.close()
 

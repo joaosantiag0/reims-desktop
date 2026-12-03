@@ -392,6 +392,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
             return
         release = self._releases[idx]
         self._busy = True
+        self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self._update_action_buttons()
 
@@ -476,6 +477,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
             return
 
         self._busy = True
+        self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.eject_btn.setEnabled(False)
         self._update_action_buttons()
@@ -499,7 +501,20 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
 
     @Slot(object)
     def _on_progress_updated(self, progress: FlashProgress) -> None:
-        self.progress_bar.setValue(progress.percent)
+        if progress.stage == FlashStage.SYNCING:
+            # fsync reports no progress: a busy bar beats a fake "100%".
+            self.progress_bar.setRange(0, 0)
+        else:
+            self.progress_bar.setRange(0, 100)
+            # Device writes are buffered by the kernel, so the write loop reaches the
+            # last byte long before the stick does. 100% is only shown on DONE.
+            value = (
+                min(progress.percent, 99)
+                if progress.stage == FlashStage.WRITING
+                else progress.percent
+            )
+            self.progress_bar.setValue(value)
+
         speed_str = f"{format_bytes(int(progress.speed_bps))}/s"
         if progress.stage == FlashStage.DOWNLOADING:
             self.status_label.setText(
@@ -511,6 +526,8 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
             self.status_label.setText(
                 t("step3.status_writing", percent=progress.percent, speed=speed_str)
             )
+        elif progress.stage == FlashStage.SYNCING:
+            self.status_label.setText(t("step3.status_syncing"))
         elif progress.stage == FlashStage.VERIFYING_WRITE:
             self.status_label.setText(t("step3.status_verifying", percent=progress.percent))
         elif progress.stage == FlashStage.DONE:
@@ -519,6 +536,7 @@ class FlasherMainWindow(QtWidgets.QMainWindow):  # type: ignore[misc]
     @Slot(object)
     def _on_flash_finished(self, result: FlashResult) -> None:
         self._busy = False
+        self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
         self.status_label.setText(t("step3.status_done"))
         self._last_flashed_drive = self.selected_drive()

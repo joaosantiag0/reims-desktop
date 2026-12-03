@@ -650,6 +650,40 @@ def test_read_progress_file_ignores_partial_or_unknown_payloads(tmp_path: Path) 
     assert progress.bytes_total == 8
 
 
+def test_flash_direct_reports_syncing_between_write_and_verification(tmp_path: Path) -> None:
+    """Device writes are buffered: 100% only means "handed to the kernel"."""
+    iso_path = tmp_path / "source.iso"
+    iso_path.write_bytes(b"SYNC-STAGE" * 512)
+    target_dev = tmp_path / "target.img"
+    target_dev.write_bytes(b"\x00" * 16_384)
+    drive = UsbDrive(
+        device_path=str(target_dev),
+        raw_device_path=str(target_dev),
+        model="Test USB",
+        size_bytes=target_dev.stat().st_size,
+        is_removable=True,
+    )
+    events: list[FlashProgress] = []
+
+    ImageFlasher().flash_direct(
+        iso_path=iso_path,
+        drive=drive,
+        verify=True,
+        progress_cb=events.append,
+        target_override=target_dev,
+    )
+
+    stages = [event.stage for event in events]
+    assert FlashStage.SYNCING in stages
+    assert stages.index(FlashStage.WRITING) < stages.index(FlashStage.SYNCING)
+    assert stages.index(FlashStage.SYNCING) < stages.index(FlashStage.VERIFYING_WRITE)
+    assert stages[-1] is FlashStage.DONE
+
+    syncing = events[stages.index(FlashStage.SYNCING)]
+    assert syncing.bytes_done == iso_path.stat().st_size
+    assert syncing.bytes_total == iso_path.stat().st_size
+
+
 def test_flash_direct_opens_raw_device_with_r_plus_b(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
