@@ -509,6 +509,12 @@ update-initramfs -c -k "${KERNEL_VER}" || update-initramfs -u || true
 echo "==> Atualizando configurações do GRUB no chroot..."
 command -v update-grub &>/dev/null && update-grub || true
 
+# 6b. GRUB EFI no rootfs: o instalador do Ubuntu baixava estes pacotes do pool do
+# CD, que o ISO remasterizado não tem; sem eles `grub-install --target=x86_64-efi`
+# falha com código 1 ("/usr/lib/grub/x86_64-efi/modinfo.sh" inexistente).
+echo "==> Instalando GRUB EFI e efibootmgr no rootfs (necessários ao instalador)..."
+apt-get install -y grub-efi-amd64-bin efibootmgr 2>/dev/null || true
+
 # 7. Configura servidor OpenSSH com suporte a senha e firewall UFW liberado
 echo "==> Configurando servidor SSH e liberação de LAN..."
 apt-get install -y openssh-server ufw 2>/dev/null || true
