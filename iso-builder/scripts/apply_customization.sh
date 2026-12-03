@@ -172,6 +172,14 @@ fi
 if [[ -d "${ROOTFS}/usr/share/plymouth/themes/spinner" ]]; then
     cp -f "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/spinner/watermark.png"
     cp -f "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/spinner/bgrt-fallback.png"
+    # O splash precisa usar o tema cujo logo acabamos de substituir.
+    mkdir -p "${ROOTFS}/etc/plymouth"
+    cat > "${ROOTFS}/etc/plymouth/plymouthd.conf" <<'PLYMOUTH'
+[Daemon]
+Theme=spinner
+ShowDelay=0
+DeviceTimeout=8
+PLYMOUTH
 fi
 
 # 8. Branding e configuração do Calamares

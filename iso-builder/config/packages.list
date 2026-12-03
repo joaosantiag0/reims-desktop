@@ -15,6 +15,9 @@ isolinux
 syslinux-common
 
 # 2. Pilha de Gráficos e Vulkan (NVIDIA, AMD, Intel)
+# Splash de boot (logo do Reims durante o boot)
+plymouth
+plymouth-themes
 libvulkan1
 vulkan-tools
 mesa-vulkan-drivers
