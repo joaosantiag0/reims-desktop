@@ -89,6 +89,43 @@ class TestIsoBuilder(unittest.TestCase):
         self.assertIn("kvm", content)
         self.assertIn("render", content)
 
+    def test_calamares_bootloader_context_does_not_need_a_cd_pool(self):
+        """O ISO é montado por debootstrap: não existe pool/ + dists/ para o apt-cdrom."""
+        modules = self.config_dir / "calamares" / "modules"
+        before = modules / "before_bootloader_context.conf"
+        mkdirs = modules / "before_bootloader_mkdirs_context.conf"
+
+        self.assertTrue(before.exists(), "contexto before_bootloader ausente")
+        self.assertTrue(mkdirs.exists(), "contexto before_bootloader_mkdirs ausente")
+
+        for path in (before, mkdirs):
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("firmwareType:", content)
+            commands = [
+                line.strip()
+                for line in content.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            for line in commands:
+                self.assertNotIn(
+                    "apt-cdrom",
+                    line,
+                    f"{path.name} não pode rodar apt-cdrom: o ISO não tem pool/dists",
+                )
+
+    def test_calamares_settings_uses_bundled_bootloader_contexts(self):
+        settings = (self.config_dir / "calamares" / "settings.conf").read_text(encoding="utf-8")
+        self.assertIn("before_bootloader_context.conf", settings)
+        self.assertIn("before_bootloader_mkdirs_context.conf", settings)
+
+    def test_packages_include_bootloader_tools(self):
+        pkg_file = self.config_dir / "packages.list"
+        with open(pkg_file, "r", encoding="utf-8") as f:
+            lines = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+        for pkg in ("grub-efi-amd64-bin", "grub-pc-bin", "efibootmgr"):
+            self.assertIn(pkg, lines, f"pacote de boot '{pkg}' ausente do ISO")
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar

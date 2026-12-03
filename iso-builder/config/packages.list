@@ -66,3 +66,4 @@ dosfstools
 e2fsprogs
 grub-efi-amd64-bin
 grub-pc-bin
+efibootmgr
