@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -28,12 +29,27 @@ def _default_cache_file() -> Path:
     return base / "reims-flasher" / "releases.json"
 
 
+def _ssl_context() -> ssl.SSLContext:
+    """HTTPS context with a CA bundle.
+
+    Python on macOS does not use the system keychain, so urllib fails every
+    GitHub request with CERTIFICATE_VERIFY_FAILED unless a bundle is provided.
+    certifi ships the Mozilla bundle on every platform.
+    """
+    try:
+        import certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 class IsoManager:
     """Manages fetching, downloading, and verifying ISO images."""
 
     def __init__(self, repo: Optional[str] = None, cache_file: Optional[Path] = None) -> None:
         self.repo = repo or os.environ.get("REIMS_GITHUB_REPO", DEFAULT_GITHUB_REPO)
         self.cache_file = cache_file or _default_cache_file()
+        self.ssl_context = _ssl_context()
         # True when the last fetch had to use the on-disk cache; lets the UI say so.
         self.last_fetch_from_cache = False
 
@@ -77,7 +93,7 @@ class IsoManager:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             logger.error("Failed to fetch releases from %s: %s", url, exc)
@@ -221,7 +237,7 @@ class IsoManager:
     def fetch_expected_sha256(self, sha256_url: str, timeout: float = 10.0) -> Optional[str]:
         """Download and parse a .sha256 sidecar file."""
         req = urllib.request.Request(sha256_url, headers={"User-Agent": "reims-flasher/0.1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
             content = resp.read().decode("utf-8", errors="replace")
         return self.parse_sha256_text(content)
 
@@ -252,7 +268,7 @@ class IsoManager:
 
         req = urllib.request.Request(release.download_url, headers=headers)
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout)
+            resp = urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context)
         except urllib.error.HTTPError as exc:
             if exc.code == 416 and existing_bytes > 0:
                 # Range not satisfiable; restart cleanly
@@ -261,7 +277,7 @@ class IsoManager:
                 req = urllib.request.Request(
                     release.download_url, headers={"User-Agent": "reims-flasher/0.1.0"}
                 )
-                resp = urllib.request.urlopen(req, timeout=timeout)
+                resp = urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context)
             else:
                 raise RuntimeError(f"HTTP error downloading ISO: {exc.code} {exc.reason}") from exc
 

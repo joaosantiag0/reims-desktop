@@ -241,3 +241,15 @@ def test_fetch_releases_reports_rate_limit_without_cache(
 
     with pytest.raises(RuntimeError, match="rate limit"):
         manager.fetch_releases(force_refresh=True)
+
+
+def test_ssl_context_uses_a_ca_bundle() -> None:
+    """macOS: sem bundle de CA o urllib falha com CERTIFICATE_VERIFY_FAILED."""
+    pytest.importorskip("certifi")
+    import ssl
+
+    from reims_flasher.core.iso_manager import _ssl_context
+
+    ctx = _ssl_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.get_ca_certs(), "contexto SSL sem certificados de CA"
