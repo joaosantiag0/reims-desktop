@@ -60,6 +60,9 @@ dnsmasq
 
 # 7. Instalador Gráfico (Calamares)
 calamares
+# Configurações dos módulos do Calamares (bootloader, fstab, mount, grubcfg,
+# shellprocess...). Sem este pacote o instalador roda só com defaults dos módulos.
+calamares-settings-ubuntu-common
 parted
 gparted
 dosfstools
