@@ -84,7 +84,9 @@ rm -rf "${ROOTFS}"/var/lib/snapd/snaps/* "${ROOTFS}"/var/lib/snapd/cache/* \
        "${ROOTFS}"/usr/src/* "${ROOTFS}"/usr/share/doc/* "${ROOTFS}"/usr/share/man/* \
        "${ROOTFS}"/usr/share/info/* "${ROOTFS}"/usr/share/help \
        "${ROOTFS}"/var/cache/apt/archives/* "${ROOTFS}"/var/lib/apt/lists/* \
-       "${ROOTFS}"/var/log/* "${ROOTFS}"/tmp/* "${ROOTFS}"/root/.cache 2>/dev/null || true
+       "${ROOTFS}"/var/log/* "${ROOTFS}"/tmp/* "${ROOTFS}"/root/.cache \
+       "${ROOTFS}"/usr/share/swcatalog "${ROOTFS}"/var/lib/swcatalog \
+       "${ROOTFS}"/usr/share/app-info "${ROOTFS}"/var/cache/app-info 2>/dev/null || true
 find "${ROOTFS}/usr/share/locale" -mindepth 1 -maxdepth 1 \
      ! -name 'pt*' ! -name 'en*' ! -name 'es*' -exec rm -rf {} + 2>/dev/null || true
 

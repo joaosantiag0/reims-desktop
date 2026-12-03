@@ -69,7 +69,10 @@ jobs:
             xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin mtools dosfstools
 
       - name: Build Reims Debian Packages
-        run: ./packaging/scripts/build_all.sh
+        # --mock empacota o reims-vgpu simulado (sem QEMU embutido): o stack real
+        # tem ~1,5 GB e empurraria o ISO do Lubuntu acima dos 2 GiB do GitHub.
+        # O firstboot do sistema instalado baixa o reims-vgpu da Release.
+        run: ./packaging/scripts/build_all.sh --mock
 
       - name: Download Lubuntu 24.04 base ISO
         run: |
