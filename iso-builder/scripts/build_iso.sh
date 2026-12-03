@@ -100,6 +100,9 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 echo "==> Iniciando debootstrap para Ubuntu ${UBUNTU_RELEASE}..."
+# Rebuilds must start from an empty directory: debootstrap fails with
+# "Tried to extract package, but tar failed" when the chroot already exists.
+rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}/chroot" "${ISO_OUTPUT_DIR}"
 debootstrap --arch=amd64 "${UBUNTU_RELEASE}" "${BUILD_DIR}/chroot" "${UBUNTU_MIRROR}"
 
