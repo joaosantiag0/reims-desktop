@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -18,16 +19,52 @@ logger = logging.getLogger(__name__)
 DEFAULT_GITHUB_REPO = "joaosantiag0/reims-desktop"
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
+# GitHub's unauthenticated API allows 60 requests/hour per IP; a fresh cache keeps
+# repeated app launches from burning that quota (and breaking "fetch releases").
+RELEASES_CACHE_TTL_SECONDS = 60 * 60
+
+
+def _default_cache_file() -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "reims-flasher" / "releases.json"
+
+
+def _ssl_context() -> ssl.SSLContext:
+    """HTTPS context with a CA bundle.
+
+    Python on macOS does not use the system keychain, so urllib fails every
+    GitHub request with CERTIFICATE_VERIFY_FAILED unless a bundle is provided.
+    certifi ships the Mozilla bundle on every platform.
+    """
+    try:
+        import certifi
+    except ImportError:
+        return ssl.create_default_context()
+    return ssl.create_default_context(cafile=certifi.where())
+
 
 class IsoManager:
     """Manages fetching, downloading, and verifying ISO images."""
 
-    def __init__(self, repo: Optional[str] = None) -> None:
+    def __init__(self, repo: Optional[str] = None, cache_file: Optional[Path] = None) -> None:
         self.repo = repo or os.environ.get("REIMS_GITHUB_REPO", DEFAULT_GITHUB_REPO)
+        self.cache_file = cache_file or _default_cache_file()
+        self.ssl_context = _ssl_context()
+        # True when the last fetch had to use the on-disk cache; lets the UI say so.
+        self.last_fetch_from_cache = False
 
-    def fetch_releases(self, timeout: float = 10.0) -> List[IsoRelease]:
-        """Fetch available ISO releases from GitHub Releases API."""
+    def fetch_releases(
+        self,
+        timeout: float = 10.0,
+        force_refresh: bool = False,
+    ) -> List[IsoRelease]:
+        """Fetch available ISO releases from GitHub Releases API.
+
+        A fresh on-disk cache is used without touching the network; on any failure
+        a (possibly stale) cache is used instead of leaving the user with nothing.
+        """
         if os.environ.get("REIMS_FLASHER_MOCK") == "1":
+            self.last_fetch_from_cache = False
             return [
                 IsoRelease(
                     tag_name="v0.1.0",
@@ -40,6 +77,13 @@ class IsoManager:
                 )
             ]
 
+        if not force_refresh:
+            cached = self._read_cache(max_age=RELEASES_CACHE_TTL_SECONDS)
+            if cached is not None:
+                logger.debug("Using cached release list from %s", self.cache_file)
+                self.last_fetch_from_cache = True
+                return self.parse_releases_json(cached)
+
         url = f"https://api.github.com/repos/{self.repo}/releases"
         req = urllib.request.Request(
             url,
@@ -49,13 +93,75 @@ class IsoManager:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            logger.error("Failed to fetch releases from %s: %s", url, exc)
+            cached = self._read_cache()
+            if cached is not None:
+                logger.warning("Serving cached releases after HTTP failure")
+                self.last_fetch_from_cache = True
+                return self.parse_releases_json(cached)
+            raise RuntimeError(self._describe_http_error(exc)) from exc
         except Exception as exc:
             logger.error("Failed to fetch releases from %s: %s", url, exc)
+            cached = self._read_cache()
+            if cached is not None:
+                logger.warning("Serving cached releases after network failure")
+                self.last_fetch_from_cache = True
+                return self.parse_releases_json(cached)
             raise RuntimeError(f"Failed to fetch releases: {exc}") from exc
 
+        self._write_cache(payload)
+        self.last_fetch_from_cache = False
         return self.parse_releases_json(payload)
+
+    @staticmethod
+    def _describe_http_error(exc: urllib.error.HTTPError) -> str:
+        headers = exc.headers or {}
+        remaining = headers.get("X-RateLimit-Remaining")
+        reset = headers.get("X-RateLimit-Reset")
+        if exc.code == 403 and remaining == "0":
+            message = (
+                "GitHub API rate limit reached: unauthenticated requests are limited "
+                "to 60 per hour"
+            )
+            if reset and str(reset).isdigit():
+                when = time.strftime("%H:%M", time.localtime(int(reset)))
+                message = f"{message}; it resets at {when}"
+            return f"{message}. Try again later or pick a local ISO."
+        return f"Failed to fetch releases: HTTP {exc.code} {exc.reason}"
+
+    def _read_cache(self, max_age: Optional[float] = None) -> Optional[List[Any]]:
+        try:
+            data = json.loads(self.cache_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or data.get("repo") != self.repo:
+            return None
+        payload = data.get("releases")
+        fetched_at = data.get("fetched_at")
+        if not isinstance(payload, list) or not isinstance(fetched_at, (int, float)):
+            return None
+        if max_age is not None and time.time() - float(fetched_at) > max_age:
+            return None
+        return payload
+
+    def _write_cache(self, payload: Any) -> None:
+        if not isinstance(payload, list):
+            return
+        try:
+            self.cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = self.cache_file.with_suffix(".tmp")
+            tmp_file.write_text(
+                json.dumps(
+                    {"repo": self.repo, "fetched_at": int(time.time()), "releases": payload}
+                ),
+                encoding="utf-8",
+            )
+            os.replace(tmp_file, self.cache_file)
+        except OSError as exc:
+            logger.warning("Could not write releases cache %s: %s", self.cache_file, exc)
 
     @staticmethod
     def parse_releases_json(payload: Any) -> List[IsoRelease]:
@@ -131,7 +237,7 @@ class IsoManager:
     def fetch_expected_sha256(self, sha256_url: str, timeout: float = 10.0) -> Optional[str]:
         """Download and parse a .sha256 sidecar file."""
         req = urllib.request.Request(sha256_url, headers={"User-Agent": "reims-flasher/0.1.0"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
             content = resp.read().decode("utf-8", errors="replace")
         return self.parse_sha256_text(content)
 
@@ -162,7 +268,7 @@ class IsoManager:
 
         req = urllib.request.Request(release.download_url, headers=headers)
         try:
-            resp = urllib.request.urlopen(req, timeout=timeout)
+            resp = urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context)
         except urllib.error.HTTPError as exc:
             if exc.code == 416 and existing_bytes > 0:
                 # Range not satisfiable; restart cleanly
@@ -171,7 +277,7 @@ class IsoManager:
                 req = urllib.request.Request(
                     release.download_url, headers={"User-Agent": "reims-flasher/0.1.0"}
                 )
-                resp = urllib.request.urlopen(req, timeout=timeout)
+                resp = urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context)
             else:
                 raise RuntimeError(f"HTTP error downloading ISO: {exc.code} {exc.reason}") from exc
 

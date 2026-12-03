@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Install Reims Desktop
+Name[pt_BR]=Instalar o Reims Desktop
+Name[es_ES]=Instalar Reims Desktop
+Comment=Start the Reims Desktop installer
+Comment[pt_BR]=Iniciar o instalador do Reims Desktop
+Comment[es_ES]=Iniciar el instalador de Reims Desktop
+# Só na mídia live: em sistema instalado /cdrom não existe e nada acontece.
+Exec=sh -c "if [ -e /cdrom/.disk/info ] || [ -e /run/live/medium/.disk/info ]; then exec /usr/bin/reims-installer-prompt; fi"
+Icon=/usr/share/pixmaps/reims-logo.png
+Terminal=false
+StartupNotify=false
+Categories=System;

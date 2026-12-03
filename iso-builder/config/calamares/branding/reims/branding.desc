@@ -28,6 +28,7 @@ images:
 slideshow:               "show.qml"
 slideshowAPI:            1
 
+
 style:
    SidebarBackground:    "#1A1D24"
    SidebarText:          "#FFFFFF"

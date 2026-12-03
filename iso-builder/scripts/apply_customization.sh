@@ -172,6 +172,14 @@ fi
 if [[ -d "${ROOTFS}/usr/share/plymouth/themes/spinner" ]]; then
     cp -f "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/spinner/watermark.png"
     cp -f "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/spinner/bgrt-fallback.png"
+    # O splash precisa usar o tema cujo logo acabamos de substituir.
+    mkdir -p "${ROOTFS}/etc/plymouth"
+    cat > "${ROOTFS}/etc/plymouth/plymouthd.conf" <<'PLYMOUTH'
+[Daemon]
+Theme=spinner
+ShowDelay=0
+DeviceTimeout=8
+PLYMOUTH
 fi
 
 # 8. Branding e configuração do Calamares
@@ -195,6 +203,15 @@ rm -f "${ROOTFS}/etc/calamares/modules/pkgselect"* || true
 # 9. Prompt de boas-vindas do Live CD (Live vs Instalar)
 mkdir -p "${ROOTFS}/usr/bin"
 cp -f "${CUSTOM_DIR}/reims-installer-prompt.py" "${ROOTFS}/usr/bin/reims-installer-prompt"
+
+# Entra direto na sessão live (sem tela de login) e abre o prompt "Experimentar
+# ou Instalar" automaticamente. O autologin é removido do sistema instalado pelo
+# módulo reims_live_cleanup do Calamares; o autostart tem guarda de mídia live.
+mkdir -p "${ROOTFS}/etc/sddm.conf.d" "${ROOTFS}/etc/xdg/autostart"
+cp -f "${CUSTOM_DIR}/reims-live-autologin.conf" \
+    "${ROOTFS}/etc/sddm.conf.d/10-reims-live-autologin.conf"
+cp -f "${CUSTOM_DIR}/reims-install-prompt.desktop" \
+    "${ROOTFS}/etc/xdg/autostart/reims-install-prompt.desktop"
 chmod 755 "${ROOTFS}/usr/bin/reims-installer-prompt"
 
 # 10. Suporte a touchpad (tap-to-click e gestures)

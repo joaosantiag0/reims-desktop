@@ -89,6 +89,115 @@ class TestIsoBuilder(unittest.TestCase):
         self.assertIn("kvm", content)
         self.assertIn("render", content)
 
+    def test_calamares_bootloader_context_does_not_need_a_cd_pool(self):
+        """O ISO é montado por debootstrap: não existe pool/ + dists/ para o apt-cdrom."""
+        modules = self.config_dir / "calamares" / "modules"
+        before = modules / "before_bootloader_context.conf"
+        mkdirs = modules / "before_bootloader_mkdirs_context.conf"
+
+        self.assertTrue(before.exists(), "contexto before_bootloader ausente")
+        self.assertTrue(mkdirs.exists(), "contexto before_bootloader_mkdirs ausente")
+
+        for path in (before, mkdirs):
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("firmwareType:", content)
+            commands = [
+                line.strip()
+                for line in content.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ]
+            for line in commands:
+                self.assertNotIn(
+                    "apt-cdrom",
+                    line,
+                    f"{path.name} não pode rodar apt-cdrom: o ISO não tem pool/dists",
+                )
+
+    def test_calamares_settings_uses_bundled_bootloader_contexts(self):
+        settings = (self.config_dir / "calamares" / "settings.conf").read_text(encoding="utf-8")
+        self.assertIn("before_bootloader_context.conf", settings)
+        self.assertIn("before_bootloader_mkdirs_context.conf", settings)
+
+    def test_packages_include_bootloader_tools(self):
+        pkg_file = self.config_dir / "packages.list"
+        with open(pkg_file, "r", encoding="utf-8") as f:
+            lines = [line.strip() for line in f if line.strip() and not line.startswith("#")]
+
+        for pkg in ("grub-efi-amd64-bin", "grub-pc-bin", "efibootmgr"):
+            self.assertIn(pkg, lines, f"pacote de boot '{pkg}' ausente do ISO")
+
+    def test_grub_finds_the_iso_by_its_own_marker(self):
+        """Um disco interno com outro /casper não pode roubar o boot do USB."""
+        script = (self.scripts_dir / "build_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("--file /.disk/reims-iso.marker", script)
+        self.assertNotIn(
+            "--file /casper/vmlinuz",
+            script,
+            "search por /casper/vmlinuz escolhe o disco interno quando ele também tem casper",
+        )
+        self.assertIn("reims-iso.marker", script)
+
+    def test_calamares_branding_slideshow_exists(self):
+        """Sem o show.qml o Calamares aborta: 'Slideshow file ... does not exist'."""
+        branding = self.config_dir / "calamares" / "branding" / "reims"
+        desc = (branding / "branding.desc").read_text(encoding="utf-8")
+        self.assertIn("slideshow:", desc)
+        self.assertIn("slideshowAPI:", desc)
+
+        qml = branding / "show.qml"
+        self.assertTrue(qml.exists(), "branding declara slideshow mas show.qml não existe")
+        content = qml.read_text(encoding="utf-8")
+        self.assertIn("calamares.slideshow", content)
+        self.assertIn("Presentation", content)
+
+    def test_live_session_autologin_and_install_prompt(self):
+        """O live deve entrar sozinho e abrir o prompt de instalação."""
+        autologin = self.repo_root / "iso-builder" / "customization" / "reims-live-autologin.conf"
+        prompt = self.repo_root / "iso-builder" / "customization" / "reims-install-prompt.desktop"
+
+        self.assertTrue(autologin.exists())
+        autologin_text = autologin.read_text(encoding="utf-8")
+        self.assertIn("User=reims", autologin_text)
+        self.assertIn("Session=lxqt", autologin_text)
+
+        self.assertTrue(prompt.exists())
+        prompt_text = prompt.read_text(encoding="utf-8")
+        self.assertIn("/usr/bin/reims-installer-prompt", prompt_text)
+        # guarda: o prompt não pode aparecer no sistema instalado
+        self.assertIn("/cdrom/.disk/info", prompt_text)
+
+        modules = self.config_dir / "calamares" / "modules"
+        cleanup = modules / "reims_live_cleanup.conf"
+        self.assertTrue(cleanup.exists())
+        self.assertIn("10-reims-live-autologin.conf", cleanup.read_text(encoding="utf-8"))
+
+        settings = (self.config_dir / "calamares" / "settings.conf").read_text(encoding="utf-8")
+        self.assertIn("shellprocess@reims_live_cleanup", settings)
+
+    def test_slim_iso_script_and_workflow(self):
+        """O ISO do Lubuntu precisa caber nos 2 GiB do GitHub (slim + workflow)."""
+        slim = self.scripts_dir / "slim_iso.sh"
+        self.assertTrue(slim.exists(), "slim_iso.sh ausente")
+        content = slim.read_text(encoding="utf-8")
+        for expected in ("-comp xz", "boot/grub/efi.img", "boot=casper", "/.disk/reims-iso.marker"):
+            self.assertIn(expected, content, f"slim_iso.sh sem '{expected}'")
+
+        workflow = self.repo_root / ".github" / "workflows" / "build-iso-lubuntu.yml"
+        self.assertTrue(workflow.exists(), "workflow do ISO Lubuntu ausente")
+        wf = workflow.read_text(encoding="utf-8")
+        self.assertIn('"v*"', wf)
+        self.assertIn("remaster_iso.sh", wf)
+        self.assertIn("slim_iso.sh", wf)
+        self.assertIn("softprops/action-gh-release", wf)
+
+    def test_bootloader_uses_its_own_efi_id(self):
+        """efiBootloaderId próprio evita reaproveitar o stub /EFI/ubuntu antigo."""
+        bootloader = self.config_dir / "calamares" / "modules" / "bootloader.conf"
+        self.assertTrue(bootloader.exists())
+        content = bootloader.read_text(encoding="utf-8")
+        self.assertIn('efiBootloaderId: "reims"', content)
+        self.assertNotIn('efiBootloaderId: "ubuntu"', content)
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar

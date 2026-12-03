@@ -14,6 +14,7 @@ class FlashStage(str, Enum):
     VERIFYING_DOWNLOAD = "verifying_download"
     UNMOUNTING = "unmounting"
     WRITING = "writing"
+    SYNCING = "syncing"
     VERIFYING_WRITE = "verifying_write"
     DONE = "done"
     ERROR = "error"

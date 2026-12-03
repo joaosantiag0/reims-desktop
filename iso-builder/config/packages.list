@@ -15,6 +15,9 @@ isolinux
 syslinux-common
 
 # 2. Pilha de Gráficos e Vulkan (NVIDIA, AMD, Intel)
+# Splash de boot (logo do Reims durante o boot)
+plymouth
+plymouth-themes
 libvulkan1
 vulkan-tools
 mesa-vulkan-drivers
@@ -23,11 +26,15 @@ xserver-xorg-video-all
 
 # 3. Conectividade: Wi-Fi e Bluetooth
 network-manager
+# Applet de rede na bandeja do LXQt (sem ele não há "Configurações de rede" na GUI)
+nm-tray
 bluez
 blueman
 wireless-tools
 wpasupplicant
 rfkill
+# Acesso remoto LAN (o postinst do reims-core habilita sshd quando presente)
+openssh-server
 
 # 4. Áudio (PipeWire moderno de baixa latência + codecs BT)
 pipewire
@@ -60,9 +67,13 @@ dnsmasq
 
 # 7. Instalador Gráfico (Calamares)
 calamares
+# Configurações dos módulos do Calamares (bootloader, fstab, mount, grubcfg,
+# shellprocess...). Sem este pacote o instalador roda só com defaults dos módulos.
+calamares-settings-ubuntu-common
 parted
 gparted
 dosfstools
 e2fsprogs
 grub-efi-amd64-bin
 grub-pc-bin
+efibootmgr

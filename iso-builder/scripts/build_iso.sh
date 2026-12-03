@@ -100,6 +100,9 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 echo "==> Iniciando debootstrap para Ubuntu ${UBUNTU_RELEASE}..."
+# Rebuilds must start from an empty directory: debootstrap fails with
+# "Tried to extract package, but tar failed" when the chroot already exists.
+rm -rf "${BUILD_DIR}"
 mkdir -p "${BUILD_DIR}/chroot" "${ISO_OUTPUT_DIR}"
 debootstrap --arch=amd64 "${UBUNTU_RELEASE}" "${BUILD_DIR}/chroot" "${UBUNTU_MIRROR}"
 
@@ -191,6 +194,10 @@ mkdir -p "${BUILD_DIR}/image/isolinux" "${BUILD_DIR}/image/boot/grub" "${BUILD_D
 # "No such file or directory" e abortava o build (visto no CI).
 printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION}" \
     > "${BUILD_DIR}/image/.disk/reims-commit"
+# Marcador exclusivo deste ISO. O GRUB usa este arquivo (e não /casper/vmlinuz) para
+# achar a raiz: um disco interno com outra instalação também pode ter /casper/vmlinuz,
+# e o `search` escolheria o disco errado (já aconteceu: o live bootava do /dev/sda1).
+printf 'reims-iso:%s\n' "${REIMS_COMMIT}" > "${BUILD_DIR}/image/.disk/reims-iso.marker"
 cp "${BUILD_DIR}/chroot/usr/lib/ISOLINUX/isolinux.bin" "${BUILD_DIR}/image/isolinux/"
 cp "${BUILD_DIR}/chroot/usr/lib/syslinux/modules/bios/ldlinux.c32" "${BUILD_DIR}/image/isolinux/"
 echo "Reims Desktop 24.04 LTS (${UBUNTU_RELEASE})" > "${BUILD_DIR}/image/.disk/info"
@@ -209,7 +216,7 @@ cat << EOF > "${BUILD_DIR}/image/boot/grub/grub.cfg"
 set default=0
 set timeout=5
 menuentry "Reims Desktop 24.04 (commit ${REIMS_COMMIT})" {
-  search --no-floppy --set=root --file /casper/vmlinuz
+  search --no-floppy --set=root --file /.disk/reims-iso.marker
   linux /casper/vmlinuz boot=casper quiet splash ---
   initrd /casper/initrd
 }

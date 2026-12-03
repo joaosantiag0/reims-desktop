@@ -1,8 +1,12 @@
 """Tests for ISO release parsing, local validation, and HTTP download/SHA-256."""
 from __future__ import annotations
 
+import email.message
 import hashlib
+import json
 import threading
+import time
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -134,3 +138,118 @@ def test_download_iso_fails_on_sha_mismatch(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _releases_payload() -> list[dict]:
+    return [
+        {
+            "tag_name": "v1.0.0",
+            "name": "Reims Desktop 1.0.0",
+            "assets": [
+                {
+                    "name": "reims-1.0.0.iso",
+                    "size": 10,
+                    "browser_download_url": "https://example.invalid/reims-1.0.0.iso",
+                }
+            ],
+        }
+    ]
+
+
+class _FakeResponse:
+    def __init__(self, body: bytes) -> None:
+        self._body = body
+
+    def read(self) -> bytes:
+        return self._body
+
+    def __enter__(self) -> "_FakeResponse":
+        return self
+
+    def __exit__(self, *exc: object) -> bool:
+        return False
+
+
+def test_fetch_releases_uses_fresh_cache_without_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "releases.json"
+    cache.write_text(
+        json.dumps(
+            {"repo": "owner/repo", "fetched_at": int(time.time()), "releases": _releases_payload()}
+        ),
+        encoding="utf-8",
+    )
+    manager = IsoManager(repo="owner/repo", cache_file=cache)
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a fresh cache must not hit the network")
+
+    monkeypatch.setattr("urllib.request.urlopen", boom)
+
+    releases = manager.fetch_releases()
+    assert [release.asset_name for release in releases] == ["reims-1.0.0.iso"]
+    assert manager.last_fetch_from_cache is True
+
+
+def test_fetch_releases_writes_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "releases.json"
+    manager = IsoManager(repo="owner/repo", cache_file=cache)
+    body = json.dumps(_releases_payload()).encode("utf-8")
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _FakeResponse(body))
+
+    releases = manager.fetch_releases(force_refresh=True)
+
+    assert [release.asset_name for release in releases] == ["reims-1.0.0.iso"]
+    assert manager.last_fetch_from_cache is False
+    cached = json.loads(cache.read_text(encoding="utf-8"))
+    assert cached["repo"] == "owner/repo"
+    assert cached["releases"] == _releases_payload()
+
+
+def test_fetch_releases_falls_back_to_stale_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "releases.json"
+    cache.write_text(
+        json.dumps({"repo": "owner/repo", "fetched_at": 1_000, "releases": _releases_payload()}),
+        encoding="utf-8",
+    )
+    manager = IsoManager(repo="owner/repo", cache_file=cache)
+
+    def offline(*args: object, **kwargs: object) -> None:
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr("urllib.request.urlopen", offline)
+
+    releases = manager.fetch_releases(force_refresh=True)
+    assert [release.asset_name for release in releases] == ["reims-1.0.0.iso"]
+
+
+def test_fetch_releases_reports_rate_limit_without_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = email.message.Message()
+    headers["X-RateLimit-Remaining"] = "0"
+    headers["X-RateLimit-Reset"] = "1700000000"
+
+    def rate_limited(*args: object, **kwargs: object) -> None:
+        raise urllib.error.HTTPError("https://api.github.com/x", 403, "rate limit", headers, None)
+
+    monkeypatch.setattr("urllib.request.urlopen", rate_limited)
+    manager = IsoManager(repo="owner/repo", cache_file=tmp_path / "releases.json")
+
+    with pytest.raises(RuntimeError, match="rate limit"):
+        manager.fetch_releases(force_refresh=True)
+
+
+def test_ssl_context_uses_a_ca_bundle() -> None:
+    """macOS: sem bundle de CA o urllib falha com CERTIFICATE_VERIFY_FAILED."""
+    pytest.importorskip("certifi")
+    import ssl
+
+    from reims_flasher.core.iso_manager import _ssl_context
+
+    ctx = _ssl_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED
+    assert ctx.get_ca_certs(), "contexto SSL sem certificados de CA"
