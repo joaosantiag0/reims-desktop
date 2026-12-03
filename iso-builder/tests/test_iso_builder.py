@@ -190,6 +190,14 @@ class TestIsoBuilder(unittest.TestCase):
         self.assertIn("slim_iso.sh", wf)
         self.assertIn("softprops/action-gh-release", wf)
 
+    def test_bootloader_uses_its_own_efi_id(self):
+        """efiBootloaderId próprio evita reaproveitar o stub /EFI/ubuntu antigo."""
+        bootloader = self.config_dir / "calamares" / "modules" / "bootloader.conf"
+        self.assertTrue(bootloader.exists())
+        content = bootloader.read_text(encoding="utf-8")
+        self.assertIn('efiBootloaderId: "reims"', content)
+        self.assertNotIn('efiBootloaderId: "ubuntu"', content)
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar

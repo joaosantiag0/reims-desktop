@@ -53,7 +53,7 @@ unsquashfs -d "${ROOTFS}" "${TREE}/casper/filesystem.squashfs" >/dev/null
 
 echo "==> Injetando ajustes do Reims no rootfs..."
 mkdir -p "${ROOTFS}/etc/calamares/modules"
-for conf in before_bootloader_context.conf before_bootloader_mkdirs_context.conf reims_live_cleanup.conf; do
+for conf in bootloader.conf before_bootloader_context.conf before_bootloader_mkdirs_context.conf reims_live_cleanup.conf; do
     [[ -f "${MODULES_DIR}/${conf}" ]] && cp -f "${MODULES_DIR}/${conf}" "${ROOTFS}/etc/calamares/modules/${conf}"
 done
 for branding in "${ROOTFS}/etc/calamares/branding/reims" "${ROOTFS}/etc/calamares/branding/lubuntu"; do
