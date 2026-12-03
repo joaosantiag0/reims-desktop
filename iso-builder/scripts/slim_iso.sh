@@ -22,6 +22,12 @@ MODULES_DIR="${REPO_ROOT}/iso-builder/config/calamares/modules"
 BRANDING_DIR="${REPO_ROOT}/iso-builder/config/calamares/branding/reims"
 WORK="${WORK:-/var/tmp/reims-slim}"
 
+# Rastreabilidade: qual commit/versão gerou este ISO (o minimal já grava isso via
+# build_iso.sh; o remaster não gravava).
+REIMS_COMMIT="${REIMS_COMMIT:-$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
+REIMS_VERSION="${REIMS_VERSION:-dev}"
+REIMS_VERSION="${REIMS_VERSION#v}"
+
 INPUT_ISO="${1:-}"
 OUTPUT_ISO="${2:-}"
 LIMIT_BYTES=2147483648  # 2 GiB (limite por asset no GitHub Releases)
@@ -50,6 +56,10 @@ rmdir "${WORK}/mnt"
 
 echo "==> Descompactando filesystem.squashfs..."
 unsquashfs -d "${ROOTFS}" "${TREE}/casper/filesystem.squashfs" >/dev/null
+
+echo "==> Gravando stamp de auditoria (REIMS_COMMIT=${REIMS_COMMIT})..."
+printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION}" \
+    > "${ROOTFS}/etc/reims-commit"
 
 echo "==> Injetando ajustes do Reims no rootfs..."
 mkdir -p "${ROOTFS}/etc/calamares/modules"
@@ -85,6 +95,8 @@ for cfg in "${TREE}/boot/grub/grub.cfg" "${TREE}/boot/grub/loopback.cfg"; do
 done
 mkdir -p "${TREE}/.disk"
 printf 'reims-iso:lubuntu-remaster\n' > "${TREE}/.disk/reims-iso.marker"
+printf 'REIMS_COMMIT=%s\nREIMS_VERSION=%s\n' "${REIMS_COMMIT}" "${REIMS_VERSION}" \
+    > "${TREE}/.disk/reims-commit"
 
 echo "==> Gerando boot/grub/efi.img (UEFI)..."
 cat > "${WORK}/efi-grub.cfg" <<'CFG'

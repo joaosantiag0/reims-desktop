@@ -179,7 +179,14 @@ class TestIsoBuilder(unittest.TestCase):
         slim = self.scripts_dir / "slim_iso.sh"
         self.assertTrue(slim.exists(), "slim_iso.sh ausente")
         content = slim.read_text(encoding="utf-8")
-        for expected in ("-comp xz", "boot/grub/efi.img", "boot=casper", "/.disk/reims-iso.marker"):
+        for expected in (
+            "-comp xz",
+            "boot/grub/efi.img",
+            "boot=casper",
+            "/.disk/reims-iso.marker",
+            ".disk/reims-commit",
+            "/etc/reims-commit",
+        ):
             self.assertIn(expected, content, f"slim_iso.sh sem '{expected}'")
 
         workflow = self.repo_root / ".github" / "workflows" / "build-iso-lubuntu.yml"
@@ -197,6 +204,15 @@ class TestIsoBuilder(unittest.TestCase):
         content = bootloader.read_text(encoding="utf-8")
         self.assertIn('efiBootloaderId: "reims"', content)
         self.assertNotIn('efiBootloaderId: "ubuntu"', content)
+
+    def test_iso_workflows_refuse_tags_outside_main(self):
+        """Produção só pode ser publicada a partir de tag alcançável da main."""
+        for name in ("build-iso.yml", "build-iso-lubuntu.yml"):
+            wf_path = self.repo_root / ".github" / "workflows" / name
+            self.assertTrue(wf_path.exists(), f"{name} ausente")
+            content = wf_path.read_text(encoding="utf-8")
+            self.assertIn("merge-base --is-ancestor", content, f"{name} sem guarda de tag")
+            self.assertIn("refs/tags/", content)
 
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
