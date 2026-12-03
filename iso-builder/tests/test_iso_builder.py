@@ -137,6 +137,19 @@ class TestIsoBuilder(unittest.TestCase):
         )
         self.assertIn("reims-iso.marker", script)
 
+    def test_calamares_branding_slideshow_exists(self):
+        """Sem o show.qml o Calamares aborta: 'Slideshow file ... does not exist'."""
+        branding = self.config_dir / "calamares" / "branding" / "reims"
+        desc = (branding / "branding.desc").read_text(encoding="utf-8")
+        self.assertIn("slideshow:", desc)
+        self.assertIn("slideshowAPI:", desc)
+
+        qml = branding / "show.qml"
+        self.assertTrue(qml.exists(), "branding declara slideshow mas show.qml não existe")
+        content = qml.read_text(encoding="utf-8")
+        self.assertIn("calamares.slideshow", content)
+        self.assertIn("Presentation", content)
+
     def test_iso_builder_dry_run(self):
         script = self.scripts_dir / "build_iso.sh"
         # REIMS_STABLE=1 é rede de segurança: se o dry-run voltar a compilar
