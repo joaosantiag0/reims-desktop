@@ -111,7 +111,7 @@ jobs:
           # shellcheck disable=SC1091
           source deploy/scripts/traefik-domain-api.sh
           wait_for_nameserver_api
-          TARGET="http://${VPS_PUBLIC_IP}:${ISO_SITE_PORT}"
+          TARGET="http://reims-isos:80"
           echo "Registrando ${ISO_SITE_DOMAIN} -> ${TARGET}"
           DOMAIN_ID=$(register_domain "${ISO_SITE_DOMAIN}" "${TARGET}")
           echo "Domínio registrado (id=${DOMAIN_ID})"

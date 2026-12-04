@@ -6,8 +6,17 @@ services:
     image: nginx:1.27-alpine
     container_name: reims-isos
     restart: unless-stopped
+    # O Traefik (rede "traefik") alcança o container pelo nome; a porta local é
+    # só para debug no próprio servidor.
     ports:
       - "127.0.0.1:${ISO_SITE_PORT:-3510}:80"
+    networks:
+      - traefik
     volumes:
       - ./isos:/usr/share/nginx/html:ro
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+networks:
+  traefik:
+    external: true
+    name: traefik
