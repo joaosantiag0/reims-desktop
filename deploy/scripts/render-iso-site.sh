@@ -91,11 +91,11 @@ mv -f "${DEST}/.manifest.json.tmp" "${DEST}/manifest.json"
 {
     cat <<'HTML'
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reims OS — ISOs</title>
+<title>Reims Desktop — ISO downloads</title>
 <style>
   :root { color-scheme: dark; }
   body { margin:0; min-height:100vh; background:#121418; color:#F1F5F9;
@@ -108,6 +108,8 @@ mv -f "${DEST}/.manifest.json.tmp" "${DEST}/manifest.json"
   li { background:#1A1D24; border:1px solid #2B303B; border-radius:10px; padding:14px 16px; }
   a.file { color:#60A5FA; text-decoration:none; font-weight:600; }
   a.file:hover { text-decoration:underline; }
+  header a, footer a { color:#60A5FA; }
+  code { font-size:11px; color:#CBD5E1; }
   .meta { color:#94A3B8; font-size:12px; margin-top:6px; word-break:break-all; }
   a.sha { color:#94A3B8; font-size:12px; }
   footer { color:#64748B; font-size:12px; text-align:center; padding:24px; }
@@ -115,25 +117,28 @@ mv -f "${DEST}/.manifest.json.tmp" "${DEST}/manifest.json"
 </head>
 <body>
 <header>
-  <h1>Reims OS — ISOs</h1>
-  <p class="sub">As versões mais recentes. Baixe ou grave com o Reims USB Flasher.</p>
+  <h1>Reims Desktop — ISO downloads</h1>
+  <p class="sub">The latest images. Download directly or write them with the Reims USB Flasher. <code>.deb</code> packages and the flasher builds are on <a href="https://github.com/joaosantiag0/reims-desktop/releases">GitHub Releases</a>.</p>
 </header>
 <main>
 <ul>
 HTML
-    while IFS=$'\t' read -r published version flavor base size sha; do
+    while IFS=$'\t' read -r published version flavor base size sha label; do
         human="$(awk -v b="${size}" 'BEGIN{printf "%.2f GiB", b/1024/1024/1024}')"
-        printf '  <li>\n    <a class="file" href="/%s">%s</a>\n' "${base}" "${base}"
+        printf '  <li>\n    <a class="file" href="/%s">%s</a>\n' "${base}" "${label}"
         printf '    <div class="meta">%s · %s · %s · %s</div>\n' \
             "${version}" "${flavor}" "${human}" "${published}"
-        printf '    <div class="meta">sha256 %s · <a class="sha" href="/%s.sha256">checksum</a></div>\n' \
+        printf '    <div class="meta">sha256 <code>%s</code> · <a class="sha" href="/%s.sha256">checksum</a></div>\n' \
             "${sha}" "${base}"
         printf '  </li>\n'
     done < "${entries}"
     cat <<'HTML'
 </ul>
 </main>
-<footer>Reims Desktop — projeto independente, sem vínculo com a Apple Inc. ou com o Reims upstream.</footer>
+<footer>Reims Desktop — an independent project with no affiliation with Apple Inc. or upstream Reims.<br>
+<a href="https://github.com/joaosantiag0/reims-desktop">GitHub</a> ·
+<a href="https://github.com/joaosantiag0/reims-desktop/releases">Releases</a> ·
+<a href="/manifest.json">manifest.json</a></footer>
 </body>
 </html>
 HTML
