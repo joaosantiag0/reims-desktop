@@ -7,7 +7,7 @@ name: Reims Desktop CI
 #   test-and-package-> suítes rápidas (core, reims-gui, reims-web). SEMPRE roda:
 #                      é o check exigido pela proteção da branch main
 #                      ("test-and-package" em required_status_checks).
-#   packaging       -> testes de empacotamento/ISO + build dos .deb + ISO dry-run.
+#   packaging       -> testes de empacotamento/ISO remaster + build dos .deb.
 #                      Só roda quando algo que entra no pacote mudou.
 #
 # Os dois jobs rodam em paralelo, então o tempo de parede é o do mais lento,
@@ -181,7 +181,7 @@ jobs:
         run: |
           python3 -m unittest discover -s packaging/tests -p "test_*.py" -v
 
-      - name: Run ISO Builder Tests
+      - name: Run ISO Remaster Tests
         run: |
           python3 -m unittest discover -s iso-builder/tests -p "test_*.py" -v
 
@@ -201,15 +201,6 @@ jobs:
             fi
           done
           ls -lh dist/*.deb
-
-      - name: Validate ISO Builder Pipeline (Dry-Run)
-        if: github.ref_name != 'development' && github.base_ref != 'development'
-        env:
-          # Se dist/ estiver vazio o script chamaria build_all.sh; em Linux isso
-          # iria para o build real do upstream. Aqui é só validação.
-          REIMS_STABLE: "1"
-        run: |
-          ./iso-builder/scripts/build_iso.sh --dry-run
 
       - name: Upload Debian Packages Artifacts
         if: github.ref_name != 'development' && github.base_ref != 'development'

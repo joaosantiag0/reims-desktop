@@ -1,12 +1,13 @@
 # Site de downloads das ISOs (reims-desktop.stageapps.com.br)
 
-Publica as **ISOs mais recentes** do GitHub Releases em
+Publica as **ISOs do Reims Desktop** em
 <https://reims-desktop.stageapps.com.br>, com página de download, `.sha256` e
 `manifest.json` (consumível pelo Reims USB Flasher).
 
-Também serve o **remaster do Lubuntu** (~2,7 GiB), que não cabe no limite de
-2 GiB por asset do GitHub Releases: o workflow dele envia o arquivo direto para
-a VPS.
+O único ISO produzido hoje é o **remaster do Lubuntu** (~2,7 GiB), que não cabe
+no limite de 2 GiB por asset do GitHub Releases: o workflow dele envia o arquivo
+direto para a VPS. O `sync-isos.sh` continua espelhando qualquer ISO anexada a
+um Release do GitHub.
 
 ## Como funciona
 
@@ -28,9 +29,10 @@ build-iso-lubuntu.yml (tag v* ou dispatch)
 ```
 
 Cada ISO tem um `<arquivo>.iso.meta` (chave=valor) com `version`, `flavor`
-(`minimal`/`lubuntu`), `name` (rótulo humano), `published_at` e `source`
-(`github`/`local`). O `render-iso-site.sh` lê esses metadados, garante o
-`.sha256`, e gera `manifest.json` + `index.html` de forma atômica.
+(ex.: `lubuntu`; inferido do nome quando omitido), `name` (rótulo humano),
+`published_at` e `source` (`github`/`local`). O `render-iso-site.sh` lê esses
+metadados, garante o `.sha256`, e gera `manifest.json` + `index.html` de forma
+atômica.
 
 O `sync-isos.sh` só apaga as ISOs que ele mesmo baixou (lista em
 `.github-managed`); arquivos publicados por outros caminhos são preservados.

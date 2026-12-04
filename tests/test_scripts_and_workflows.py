@@ -30,19 +30,27 @@ class TestScriptsAndWorkflows(unittest.TestCase):
 
     def test_github_workflows_exist_and_valid(self):
         ci_file = self.workflows_dir / "ci.yml"
-        iso_file = self.workflows_dir / "build-iso.yml"
+        iso_file = self.workflows_dir / "build-iso-lubuntu.yml"
 
         self.assertTrue(ci_file.exists(), "ci.yml does not exist")
-        self.assertTrue(iso_file.exists(), "build-iso.yml does not exist")
+        self.assertTrue(iso_file.exists(), "build-iso-lubuntu.yml does not exist")
 
         ci_text = ci_file.read_text(encoding="utf-8")
         self.assertIn("ubuntu-24.04", ci_text)
         self.assertIn("build_all.sh", ci_text)
-        self.assertIn("build_iso.sh", ci_text)
+        self.assertIn("iso-builder/tests", ci_text)
 
+        # O único ISO publicado é o remaster do Lubuntu (remaster + slim).
         iso_text = iso_file.read_text(encoding="utf-8")
-        self.assertIn("debootstrap", iso_text)
+        self.assertIn("remaster_iso.sh", iso_text)
+        self.assertIn("slim_iso.sh", iso_text)
         self.assertIn("xorriso", iso_text)
+
+    def test_minimal_iso_pipeline_is_gone(self):
+        self.assertFalse((self.workflows_dir / "build-iso.yml").exists())
+        iso_scripts = self.repo_root / "iso-builder" / "scripts"
+        self.assertFalse((iso_scripts / "build_iso.sh").exists())
+        self.assertFalse((iso_scripts / "apply_customization.sh").exists())
 
 
 if __name__ == "__main__":
