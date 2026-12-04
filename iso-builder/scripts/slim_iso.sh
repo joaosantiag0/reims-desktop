@@ -22,8 +22,8 @@ MODULES_DIR="${REPO_ROOT}/iso-builder/config/calamares/modules"
 BRANDING_DIR="${REPO_ROOT}/iso-builder/config/calamares/branding/reims"
 WORK="${WORK:-/var/tmp/reims-slim}"
 
-# Rastreabilidade: qual commit/versão gerou este ISO (o minimal já grava isso via
-# build_iso.sh; o remaster não gravava).
+# Rastreabilidade: qual commit/versão gerou este ISO. O stamp é lido depois por
+# verify_iso_commit.sh no workflow do remaster.
 REIMS_COMMIT="${REIMS_COMMIT:-$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
 REIMS_VERSION="${REIMS_VERSION:-dev}"
 REIMS_VERSION="${REIMS_VERSION#v}"

@@ -13,7 +13,7 @@ CONFIG_DIR="${REPO_ROOT}/iso-builder/config"
 DIST_DIR="${REPO_ROOT}/dist"
 STAGE_DIR="${REPO_ROOT}/build/iso-remaster"
 
-ISO_INPUT="${1:-"${DIST_DIR}/iso/reims-os-24.04-amd64.iso"}"
+ISO_INPUT="${1:-"${DIST_DIR}/iso/lubuntu-24.04-desktop-amd64.iso"}"
 ISO_OUTPUT="${2:-"${DIST_DIR}/iso/reims-os-remastered.iso"}"
 
 DRY_RUN=false

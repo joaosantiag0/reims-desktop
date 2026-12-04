@@ -122,6 +122,13 @@ jobs:
           sudo -E ./iso-builder/scripts/slim_iso.sh \
             dist/reims-os-lubuntu-raw.iso "dist/${ISO_NAME}"
 
+      - name: Verify the ISO embeds the built commit
+        run: |
+          # slim_iso.sh grava .disk/reims-commit; o verifier garante que a ISO
+          # publicada saiu exatamente deste commit.
+          sudo ./iso-builder/scripts/verify_iso_commit.sh \
+            "dist/${ISO_NAME}" --expect "${GITHUB_SHA}"
+
       - name: Checksum
         run: |
           cd dist
