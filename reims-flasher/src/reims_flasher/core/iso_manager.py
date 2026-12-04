@@ -1,6 +1,7 @@
 """ISO discovery, download (with resume), and SHA-256 verification."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -87,6 +88,8 @@ class IsoManager:
         failure never hides the GitHub results.
         """
         github = self._fetch_github_releases(timeout=timeout, force_refresh=force_refresh)
+        if not self.site_url:
+            return github
         try:
             site = self.fetch_manifest(timeout=timeout, force_refresh=force_refresh)
         except Exception as exc:  # site fora do ar não pode esconder as ISOs do GitHub
@@ -215,6 +218,8 @@ class IsoManager:
         for a GitHub Release asset. A stale on-disk copy is used when the site is
         unreachable, and the caller decides what to do with failures.
         """
+        if not self.site_url:
+            return []
         if not force_refresh:
             cached = self._read_manifest_cache(max_age=RELEASES_CACHE_TTL_SECONDS)
             if cached is not None:
@@ -298,8 +303,21 @@ class IsoManager:
     def merge_releases(
         cls, primary: Iterable[IsoRelease], extra: Iterable[IsoRelease]
     ) -> List[IsoRelease]:
-        """Append the site ISOs that GitHub didn't already offer (same version+flavor)."""
-        merged = list(primary)
+        """Append site-only ISOs and fill in checksums from the site manifest.
+
+        The GitHub asset stays the download source (CDN, and it exists even when
+        the site is down), but the manifest gives us the SHA-256 that Releases
+        don't always publish — the flasher can then verify every download.
+        """
+        site_by_key = {cls._release_key(release): release for release in extra}
+
+        merged: List[IsoRelease] = []
+        for release in primary:
+            match = site_by_key.get(cls._release_key(release))
+            if match is not None and match.expected_sha256 and not release.expected_sha256:
+                release = dataclasses.replace(release, expected_sha256=match.expected_sha256)
+            merged.append(release)
+
         seen = {cls._release_key(release) for release in merged}
         for release in extra:
             key = cls._release_key(release)

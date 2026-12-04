@@ -180,7 +180,7 @@ def test_fetch_releases_uses_fresh_cache_without_network(
         ),
         encoding="utf-8",
     )
-    manager = IsoManager(repo="owner/repo", cache_file=cache)
+    manager = IsoManager(repo="owner/repo", cache_file=cache, site_url="")
 
     def boom(*args: object, **kwargs: object) -> None:
         raise AssertionError("a fresh cache must not hit the network")
@@ -194,7 +194,7 @@ def test_fetch_releases_uses_fresh_cache_without_network(
 
 def test_fetch_releases_writes_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     cache = tmp_path / "releases.json"
-    manager = IsoManager(repo="owner/repo", cache_file=cache)
+    manager = IsoManager(repo="owner/repo", cache_file=cache, site_url="")
     body = json.dumps(_releases_payload()).encode("utf-8")
     monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: _FakeResponse(body))
 
@@ -215,7 +215,7 @@ def test_fetch_releases_falls_back_to_stale_cache(
         json.dumps({"repo": "owner/repo", "fetched_at": 1_000, "releases": _releases_payload()}),
         encoding="utf-8",
     )
-    manager = IsoManager(repo="owner/repo", cache_file=cache)
+    manager = IsoManager(repo="owner/repo", cache_file=cache, site_url="")
 
     def offline(*args: object, **kwargs: object) -> None:
         raise urllib.error.URLError("offline")
@@ -237,7 +237,7 @@ def test_fetch_releases_reports_rate_limit_without_cache(
         raise urllib.error.HTTPError("https://api.github.com/x", 403, "rate limit", headers, None)
 
     monkeypatch.setattr("urllib.request.urlopen", rate_limited)
-    manager = IsoManager(repo="owner/repo", cache_file=tmp_path / "releases.json")
+    manager = IsoManager(repo="owner/repo", cache_file=tmp_path / "releases.json", site_url="")
 
     with pytest.raises(RuntimeError, match="rate limit"):
         manager.fetch_releases(force_refresh=True)
@@ -311,6 +311,7 @@ def test_merge_releases_keeps_site_only_flavors() -> None:
             size_bytes=100,
             published_at="2026-12-02T00:00:00Z",
             flavor="minimal",
+            expected_sha256="c" * 64,
         ),
         # mesmo release, outra flavor: é o Lubuntu, entra
         IsoRelease(
@@ -330,6 +331,9 @@ def test_merge_releases_keeps_site_only_flavors() -> None:
         "reims-os-24.04-amd64.iso",
         "reims-os-lubuntu-24.04-0.2.0.iso",
     ]
+    # Continua baixando do GitHub, mas verifica com o sha256 do manifesto.
+    assert merged[0].download_url.startswith("https://github.com/")
+    assert merged[0].expected_sha256 == "c" * 64
 
 
 def test_merge_releases_sorts_by_published_at() -> None:
