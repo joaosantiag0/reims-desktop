@@ -1,21 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Garante a existência do grupo kvm
-if ! getent group kvm >/dev/null 2>&1; then
-    groupadd -r kvm
+# Garante os grupos usados pelas regras udev / aceleração (kvm, GPU, vídeo)
+for g in kvm render video; do
+    if ! getent group "${g}" >/dev/null 2>&1; then
+        groupadd -r "${g}" || true
+    fi
+done
+
+# Adiciona usuários humanos existentes aos grupos kvm, render e video
+# (cobre upgrades ou instalações em que o instalador não aplicou os grupos).
+# Um usermod por grupo: `-aG kvm,render,video` aborta por inteiro se um dos
+# grupos não existir, deixando o usuário sem acesso ao KVM.
+if command -v usermod >/dev/null 2>&1; then
+    while IFS=: read -r u _ uid _ _ _ _; do
+        if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 ]]; then
+            for g in kvm render video; do
+                usermod -aG "${g}" "${u}" >/dev/null 2>&1 || true
+            done
+        fi
+    done < /etc/passwd
 fi
 
-# Tenta recarregar regras udev se udevadm estiver presente
+# Carrega os módulos kvm e udmabuf antes de disparar o udev para que
+# /dev/udmabuf já exista ao aplicar as regras 99-reims.rules (GROUP=kvm, uaccess).
+if command -v modprobe >/dev/null 2>&1; then
+    modprobe kvm || true
+    modprobe udmabuf || true
+fi
+
+# Recarrega regras udev e aplica permissões em /dev/kvm e /dev/udmabuf
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=misc --sysname-match=kvm --sysname-match=udmabuf || true
     udevadm trigger || true
-fi
-
-# Tenta carregar o módulo udmabuf imediatamente se estiver em host físico
-if command -v modprobe >/dev/null 2>&1; then
-    modprobe udmabuf || true
-    modprobe kvm || true
 fi
 
 # Aplica tema do seletor de boot GRUB se a ferramenta estiver presente
@@ -40,6 +58,10 @@ fi
 if [ -f /etc/systemd/user/reims-ctl-env.service ] && command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload >/dev/null 2>&1 || true
     systemctl --global enable reims-ctl-env.service >/dev/null 2>&1 || true
+fi
+# Também cria os symlinks para o diretório de estado do reims-web (/var/lib/reims-ctl)
+if [ -x /usr/bin/reims-ctl-env-setup ] && [ -d /var/lib/reims-ctl ]; then
+    HOME=/var/lib/reims-ctl /usr/bin/reims-ctl-env-setup || true
 fi
 
 # QEMU empacotado em /usr/lib/reims/ procura firmwares/ROMs em ../share/qemu

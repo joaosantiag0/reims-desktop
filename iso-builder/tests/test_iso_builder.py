@@ -81,13 +81,31 @@ class TestIsoBuilder(unittest.TestCase):
         self.assertIn("contextualprocess", content)
         self.assertNotIn("pkgselect", content, "pkgselect screen should be removed from Calamares settings")
 
-    def test_calamares_contextual_process_groups(self):
-        ctx_file = self.config_dir / "calamares" / "modules" / "contextualprocess.conf"
-        self.assertTrue(ctx_file.exists())
-        content = ctx_file.read_text(encoding="utf-8")
+    def test_calamares_post_install_groups(self):
+        settings = (self.config_dir / "calamares" / "settings.conf").read_text(encoding="utf-8")
+        self.assertIn("shellprocess@post_install_cleanup", settings)
+        self.assertIn("shellprocess_post_install.conf", settings)
 
+        post_file = self.config_dir / "calamares" / "modules" / "shellprocess_post_install.conf"
+        self.assertTrue(post_file.exists())
+        content = post_file.read_text(encoding="utf-8")
+
+        self.assertIn("script:", content)
         self.assertIn("kvm", content)
         self.assertIn("render", content)
+        self.assertNotIn("${USER}", content, "Calamares chroot must not rely on ${USER} for usermod")
+        self.assertIn("for g in kvm render video", content)
+        self.assertNotIn(
+            "usermod -aG kvm,render,video",
+            content,
+            "one usermod per group: a missing group must not abort the others",
+        )
+        self.assertNotIn(
+            "{Desktop",
+            content,
+            "brace expansion is not supported by /bin/sh (Calamares shellprocess)",
+        )
+        self.assertIn("Área\\\\ de\\\\ Trabalho", content)
 
     def test_calamares_bootloader_context_does_not_need_a_cd_pool(self):
         """O ISO é montado por debootstrap: não existe pool/ + dists/ para o apt-cdrom."""

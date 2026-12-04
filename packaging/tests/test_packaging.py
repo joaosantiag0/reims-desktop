@@ -87,6 +87,42 @@ class TestDebianPackaging(unittest.TestCase):
                         self.assertIn("signed-by", content)
                         self.assertNotIn("trusted=yes", content)
                         self.assertIn("noble main", content)
+                    elif n.endswith("99-reims.rules"):
+                        member = tar.extractfile(tar.getmember(n))
+                        rules = member.read().decode("utf-8") if member else ""
+                        self.assertIn('KERNEL=="udmabuf"', rules)
+                        self.assertIn('TAG+="uaccess"', rules)
+                    elif n.endswith("modules-load.d/reims.conf"):
+                        member = tar.extractfile(tar.getmember(n))
+                        mods = member.read().decode("utf-8") if member else ""
+                        self.assertIn("udmabuf", mods)
+                        # kvm_intel + kvm_amd juntos fazem systemd-modules-load falhar
+                        mod_lines = [l.strip() for l in mods.splitlines() if l.strip() and not l.strip().startswith("#")]
+                        self.assertNotIn("kvm_intel", mod_lines)
+                        self.assertNotIn("kvm_amd", mod_lines)
+                    elif n.endswith("usr/bin/reims-firstboot-setup"):
+                        member = tar.extractfile(tar.getmember(n))
+                        fb = member.read().decode("utf-8") if member else ""
+                        self.assertIn("modprobe udmabuf", fb)
+                        self.assertIn("reims-ctl-env-setup", fb)
+                        # Setup must run as the user, never as root on a user HOME.
+                        self.assertIn("runuser -u", fb)
+                        self.assertIn("for g in kvm render video", fb)
+                        self.assertNotIn("usermod -aG kvm,render,video", fb)
+                        # Root chown must be gated by a realpath check.
+                        self.assertIn("realpath -e", fb)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl_tar = Path(tmp) / "control.tar.gz"
+            ctrl_tar.write_bytes(members["control.tar.gz"])
+            with tarfile.open(ctrl_tar, "r:gz") as tar:
+                postinst_member = next(m for m in tar.getmembers() if m.name.endswith("postinst"))
+                postinst = tar.extractfile(postinst_member).read().decode("utf-8")
+                self.assertIn('for g in kvm render video', postinst)
+                self.assertIn('usermod -aG "${g}" "${u}"', postinst)
+                self.assertNotIn("usermod -aG kvm,render,video", postinst)
+                self.assertIn("modprobe udmabuf", postinst)
+                self.assertLess(postinst.index("modprobe udmabuf"), postinst.index("udevadm trigger"))
 
     def test_build_gui_package(self):
         cmd = [str(self.scripts_dir / "build_gui_deb.sh")]

@@ -185,6 +185,68 @@ class TestMainWindow(unittest.TestCase):
         if hasattr(dlg, "close"):
             dlg.close()
 
+    def test_doctor_warning_formats_failing_items_and_deduplicates(self):
+        from unittest import mock
+        from reims_gui.core.models import DoctorHealth
+        _ensure_qapp()
+
+        client = ReimsCtlClient(mock=True)
+        window = MainWindow(client=client)
+
+        bad_health = DoctorHealth(
+            kvm_ok=True,
+            udmabuf_ok=False,
+            udmabuf_details="/dev/udmabuf: not openable",
+            vulkan_ok=True,
+            qemu_ok=True,
+            all_ok=False,
+        )
+        msg = window._format_doctor_warning(bad_health)
+        self.assertIn("/dev/udmabuf: not openable", msg)
+        self.assertIn("udmabuf", msg)
+
+        with mock.patch.dict("os.environ", {"REIMS_GUI_TEST_MODE": ""}, clear=False), \
+             mock.patch("reims_gui.ui.main_window.QT_BACKEND", "PySide6"), \
+             mock.patch("reims_gui.ui.main_window.QTimer.singleShot") as timer_mock:
+            window._maybe_warn_doctor_health(bad_health)
+            window._maybe_warn_doctor_health(bad_health)
+            self.assertEqual(timer_mock.call_count, 1)
+
+            good_health = DoctorHealth(all_ok=True)
+            window._maybe_warn_doctor_health(good_health)
+            self.assertIsNone(window._warned_doctor_issues)
+
+            window._maybe_warn_doctor_health(bad_health)
+            self.assertEqual(timer_mock.call_count, 2)
+
+        if hasattr(window, "close"):
+            window.close()
+
+    def test_start_vm_warns_and_blocks_when_doctor_fails(self):
+        from unittest import mock
+        from reims_gui.core.models import DoctorHealth
+        _ensure_qapp()
+
+        client = ReimsCtlClient(mock=True)
+        window = MainWindow(client=client)
+        window._last_health = DoctorHealth(
+            kvm_ok=True,
+            udmabuf_ok=False,
+            udmabuf_details="/dev/udmabuf: not openable",
+            vulkan_ok=True,
+            qemu_ok=True,
+            all_ok=False,
+        )
+
+        with mock.patch.object(window, "_show_doctor_warning") as warn_mock, \
+             mock.patch.object(client, "start_vm") as start_mock:
+            window._handle_start_vm("macOS-Sequoia-Test")
+            warn_mock.assert_called_once_with(window._last_health)
+            start_mock.assert_not_called()
+
+        if hasattr(window, "close"):
+            window.close()
+
 
 if __name__ == "__main__":
     unittest.main()
