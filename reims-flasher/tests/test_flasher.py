@@ -280,19 +280,21 @@ def test_worker_progress_errors_are_not_fatal(tmp_path: Path) -> None:
     iso_path.write_bytes(b"WORKER-PROGRESS-LOCKED" * 16)
     target_dev = tmp_path / "target.img"
     target_dev.write_bytes(b"\x00" * 4096)
-    locked_dir = tmp_path / "locked"
-    locked_dir.mkdir(mode=0o500)
+    # Um arquivo no lugar do diretório faz a escrita falhar em qualquer SO
+    # (permissões de diretório não bloqueiam nada no Windows).
+    blocked_parent = tmp_path / "not-a-dir"
+    blocked_parent.write_text("", encoding="utf-8")
 
     rc = worker.main(
         [
             *_worker_argv(iso_path, target_dev),
             "--progress-file",
-            str(locked_dir / "progress.json"),
+            str(blocked_parent / "progress.json"),
         ]
     )
 
     assert rc == 0
-    assert not (locked_dir / "progress.json").exists()
+    assert not (blocked_parent / "progress.json").exists()
 
 
 def test_worker_reports_result_on_stdout(
