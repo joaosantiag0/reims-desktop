@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Fri, 04 Dec 2026 01:31:51 UTC
+Date: Fri, 04 Dec 2026 02:10:33 UTC
 MD5Sum:
- f2e4746067e16127776a369266d7f8a5 2324 main/binary-amd64/Packages
- a5736efe11230e004e7f3b471a210fa8 1079 main/binary-amd64/Packages.gz
- f2e4746067e16127776a369266d7f8a5 2324 main/binary-all/Packages
- a5736efe11230e004e7f3b471a210fa8 1079 main/binary-all/Packages.gz
+ bf0fc21090b19497c3d5ffdca43c77b4 2324 main/binary-amd64/Packages
+ 53478f0d68a99029286ab46fd9880711 1075 main/binary-amd64/Packages.gz
+ bf0fc21090b19497c3d5ffdca43c77b4 2324 main/binary-all/Packages
+ 53478f0d68a99029286ab46fd9880711 1075 main/binary-all/Packages.gz
 SHA256:
- 5b4e7b1a34e27f8addbf8daac1cad9f37bbd6815e41cab8132d9fba04c11c1bc 2324 main/binary-amd64/Packages
- 05e91df2037267f39760fb228801396469b72ee4a5ff6c7f822479d7e9a89a9b 1079 main/binary-amd64/Packages.gz
- 5b4e7b1a34e27f8addbf8daac1cad9f37bbd6815e41cab8132d9fba04c11c1bc 2324 main/binary-all/Packages
- 05e91df2037267f39760fb228801396469b72ee4a5ff6c7f822479d7e9a89a9b 1079 main/binary-all/Packages.gz
+ 5bcd19e07aff8661ef3df1cd0d23933d988b78995d60818162642a8962d7ff23 2324 main/binary-amd64/Packages
+ 122f8ae5d6a7c9d3fa9aaf56a5f9b369a17a2058731f3a21e427cbf12d11f922 1075 main/binary-amd64/Packages.gz
+ 5bcd19e07aff8661ef3df1cd0d23933d988b78995d60818162642a8962d7ff23 2324 main/binary-all/Packages
+ 122f8ae5d6a7c9d3fa9aaf56a5f9b369a17a2058731f3a21e427cbf12d11f922 1075 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsSGAcACgkQ3iA/ySEd
-mNX6khAAidtVsBQ1vaVzbxbCZEngo3AWcDe+KOTIz5ecfhwAb8CCeaYQdFxRPuBD
-F50pwwG/3Z4byYMwy27QTQyw3WkZCscoHsJBwwStHvOJCwLmeOWfqC1Mv4ezRloV
-0gnzbcjuRJQ+hgHiw7CJ4rSIeNzuDhTnuT+POaFVj6rzNlob52a1ig/Xmr9bcs17
-bBo+3vcKQV+Dm6YgzBiYXviYf7vU/0W3wTVKVZXuWX8JFXbXrlzUr9VPpwH3Gyqz
-Pc/8WLcwakd90Qt08KV7+Iw3CSvhRcvNfGILrb8SONFgol2EcCmSA3/9PNgbH4zX
-nEqb5Xna/8J/fgjIUOUgde0/tPiHD7zzNokFc6MUkKtCVxfgmag4gfVzgwqTxEmo
-sXZizP8OFc1H7smX05Tzn+P4c5SneuAVE4XQUqBT0EQHLV3hkTkfrOPQPJV+/ggH
-Bb351l7ZKrGE/urHypsJYD2wD7pojZaJjm+AlNKpn0Rk7wBVBHQqNfwQIuSlcDaB
-WRrGeH9lzROVa7BsrhVP/uh/XZ3sx1TZMHEM4UkPKdRJY3vPCrIA8r0is7sfdiAY
-08Yr7cpXd0AC2HT6/I9SsD2hC70BltgEoTFxiNJnFiYYCJRtWv+AZQGwhQg0KPw2
-22pWLgJnoeYfIs+CiW2mmIpuNn/0EOyzU2D3KRtAsMnhdTOeeI4=
-=U85/
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsSIRoACgkQ3iA/ySEd
+mNVDnw/+IDrCRE76ocPlDU3RxXNQtOxigE0tO3oWdl1Yrzi7UNZziX/EKS1Bln1I
+9UNuITYAomJsFb09Mi9zo255M/NVNZTCK9nA2b4M/xc72KPjQTI3a2jmIdXRu2Sm
+pVrOHTZhvC3zendH9ogVugNNoy4yytDy7ZvlFROz24QH4OBisXnonhlmTcJ0092y
+iaI8DKhaVh13DZcZ13BkVlBq3JuHvsQbWe1iZOypAqonNrKK3jKp8RpSMslw4nYs
+RkB+kiWGojKq6anj3B88NttO3QyzSr7fPrvA7ghcF6+Y6OrA55MnxINwTFUcevAB
+ELG4WV4531QrrQBTlQ4AsOyPJyGOq1ykC6tZO3ynC+C+hBCVwoC8+a0I76cgPVL0
+qZiGqWoShKp45xqxDyKfXAYTMqWMdwd6q02QNerq1NseL8yFM2KHzIPUhXfQN6HT
+hVOOeym+vsBwU7+/hQcyMQ4dJE8NGTEy2uWHofvoQPaZOe/mmC4cRciFjbno5dwI
+A6YwLN2vLRwHQvLI0U0KSEyzIeRjlJ6oKxAY1xqa3R9qvCF+XAsrhBaxJBj+rgeF
+Z7FaCvdzjTOfUo50jTslusjCV+e4yiKPTJ+GXkJsdE6WP8RTJLOMoSb9ELkrVvld
+ff1N+pHAqj1PrLmz5J882PJWj46hqVb2fo+0/278qRlrbnpxhQo=
+=aPkZ
 -----END PGP SIGNATURE-----
