@@ -30,7 +30,9 @@ REIMS_VERSION="${REIMS_VERSION#v}"
 
 INPUT_ISO="${1:-}"
 OUTPUT_ISO="${2:-}"
-LIMIT_BYTES=2147483648  # 2 GiB (limite por asset no GitHub Releases)
+# Limite de asset do GitHub Releases. Publicando na VPS (site de downloads) o
+# limite não se aplica: rode com MAX_ISO_BYTES=0 para desativar a checagem.
+LIMIT_BYTES="${MAX_ISO_BYTES:-2147483648}"  # 2 GiB (limite por asset no GitHub)
 
 die() { echo "ERRO: $*" >&2; exit 1; }
 
@@ -141,8 +143,8 @@ xorriso -as mkisofs \
 
 SIZE=$(stat -c %s "${OUTPUT_ISO}")
 echo "==> ISO: ${OUTPUT_ISO} (${SIZE} bytes)"
-if [[ "${SIZE}" -ge "${LIMIT_BYTES}" ]]; then
-    die "ISO acima de 2 GiB (${SIZE}); remova mais conteúdo antes de publicar"
+if [[ "${LIMIT_BYTES}" -gt 0 && "${SIZE}" -ge "${LIMIT_BYTES}" ]]; then
+    die "ISO acima de $(( LIMIT_BYTES / 1024 / 1024 )) MiB (${SIZE} bytes). Remova mais conteúdo, publique na VPS (MAX_ISO_BYTES=0) ou aumente MAX_ISO_BYTES."
 fi
 sha256sum "${OUTPUT_ISO}"
 echo "==> Pronto."

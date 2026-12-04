@@ -50,6 +50,8 @@ class IsoRelease:
     sha256_url: Optional[str] = None
     expected_sha256: Optional[str] = None
     published_at: str = ""
+    # "minimal" | "lubuntu" (vazio = inferir pelo nome do asset)
+    flavor: str = ""
 
     @property
     def human_size(self) -> str:

@@ -93,8 +93,9 @@ jobs:
           ssh "${VPS_USER}@${VPS_HOST}" "$mkdir_cmd"
           scp deploy/iso-site/docker-compose.yml deploy/iso-site/nginx.conf \
             "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
-          scp deploy/scripts/sync-isos.sh "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
-          chmod_cmd="chmod +x \"${APP_DIR}/sync-isos.sh\""
+          scp deploy/scripts/sync-isos.sh deploy/scripts/render-iso-site.sh \
+            "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
+          chmod_cmd="chmod +x \"${APP_DIR}/sync-isos.sh\" \"${APP_DIR}/render-iso-site.sh\""
           ssh "${VPS_USER}@${VPS_HOST}" "$chmod_cmd"
           # docker compose lê este .env na VPS (porta local usada só para debug).
           write_env_cmd="cat > \"${APP_DIR}/.env\""
@@ -106,6 +107,9 @@ jobs:
           # shellcheck shell=bash disable=SC2029
           up_cmd="cd \"${APP_DIR}\" && docker compose up -d --remove-orphans"
           ssh "${VPS_USER}@${VPS_HOST}" "$up_cmd"
+          # O nginx.conf é bind-mount: recarrega para valer a versão recém-copiada.
+          reload_cmd="cd \"${APP_DIR}\" && docker compose exec -T isos nginx -s reload"
+          ssh "${VPS_USER}@${VPS_HOST}" "$reload_cmd"
 
       - name: Sync the latest ISOs
         run: |

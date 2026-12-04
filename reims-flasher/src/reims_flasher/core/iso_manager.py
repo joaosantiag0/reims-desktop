@@ -8,15 +8,19 @@ import os
 import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from reims_flasher.core.models import FlashProgress, FlashStage, IsoRelease
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_GITHUB_REPO = "joaosantiag0/reims-desktop"
+# Site próprio (nginx + Traefik): serve as ISOs que não cabem no limite de 2 GiB
+# por asset do GitHub Releases, como o remaster do Lubuntu.
+DEFAULT_ISO_SITE_URL = "https://reims-desktop.stageapps.com.br"
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 # GitHub's unauthenticated API allows 60 requests/hour per IP; a fresh cache keeps
@@ -27,6 +31,11 @@ RELEASES_CACHE_TTL_SECONDS = 60 * 60
 def _default_cache_file() -> Path:
     base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
     return base / "reims-flasher" / "releases.json"
+
+
+def _default_manifest_cache_file() -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "reims-flasher" / "site-manifest.json"
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -46,14 +55,46 @@ def _ssl_context() -> ssl.SSLContext:
 class IsoManager:
     """Manages fetching, downloading, and verifying ISO images."""
 
-    def __init__(self, repo: Optional[str] = None, cache_file: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        repo: Optional[str] = None,
+        cache_file: Optional[Path] = None,
+        site_url: Optional[str] = None,
+        manifest_cache_file: Optional[Path] = None,
+    ) -> None:
         self.repo = repo or os.environ.get("REIMS_GITHUB_REPO", DEFAULT_GITHUB_REPO)
         self.cache_file = cache_file or _default_cache_file()
+        self.site_url = (
+            site_url if site_url is not None else os.environ.get("REIMS_ISO_SITE_URL", DEFAULT_ISO_SITE_URL)
+        ).rstrip("/")
+        self.manifest_cache_file = manifest_cache_file or _default_manifest_cache_file()
         self.ssl_context = _ssl_context()
         # True when the last fetch had to use the on-disk cache; lets the UI say so.
         self.last_fetch_from_cache = False
+        # True when the GitHub list came from cache AND the site complemented it.
+        self.last_site_from_cache = False
 
     def fetch_releases(
+        self,
+        timeout: float = 10.0,
+        force_refresh: bool = False,
+    ) -> List[IsoRelease]:
+        """Fetch available ISOs from GitHub Releases plus the Reims download site.
+
+        GitHub is the primary list (cached on disk); the site's manifest adds the
+        ISOs that cannot live in Releases (Lubuntu remaster, > 2 GiB) and is
+        merged without duplicating a version already returned by GitHub. A site
+        failure never hides the GitHub results.
+        """
+        github = self._fetch_github_releases(timeout=timeout, force_refresh=force_refresh)
+        try:
+            site = self.fetch_manifest(timeout=timeout, force_refresh=force_refresh)
+        except Exception as exc:  # site fora do ar não pode esconder as ISOs do GitHub
+            logger.warning("Could not fetch %s/manifest.json: %s", self.site_url, exc)
+            return github
+        return self.merge_releases(github, site)
+
+    def _fetch_github_releases(
         self,
         timeout: float = 10.0,
         force_refresh: bool = False,
@@ -162,6 +203,149 @@ class IsoManager:
             os.replace(tmp_file, self.cache_file)
         except OSError as exc:
             logger.warning("Could not write releases cache %s: %s", self.cache_file, exc)
+
+    def fetch_manifest(
+        self,
+        timeout: float = 10.0,
+        force_refresh: bool = False,
+    ) -> List[IsoRelease]:
+        """Fetch the ISO catalog from the Reims download site (manifest.json).
+
+        The manifest lists every ISO the site serves, including the ones too big
+        for a GitHub Release asset. A stale on-disk copy is used when the site is
+        unreachable, and the caller decides what to do with failures.
+        """
+        if not force_refresh:
+            cached = self._read_manifest_cache(max_age=RELEASES_CACHE_TTL_SECONDS)
+            if cached is not None:
+                self.last_site_from_cache = True
+                return self.parse_manifest_json(cached, base_url=self.site_url)
+
+        url = f"{self.site_url}/manifest.json"
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "reims-flasher/0.1.0", "Cache-Control": "no-cache"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            cached = self._read_manifest_cache()
+            if cached is not None:
+                logger.warning("Serving cached site manifest after failure (%s)", url)
+                self.last_site_from_cache = True
+                return self.parse_manifest_json(cached, base_url=self.site_url)
+            raise
+
+        self._write_manifest_cache(payload)
+        self.last_site_from_cache = False
+        return self.parse_manifest_json(payload, base_url=self.site_url)
+
+    @staticmethod
+    def parse_manifest_json(payload: Any, base_url: str = "") -> List[IsoRelease]:
+        """Parse the ISO site manifest ({"generated_at": ..., "isos": [...]})."""
+        if not isinstance(payload, dict):
+            return []
+        items = payload.get("isos")
+        if not isinstance(items, list):
+            return []
+
+        releases: List[IsoRelease] = []
+        base = base_url.rstrip("/") + "/" if base_url else ""
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            asset_name = str(item.get("name") or "")
+            url = str(item.get("url") or "")
+            if not asset_name.lower().endswith((".iso", ".img")) or not url:
+                continue
+            if base:
+                url = urllib.parse.urljoin(base, url)
+
+            sha = str(item.get("sha256") or "").strip().lower()
+            expected_sha = sha if IsoManager.parse_sha256_text(sha) else None
+            try:
+                size_bytes = int(item.get("size") or 0)
+            except (TypeError, ValueError):
+                size_bytes = 0
+
+            version = str(item.get("version") or "")
+            releases.append(
+                IsoRelease(
+                    tag_name=version,
+                    name=str(item.get("label") or version or asset_name),
+                    asset_name=asset_name,
+                    download_url=url,
+                    size_bytes=size_bytes,
+                    expected_sha256=expected_sha,
+                    published_at=str(item.get("published_at") or ""),
+                    flavor=str(item.get("flavor") or ""),
+                )
+            )
+        return releases
+
+    @staticmethod
+    def _release_key(release: IsoRelease) -> tuple[str, str]:
+        """Version + flavor, so the same release from two sources dedupes."""
+        version = release.tag_name.strip().lower()
+        if version.startswith("v"):
+            version = version[1:]
+        flavor = release.flavor.lower() or (
+            "lubuntu" if "lubuntu" in release.asset_name.lower() else "minimal"
+        )
+        return version, flavor
+
+    @classmethod
+    def merge_releases(
+        cls, primary: Iterable[IsoRelease], extra: Iterable[IsoRelease]
+    ) -> List[IsoRelease]:
+        """Append the site ISOs that GitHub didn't already offer (same version+flavor)."""
+        merged = list(primary)
+        seen = {cls._release_key(release) for release in merged}
+        for release in extra:
+            key = cls._release_key(release)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(release)
+        merged.sort(key=lambda release: release.published_at, reverse=True)
+        return merged
+
+    def _read_manifest_cache(self, max_age: Optional[float] = None) -> Optional[Any]:
+        try:
+            data = json.loads(self.manifest_cache_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict) or data.get("site_url") != self.site_url:
+            return None
+        payload = data.get("manifest")
+        fetched_at = data.get("fetched_at")
+        if not isinstance(payload, dict) or not isinstance(fetched_at, (int, float)):
+            return None
+        if max_age is not None and time.time() - float(fetched_at) > max_age:
+            return None
+        return payload
+
+    def _write_manifest_cache(self, payload: Any) -> None:
+        if not isinstance(payload, dict):
+            return
+        try:
+            self.manifest_cache_file.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = self.manifest_cache_file.with_suffix(".tmp")
+            tmp_file.write_text(
+                json.dumps(
+                    {
+                        "site_url": self.site_url,
+                        "fetched_at": int(time.time()),
+                        "manifest": payload,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            os.replace(tmp_file, self.manifest_cache_file)
+        except OSError as exc:
+            logger.warning(
+                "Could not write site manifest cache %s: %s", self.manifest_cache_file, exc
+            )
 
     @staticmethod
     def parse_releases_json(payload: Any) -> List[IsoRelease]:
