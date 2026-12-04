@@ -423,6 +423,19 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertIn("--pid", watch_cmd)
         self.assertEqual(watch_cmd[watch_cmd.index("--pid") + 1], "4242")
 
+    def test_ensure_upstream_qemu_links_runs_setup_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch("os.access", return_value=True), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/reims-ctl-env-setup"])
+
     def test_build_upstream_create_cmd_extended_flags(self):
         req = NewVmRequest(
             name="Tahoe-Pro",

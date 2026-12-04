@@ -6,16 +6,26 @@ if ! getent group kvm >/dev/null 2>&1; then
     groupadd -r kvm
 fi
 
-# Tenta recarregar regras udev se udevadm estiver presente
-if command -v udevadm >/dev/null 2>&1; then
-    udevadm control --reload-rules || true
-    udevadm trigger || true
+# Adiciona usuários humanos existentes aos grupos kvm, render e video
+# (cobre upgrades ou instalações em que o instalador não aplicou os grupos).
+if command -v usermod >/dev/null 2>&1; then
+    for u in $(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 }' /etc/passwd); do
+        usermod -aG kvm,render,video "$u" >/dev/null 2>&1 || true
+    done
 fi
 
-# Tenta carregar o módulo udmabuf imediatamente se estiver em host físico
+# Carrega os módulos kvm e udmabuf antes de disparar o udev para que
+# /dev/udmabuf já exista ao aplicar as regras 99-reims.rules (GROUP=kvm, uaccess).
 if command -v modprobe >/dev/null 2>&1; then
-    modprobe udmabuf || true
     modprobe kvm || true
+    modprobe udmabuf || true
+fi
+
+# Recarrega regras udev e aplica permissões em /dev/kvm e /dev/udmabuf
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=misc --sysname-match=kvm --sysname-match=udmabuf || true
+    udevadm trigger || true
 fi
 
 # Aplica tema do seletor de boot GRUB se a ferramenta estiver presente

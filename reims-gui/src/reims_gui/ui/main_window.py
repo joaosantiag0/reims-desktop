@@ -74,6 +74,8 @@ class MainWindow(QMainWindow):
         self._active_vm_name: Optional[str] = None
         self._starting_vm_name: Optional[str] = None
         self._start_worker: Optional["VmStartWorker"] = None
+        self._last_health: Optional[DoctorHealth] = None
+        self._warned_doctor_issues: Optional[tuple] = None
         # Background desktop-restore guard: avoids stacking restore threads.
         self._desktop_check_running = False
         # Whether the "restore desktop" button should be showing (plain bool).
@@ -206,7 +208,9 @@ class MainWindow(QMainWindow):
     def refresh_data(self):
         # 1. Update Doctor Health
         health = self.client.run_doctor()
+        self._last_health = health
         self.doctor_bar.update_health(health)
+        self._maybe_warn_doctor_health(health)
 
         # 2. Update host CPU/RAM charts
         try:
@@ -328,10 +332,60 @@ class MainWindow(QMainWindow):
             if self._starting_vm_name == vm.name:
                 card.set_starting(True)
 
+    @staticmethod
+    def _failing_doctor_items(health: DoctorHealth) -> List[tuple]:
+        """Return (key, detail) pairs for every failing host diagnostic item."""
+        checks = [
+            ("kvm", health.kvm_ok, health.kvm_details),
+            ("udmabuf", health.udmabuf_ok, health.udmabuf_details),
+            ("vulkan", health.vulkan_ok, health.vulkan_details),
+            ("qemu", health.qemu_ok, health.qemu_details),
+        ]
+        return [(key, detail) for key, ok, detail in checks if not ok]
+
+    def _format_doctor_warning(self, health: DoctorHealth) -> str:
+        """Build localized warning text listing failing host checks and fix hints."""
+        lines = []
+        for key, detail in self._failing_doctor_items(health):
+            label = t(f"doctor.{key}")
+            hint = t(f"doctor.hint.{key}")
+            entry = f"• {label}"
+            if detail:
+                entry += f" ({detail})"
+            entry += f"\n  {hint}"
+            lines.append(entry)
+        return t("doctor.warning_body", items="\n\n".join(lines))
+
+    def _show_doctor_warning(self, health: DoctorHealth) -> None:
+        """Display a warning dialog explaining that failing ticks must be fixed."""
+        if QT_BACKEND == "MockQt":
+            return
+        QMessageBox.warning(
+            self,
+            t("doctor.warning_title"),
+            self._format_doctor_warning(health),
+        )
+
+    def _maybe_warn_doctor_health(self, health: DoctorHealth) -> None:
+        """Warn once whenever the set of failing host diagnostic items changes."""
+        failing = tuple(key for key, _ in self._failing_doctor_items(health))
+        if not failing:
+            self._warned_doctor_issues = None
+            return
+        if failing == self._warned_doctor_issues:
+            return
+        self._warned_doctor_issues = failing
+        if os.environ.get("REIMS_GUI_TEST_MODE") or QT_BACKEND == "MockQt":
+            return
+        QTimer.singleShot(200, lambda h=health: self._show_doctor_warning(h))
+
     def _handle_start_vm(self, name: str):
         # Guarda: já existe um start em andamento (evita duplo clique / start concorrente).
         if self._starting_vm_name is not None:
             logger.info(f"Ignoring start request for '{name}': '{self._starting_vm_name}' is already starting")
+            return
+        if self._last_health is not None and not self._last_health.all_ok:
+            self._show_doctor_warning(self._last_health)
             return
         self._starting_vm_name = name
         self._apply_starting_state()

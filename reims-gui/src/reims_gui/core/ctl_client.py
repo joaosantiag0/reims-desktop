@@ -743,6 +743,16 @@ class ReimsCtlClient:
             )
         return vms
 
+    def _ensure_upstream_qemu_links(self) -> None:
+        """Ensure ~/.local/share/reims-ctl/qemu/current/bin/ symlinks exist."""
+        qemu_link = Path.home() / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64"
+        setup_bin = "/usr/bin/reims-ctl-env-setup"
+        if not qemu_link.exists() and os.path.isfile(setup_bin) and os.access(setup_bin, os.X_OK):
+            try:
+                subprocess.run([setup_bin], capture_output=True, text=True, timeout=5)
+            except Exception as e:
+                logger.warning("Failed to run reims-ctl-env-setup: %s", e)
+
     def start_vm(self, name: str) -> bool:
         if self.mock:
             for vm in self._mock_vms:
@@ -757,6 +767,8 @@ class ReimsCtlClient:
             env = dict(os.environ)
             if "DISPLAY" not in env or not env["DISPLAY"]:
                 env["DISPLAY"] = ":0"
+            if self.backend == "upstream":
+                self._ensure_upstream_qemu_links()
             # VM mode: free CPU/RAM for the guest before the VM window opens
             # (idempotent no-op when REIMS_VM_MODE=off or nothing to suspend).
             suspend_desktop_for_vm()
@@ -765,16 +777,28 @@ class ReimsCtlClient:
                 # so wrapping it with `wrap` would resume the desktop immediately.
                 # Instead, start QEMU and spawn `watch-pid` to restore the desktop
                 # when QEMU actually exits.
-                proc = subprocess.Popen(
-                    [self.binary_path, "start", name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env=env,
-                    start_new_session=True,
-                )
+                vm_dir_path = Path.home() / ".local" / "share" / "reims-ctl" / "vms" / name
+                log_path = vm_dir_path / "start.log" if vm_dir_path.is_dir() else None
+                log_fh = open(log_path, "w", encoding="utf-8") if log_path else None
+                try:
+                    proc = subprocess.Popen(
+                        [self.binary_path, "start", name],
+                        stdout=log_fh if log_fh else subprocess.DEVNULL,
+                        stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
+                        env=env,
+                        start_new_session=True,
+                    )
+                finally:
+                    if log_fh:
+                        log_fh.close()
                 try:
                     code = proc.wait(timeout=10)
                     started = code == 0
+                    if not started:
+                        err_detail = ""
+                        if log_path and log_path.is_file():
+                            err_detail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+                        logger.error("reims-ctl start %s failed (rc=%s): %s", name, code, err_detail)
                 except subprocess.TimeoutExpired:
                     # Still attached: the VM window is running, so this is success.
                     started = True

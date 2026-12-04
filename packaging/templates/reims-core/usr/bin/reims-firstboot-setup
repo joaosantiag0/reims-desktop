@@ -22,6 +22,21 @@ mkdir -p "${FLAG_DIR}"
 
 command -v dpkg >/dev/null 2>&1 || { log "dpkg não disponível; abortando."; exit 1; }
 
+# 0. Garante módulos kvm/udmabuf, regras udev e grupos de usuários humanos
+if command -v modprobe >/dev/null 2>&1; then
+    modprobe kvm || true
+    modprobe udmabuf || true
+fi
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=misc --sysname-match=kvm --sysname-match=udmabuf || true
+fi
+if command -v usermod >/dev/null 2>&1; then
+    for u in $(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 }' /etc/passwd); do
+        usermod -aG kvm,render,video "$u" >/dev/null 2>&1 || true
+    done
+fi
+
 # 1. Rede: espera até 60s por uma conexão (ethernet ou Wi-Fi já configurado)
 net_connected() {
     command -v nmcli >/dev/null 2>&1 || return 0
@@ -60,6 +75,17 @@ log "Sincronizando o apt (reims-core, reims-gui, reims-web e sistema) ..."
 apt-get update
 apt-get install -y reims-core reims-gui reims-web || true
 apt-get upgrade -y || true
+
+# Cria symlinks de QEMU em ~/.local/share/reims-ctl/qemu/current/bin/ para cada
+# usuário humano imediatamente, sem exigir logout/login após o firstboot.
+if [[ -x /usr/bin/reims-ctl-env-setup ]]; then
+    while IFS=: read -r uname _ uid _ _ uhome _; do
+        if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 && -d "${uhome}" ]]; then
+            HOME="${uhome}" /usr/bin/reims-ctl-env-setup || true
+            chown -R "${uid}:$(id -g "${uname}" 2>/dev/null || echo "${uid}")" "${uhome}/.local/share/reims-ctl" 2>/dev/null || true
+        fi
+    done < /etc/passwd
+fi
 
 rm -f "${TMP_DEB}"
 touch "${FLAG_FILE}"
