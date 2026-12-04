@@ -588,6 +588,8 @@ class ReimsCtlClient:
 
         health = DoctorHealth()
         try:
+            if self.backend == "upstream":
+                self._ensure_upstream_qemu_links()
             res = subprocess.run([self.binary_path, "doctor"], capture_output=True, text=True, timeout=10)
             output = res.stdout + res.stderr
             if self.backend == "upstream":
@@ -745,9 +747,10 @@ class ReimsCtlClient:
 
     def _ensure_upstream_qemu_links(self) -> None:
         """Ensure ~/.local/share/reims-ctl/qemu/current/bin/ symlinks exist."""
-        qemu_link = Path.home() / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64"
+        bin_dir = Path.home() / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin"
+        has_qemu = any((bin_dir / b).exists() for b in ("qemu-system-x86_64", "qemu-system-aarch64"))
         setup_bin = "/usr/bin/reims-ctl-env-setup"
-        if not qemu_link.exists() and os.path.isfile(setup_bin) and os.access(setup_bin, os.X_OK):
+        if not has_qemu and os.path.isfile(setup_bin) and os.access(setup_bin, os.X_OK):
             try:
                 subprocess.run([setup_bin], capture_output=True, text=True, timeout=5)
             except Exception as e:

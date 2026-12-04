@@ -85,6 +85,9 @@ if [[ -x /usr/bin/reims-ctl-env-setup ]]; then
             chown -R "${uid}:$(id -g "${uname}" 2>/dev/null || echo "${uid}")" "${uhome}/.local/share/reims-ctl" 2>/dev/null || true
         fi
     done < /etc/passwd
+    if [[ -d /var/lib/reims-ctl ]]; then
+        HOME=/var/lib/reims-ctl /usr/bin/reims-ctl-env-setup || true
+    fi
 fi
 
 rm -f "${TMP_DEB}"
