@@ -65,6 +65,13 @@ Os `workflow_dispatch` só funcionam com o arquivo na branch padrão (`main`);
 `workflow_run` também faz checkout da default branch. Enquanto o merge
 `development → main` não acontece, os deploys automáticos não rodam.
 
+## Página de download
+
+`GET https://reims-desktop.stageapps.com.br/` devolve o `index.html` gerado pelo
+`render-iso-site.sh`: uma página estática com as ISOs mais recentes, tamanho,
+versão, checksum e links para as Releases do GitHub — o caminho mais simples
+para quem só quer baixar a ISO sem usar o flasher.
+
 ## Manifest
 
 `GET https://reims-desktop.stageapps.com.br/manifest.json`
