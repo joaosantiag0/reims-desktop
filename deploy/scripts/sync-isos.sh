@@ -6,6 +6,10 @@
 # Roda na VPS: baixa direto do GitHub (sem passar pelo runner) e mantém apenas
 # as N ISOs mais novas, regenerando index.html e manifest.json.
 #
+# As releases do projeto usam o MESMO nome de asset (reims-os-24.04-amd64.iso)
+# em todas as tags, então cada arquivo é salvo como
+# "<nome>-<tag>.iso" (ex.: reims-os-24.04-amd64-v0.2.0.iso) para não colidir.
+#
 # Uso: sync-isos.sh <owner/repo> <diretorio> [manter]
 # Requer: curl, jq, sha256sum.
 # ==============================================================================
@@ -16,7 +20,7 @@ DEST="${2:?uso: sync-isos.sh <owner/repo> <diretorio> [manter]}"
 KEEP="${3:-5}"
 
 command -v curl >/dev/null || { echo "ERRO: curl ausente" >&2; exit 1; }
-command -v jq >/dev/null || { echo "ERRO: jq ausente" >&2; exit 1; }
+command -v jq >/dev/null || { echo "ERRO: jq ausente (apt-get install -y jq)" >&2; exit 1; }
 
 mkdir -p "${DEST}"
 WORK="$(mktemp -d)"
@@ -52,28 +56,41 @@ if [ ! -s "${WORK}/keep.tsv" ]; then
     exit 1
 fi
 
+# Nome local único por versão: reims-os-24.04-amd64-v0.2.0.iso
+local_name() { printf '%s-%s.iso' "${1%.iso}" "${2}"; }
+
+: > "${WORK}/keep_names"
 echo "==> ISOs a manter (${KEEP} mais recentes):"
-cut -f2,3 "${WORK}/keep.tsv" | sed 's/^/    /'
+while IFS=$'\t' read -r _published tag name _url _size _sha; do
+    lname="$(local_name "${name}" "${tag}")"
+    echo "${lname}" >> "${WORK}/keep_names"
+    printf '    %s\n' "${lname}"
+done < "${WORK}/keep.tsv"
 
 # Baixa o que falta (ou cujo tamanho diverge) e garante o .sha256.
 while IFS=$'\t' read -r _published tag name url size sha_url; do
-    target="${DEST}/${name}"
+    lname="$(local_name "${name}" "${tag}")"
+    target="${DEST}/${lname}"
     if [ -f "${target}" ] && [ "$(stat -c %s "${target}")" = "${size}" ]; then
-        echo "    = ${name} (já presente)"
+        echo "    = ${lname} (já presente)"
     else
-        echo "    ↓ ${name}"
+        echo "    ↓ ${lname}"
         curl -fL --retry 3 --retry-delay 2 -H "User-Agent: reims-iso-site" \
             -o "${target}.part" "${url}"
         mv -f "${target}.part" "${target}"
     fi
     chmod 0644 "${target}"
 
-    sidecar="${DEST}/${name}.sha256"
+    sidecar="${DEST}/${lname}.sha256"
     if [ -n "${sha_url}" ]; then
-        curl -fsSL --retry 3 -H "User-Agent: reims-iso-site" -o "${sidecar}" "${sha_url}" || true
+        raw="${WORK}/sidecar"
+        if curl -fsSL --retry 3 -H "User-Agent: reims-iso-site" -o "${raw}" "${sha_url}"; then
+            hash=$(tr -s ' \t' '\n' < "${raw}" | grep -Eim1 '^[0-9a-f]{64}$' || true)
+            [ -n "${hash}" ] && printf '%s  %s\n' "${hash}" "${lname}" > "${sidecar}"
+        fi
     fi
     if [ ! -s "${sidecar}" ]; then
-        ( cd "${DEST}" && sha256sum "${name}" > "${name}.sha256" )
+        ( cd "${DEST}" && sha256sum "${lname}" > "${lname}.sha256" )
     fi
     chmod 0644 "${sidecar}"
 done < "${WORK}/keep.tsv"
@@ -82,7 +99,7 @@ done < "${WORK}/keep.tsv"
 echo "==> Removendo versões antigas..."
 while IFS= read -r file; do
     base="$(basename "${file}")"
-    if ! cut -f3 "${WORK}/keep.tsv" | grep -Fxq "${base}"; then
+    if ! grep -Fxq "${base}" "${WORK}/keep_names"; then
         echo "    x ${base}"
         rm -f "${file}"
     fi
@@ -101,12 +118,13 @@ echo "==> Gerando manifest.json..."
     printf '{\n  "generated_at": "%s",\n  "isos": [\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     first=1
     while IFS=$'\t' read -r published tag name url size sha_url; do
-        sha="$(cut -d' ' -f1 "${DEST}/${name}.sha256" 2>/dev/null || true)"
-        [ -n "${sha}" ] || sha="$(sha256sum "${DEST}/${name}" | cut -d' ' -f1)"
+        lname="$(local_name "${name}" "${tag}")"
+        sha="$(cut -d' ' -f1 "${DEST}/${lname}.sha256" 2>/dev/null || true)"
+        [ -n "${sha}" ] || sha="$(sha256sum "${DEST}/${lname}" | cut -d' ' -f1)"
         [ "${first}" = 1 ] || printf ',\n'
         first=0
         printf '    {"name": "%s", "version": "%s", "url": "/%s", "size": %s, "sha256": "%s", "published_at": "%s"}' \
-            "${name}" "${tag}" "${name}" "${size}" "${sha}" "${published}"
+            "${lname}" "${tag}" "${lname}" "${size}" "${sha}" "${published}"
     done < "${WORK}/keep.tsv"
     printf '\n  ]\n}\n'
 } > "${DEST}/manifest.json"
@@ -142,17 +160,18 @@ echo "==> Gerando index.html..."
 <body>
 <header>
   <h1>Reims OS — ISOs</h1>
-  <p class="sub">As 5 versões mais recentes. Baixe ou grave com o Reims USB Flasher.</p>
+  <p class="sub">As versões mais recentes. Baixe ou grave com o Reims USB Flasher.</p>
 </header>
 <main>
 <ul>
 HTML
     while IFS=$'\t' read -r published tag name url size sha_url; do
+        lname="$(local_name "${name}" "${tag}")"
         human="$(awk -v b="${size}" 'BEGIN{printf "%.2f GiB", b/1024/1024/1024}')"
-        sha="$(cut -d' ' -f1 "${DEST}/${name}.sha256" 2>/dev/null || true)"
-        printf '  <li>\n    <a class="file" href="/%s">%s</a>\n' "${name}" "${name}"
+        sha="$(cut -d' ' -f1 "${DEST}/${lname}.sha256" 2>/dev/null || true)"
+        printf '  <li>\n    <a class="file" href="/%s">%s</a>\n' "${lname}" "${lname}"
         printf '    <div class="meta">%s · %s · %s</div>\n' "${tag}" "${human}" "${published}"
-        printf '    <div class="meta">sha256 %s · <a class="sha" href="/%s.sha256">checksum</a></div>\n' "${sha}" "${name}"
+        printf '    <div class="meta">sha256 %s · <a class="sha" href="/%s.sha256">checksum</a></div>\n' "${sha}" "${lname}"
         printf '  </li>\n'
     done < "${WORK}/keep.tsv"
     cat <<'HTML'

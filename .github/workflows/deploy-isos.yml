@@ -121,7 +121,7 @@ jobs:
         run: |
           set -euo pipefail
           for i in $(seq 1 12); do
-            CODE=$(curl -s -o /dev/null -w '%{http_code}' "https://${ISO_SITE_DOMAIN}/manifest.json" || echo "000")
+            CODE=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' "https://${ISO_SITE_DOMAIN}/manifest.json" 2>/dev/null) || CODE="000"
             if [ "$CODE" = "200" ]; then
               echo "https://${ISO_SITE_DOMAIN}/manifest.json → HTTP 200"
               curl -fsS "https://${ISO_SITE_DOMAIN}/manifest.json" | jq -r '.isos[] | "  \(.version)  \(.name)  \(.size) bytes"'
