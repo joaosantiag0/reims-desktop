@@ -2,3 +2,9 @@ fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 httpx>=0.27.0
 pytest>=8.0.0
+# fastapi 0.165.x chama opentelemetry._logs.get_logger() passando name/version/
+# provider como argumentos posicionais. A partir da 1.46.0 esses parâmetros
+# viraram keyword-only e o FastAPI quebra na inicialização do app
+# (TypeError: get_logger() takes 1 positional argument but 3 were given),
+# derrubando todos os testes de reims-web no CI. Fixar abaixo da 1.46.0.
+opentelemetry-api>=1.44.0,<1.46.0
