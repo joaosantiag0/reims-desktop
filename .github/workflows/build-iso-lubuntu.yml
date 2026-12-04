@@ -1,13 +1,21 @@
 name: Build Reims Desktop ISO (Lubuntu remaster)
 
-# Publica o ISO do Reims baseado no Lubuntu 24.04 (visual completo) no mesmo
-# release da tag v*. O ISO sai com < 2 GiB para caber no limite de asset do
-# GitHub Releases — é o arquivo que o Reims USB Flasher lista e baixa.
+# Publica o ISO do Reims baseado no Lubuntu 24.04 (visual completo).
+#
+# O ISO remasterizado tem ~2,7 GiB, acima do limite de 2 GiB por asset do GitHub
+# Releases. Por isso ele é servido pelo site de downloads
+# (https://reims-desktop.stageapps.com.br, manifest.json usado pelo flasher) e só
+# é anexado à Release quando couber no limite.
 on:
   push:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Rótulo da versão (padrão: dev-<commit>)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -15,6 +23,15 @@ permissions:
 concurrency:
   group: iso-lubuntu-${{ github.ref }}
   cancel-in-progress: true
+
+env:
+  ISO_SITE_DOMAIN: reims-desktop.stageapps.com.br
+  ISO_NAME: reims-os-lubuntu-24.04-amd64.iso
+  GITHUB_ASSET_LIMIT: "2147483648"
+  VPS_HOST: ${{ secrets.VPS_HOST }}
+  VPS_USER: ${{ secrets.VPS_USER }}
+  VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+  VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
 
 jobs:
   build-iso-lubuntu:
@@ -35,6 +52,20 @@ jobs:
 
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure the tag belongs to main
+        # Produção só sai de tags alcançáveis da main (dispatch em development
+        # continua permitido como validação).
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD; then
+            echo "ERRO: a tag ${GITHUB_REF_NAME} não está na main; recusando publicar." >&2
+            exit 1
+          fi
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -55,7 +86,10 @@ jobs:
             xorriso squashfs-tools grub-pc-bin grub-efi-amd64-bin mtools dosfstools
 
       - name: Build Reims Debian Packages
-        run: ./packaging/scripts/build_all.sh
+        # --mock empacota o reims-vgpu simulado (sem QEMU embutido): o stack real
+        # tem ~1,5 GB. O firstboot do sistema instalado baixa o reims-vgpu real
+        # da Release.
+        run: ./packaging/scripts/build_all.sh --mock
 
       - name: Download Lubuntu 24.04 base ISO
         run: |
@@ -78,30 +112,131 @@ jobs:
         if: always()
         run: sudo rm -rf build/iso-remaster
 
-      - name: Slim and repack (GitHub 2 GiB asset limit)
-        run: sudo ./iso-builder/scripts/slim_iso.sh dist/reims-os-lubuntu-raw.iso dist/reims-os-lubuntu-24.04-amd64.iso
+      - name: Slim and repack
+        env:
+          REIMS_COMMIT: ${{ github.sha }}
+          REIMS_VERSION: ${{ github.ref_name }}
+          # O ISO grande é servido pela VPS (sem limite de 2 GiB do GitHub).
+          MAX_ISO_BYTES: "0"
+        run: |
+          sudo -E ./iso-builder/scripts/slim_iso.sh \
+            dist/reims-os-lubuntu-raw.iso "dist/${ISO_NAME}"
 
       - name: Checksum
         run: |
           cd dist
-          sha256sum reims-os-lubuntu-24.04-amd64.iso > reims-os-lubuntu-24.04-amd64.iso.sha256
-          cat reims-os-lubuntu-24.04-amd64.iso.sha256
-          ls -lh reims-os-lubuntu-24.04-amd64.iso
+          sha256sum "${ISO_NAME}" > "${ISO_NAME}.sha256"
+          cat "${ISO_NAME}.sha256"
+          ls -lh "${ISO_NAME}"
+          echo "size=$(stat -c %s "${ISO_NAME}")" >> "$GITHUB_OUTPUT"
+        id: iso
 
       - name: Upload ISO Artifact
+        # Retenção curta: 2,7 GiB contam na cota de artifacts do repositório.
         uses: actions/upload-artifact@v4
         with:
           name: reims-os-lubuntu-iso
           path: |
-            dist/reims-os-lubuntu-24.04-amd64.iso
-            dist/reims-os-lubuntu-24.04-amd64.iso.sha256
-          retention-days: 7
+            dist/${{ env.ISO_NAME }}
+            dist/${{ env.ISO_NAME }}.sha256
+          retention-days: 1
+
+      - name: Validate publish secrets
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing secrets: ${missing[*]}" >&2
+            echo "Configure em Settings → Secrets and variables → Actions: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_KNOWN_HOSTS" >&2
+            exit 1
+          fi
+
+      - name: Setup SSH for the download site
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'EOF'
+          Host *
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+          sed -i 's/^[[:space:]]*//' ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - name: Publish the ISO to the download site
+        env:
+          VERSION_INPUT: ${{ github.event.inputs.version || '' }}
+        run: |
+          # shellcheck shell=bash disable=SC2029
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF_NAME}"
+          elif [[ -n "${VERSION_INPUT}" ]]; then
+            VERSION="${VERSION_INPUT}"
+          else
+            VERSION="dev-$(git rev-parse --short=7 HEAD)"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Publicando ${ISO_NAME} como ${VERSION} em ${ISO_SITE_DOMAIN}"
+
+          remote="${VPS_USER}@${VPS_HOST}"
+          mkdir_cmd="mkdir -p \"\$HOME/apps/reims-iso/isos/.incoming\""
+          ssh "$remote" "$mkdir_cmd"
+          scp deploy/scripts/render-iso-site.sh deploy/scripts/publish-local-iso.sh \
+            "${remote}:apps/reims-iso/"
+          chmod_cmd="chmod +x \"\$HOME/apps/reims-iso/render-iso-site.sh\" \"\$HOME/apps/reims-iso/publish-local-iso.sh\""
+          ssh "$remote" "$chmod_cmd"
+
+          # rsync retoma o envio se a conexão cair (2,7 GiB).
+          rsync -a --partial --inplace --info=progress2 \
+            "dist/${ISO_NAME}" "dist/${ISO_NAME}.sha256" \
+            "${remote}:apps/reims-iso/isos/.incoming/"
+
+          publish_cmd="REIMS_ISO_DIR=\"\$HOME/apps/reims-iso/isos\" \"\$HOME/apps/reims-iso/publish-local-iso.sh\" \"\$HOME/apps/reims-iso/isos/.incoming/${ISO_NAME}\" '${VERSION}' lubuntu"
+          ssh "$remote" "$publish_cmd"
+
+      - name: Health check the download site
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 12); do
+            if curl -fsS --max-time 20 "https://${ISO_SITE_DOMAIN}/manifest.json" \
+                 | jq -e --arg v "${VERSION}" '.isos[] | select(.flavor == "lubuntu" and .version == $v)' \
+                 >/dev/null 2>&1; then
+              echo "manifest.json lista o Lubuntu ${VERSION}"
+              curl -fsS --max-time 20 "https://${ISO_SITE_DOMAIN}/manifest.json" \
+                | jq -r '.isos[] | "  \(.version)  \(.flavor)  \(.name)  \(.size) bytes"'
+              exit 0
+            fi
+            echo "Aguardando o manifest listar ${VERSION} (${i}/12)..."
+            sleep 10
+          done
+          echo "::warning::O manifest ainda não lista o Lubuntu ${VERSION}"
+
+      - name: Check the GitHub asset limit
+        id: gh_limit
+        run: |
+          set -euo pipefail
+          size="$(stat -c %s "dist/${ISO_NAME}")"
+          if [ "${size}" -lt "${GITHUB_ASSET_LIMIT}" ]; then
+            echo "fits=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "fits=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::ISO com ${size} bytes passa do limite de 2 GiB do GitHub Releases; publicada apenas no site."
+          fi
 
       - name: Attach ISO to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && steps.gh_limit.outputs.fits == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           files: |
-            dist/reims-os-lubuntu-24.04-amd64.iso
-            dist/reims-os-lubuntu-24.04-amd64.iso.sha256
+            dist/${{ env.ISO_NAME }}
+            dist/${{ env.ISO_NAME }}.sha256

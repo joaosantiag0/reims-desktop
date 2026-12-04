@@ -17,6 +17,18 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Ensure the tag belongs to main
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "${GITHUB_SHA}" FETCH_HEAD; then
+            echo "ERRO: a tag ${GITHUB_REF_NAME} não está na main; recusando publicar." >&2
+            exit 1
+          fi
 
       - name: Install ISO Build Dependencies
         run: |
