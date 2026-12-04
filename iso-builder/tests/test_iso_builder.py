@@ -94,6 +94,18 @@ class TestIsoBuilder(unittest.TestCase):
         self.assertIn("kvm", content)
         self.assertIn("render", content)
         self.assertNotIn("${USER}", content, "Calamares chroot must not rely on ${USER} for usermod")
+        self.assertIn("for g in kvm render video", content)
+        self.assertNotIn(
+            "usermod -aG kvm,render,video",
+            content,
+            "one usermod per group: a missing group must not abort the others",
+        )
+        self.assertNotIn(
+            "{Desktop",
+            content,
+            "brace expansion is not supported by /bin/sh (Calamares shellprocess)",
+        )
+        self.assertIn("Área\\\\ de\\\\ Trabalho", content)
 
     def test_calamares_bootloader_context_does_not_need_a_cd_pool(self):
         """O ISO é montado por debootstrap: não existe pool/ + dists/ para o apt-cdrom."""

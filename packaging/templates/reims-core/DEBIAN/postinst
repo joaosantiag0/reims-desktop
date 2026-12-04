@@ -1,17 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Garante a existência do grupo kvm
-if ! getent group kvm >/dev/null 2>&1; then
-    groupadd -r kvm
-fi
+# Garante os grupos usados pelas regras udev / aceleração (kvm, GPU, vídeo)
+for g in kvm render video; do
+    if ! getent group "${g}" >/dev/null 2>&1; then
+        groupadd -r "${g}" || true
+    fi
+done
 
 # Adiciona usuários humanos existentes aos grupos kvm, render e video
 # (cobre upgrades ou instalações em que o instalador não aplicou os grupos).
+# Um usermod por grupo: `-aG kvm,render,video` aborta por inteiro se um dos
+# grupos não existir, deixando o usuário sem acesso ao KVM.
 if command -v usermod >/dev/null 2>&1; then
-    for u in $(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 }' /etc/passwd); do
-        usermod -aG kvm,render,video "$u" >/dev/null 2>&1 || true
-    done
+    while IFS=: read -r u _ uid _ _ _ _; do
+        if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 ]]; then
+            for g in kvm render video; do
+                usermod -aG "${g}" "${u}" >/dev/null 2>&1 || true
+            done
+        fi
+    done < /etc/passwd
 fi
 
 # Carrega os módulos kvm e udmabuf antes de disparar o udev para que

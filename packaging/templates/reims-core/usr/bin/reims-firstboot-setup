@@ -32,9 +32,16 @@ if command -v udevadm >/dev/null 2>&1; then
     udevadm trigger --subsystem-match=misc --sysname-match=kvm --sysname-match=udmabuf || true
 fi
 if command -v usermod >/dev/null 2>&1; then
-    for u in $(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 }' /etc/passwd); do
-        usermod -aG kvm,render,video "$u" >/dev/null 2>&1 || true
+    for g in kvm render video; do
+        getent group "${g}" >/dev/null 2>&1 || groupadd -r "${g}" || true
     done
+    while IFS=: read -r uname _ uid _ _ _ _; do
+        if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 ]]; then
+            for g in kvm render video; do
+                usermod -aG "${g}" "${uname}" >/dev/null 2>&1 || true
+            done
+        fi
+    done < /etc/passwd
 fi
 
 # 1. Rede: espera até 60s por uma conexão (ethernet ou Wi-Fi já configurado)
@@ -78,13 +85,27 @@ apt-get upgrade -y || true
 
 # Cria symlinks de QEMU em ~/.local/share/reims-ctl/qemu/current/bin/ para cada
 # usuário humano imediatamente, sem exigir logout/login após o firstboot.
+# O setup roda COMO O USUÁRIO (não como root): assim symlinks no home do usuário
+# nunca são seguidos com privilégio de root.
 if [[ -x /usr/bin/reims-ctl-env-setup ]]; then
-    while IFS=: read -r uname _ uid _ _ uhome _; do
-        if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 && -d "${uhome}" ]]; then
-            HOME="${uhome}" /usr/bin/reims-ctl-env-setup || true
-            chown -R "${uid}:$(id -g "${uname}" 2>/dev/null || echo "${uid}")" "${uhome}/.local/share/reims-ctl" 2>/dev/null || true
-        fi
-    done < /etc/passwd
+    if command -v runuser >/dev/null 2>&1; then
+        while IFS=: read -r uname _ uid _ _ uhome _; do
+            if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 && "${uhome}" == /* && -d "${uhome}" ]]; then
+                target="${uhome}/.local/share/reims-ctl"
+                # Corrige diretórios criados como root por versões antigas, mas só
+                # quando o caminho real continua dentro do home (nunca via symlink).
+                if command -v stat >/dev/null 2>&1 && command -v realpath >/dev/null 2>&1 \
+                    && [[ -d "${target}" && ! -L "${target}" ]] \
+                    && [[ "$(stat -c %u -- "${target}" 2>/dev/null)" != "${uid}" ]] \
+                    && [[ "$(realpath -e -- "${target}" 2>/dev/null)" == "${target}" ]]; then
+                    chown -R "${uid}:$(id -g "${uname}" 2>/dev/null || echo "${uid}")" "${target}" 2>/dev/null || true
+                fi
+                runuser -u "${uname}" -- /usr/bin/env HOME="${uhome}" /usr/bin/reims-ctl-env-setup </dev/null || true
+            fi
+        done < /etc/passwd
+    else
+        log "runuser indisponível; symlinks de QEMU serão criados na sessão do usuário."
+    fi
     if [[ -d /var/lib/reims-ctl ]]; then
         HOME=/var/lib/reims-ctl /usr/bin/reims-ctl-env-setup || true
     fi

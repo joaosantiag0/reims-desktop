@@ -436,6 +436,36 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             run_mock.assert_called_once()
             self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/reims-ctl-env-setup"])
 
+    def test_ensure_upstream_qemu_links_is_throttled(self):
+        """A missing QEMU must not spawn setup on every 4s doctor refresh."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch("os.access", return_value=True), \
+                 mock.patch.object(ctl_client.time, "monotonic", side_effect=[100.0, 110.0, 200.0, 201.0]), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()  # first attempt runs
+                client._ensure_upstream_qemu_links()  # within cooldown: skipped
+                client._ensure_upstream_qemu_links()  # after cooldown: runs again
+                client._ensure_upstream_qemu_links(force=True)  # explicit action: runs
+            self.assertEqual(run_mock.call_count, 3)
+
+    def test_ensure_upstream_qemu_links_skips_when_qemu_exists(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            bin_dir = fake_home / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "qemu-system-x86_64").write_text("")
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()
+            run_mock.assert_not_called()
+
     def test_build_upstream_create_cmd_extended_flags(self):
         req = NewVmRequest(
             name="Tahoe-Pro",

@@ -105,6 +105,12 @@ class TestDebianPackaging(unittest.TestCase):
                         fb = member.read().decode("utf-8") if member else ""
                         self.assertIn("modprobe udmabuf", fb)
                         self.assertIn("reims-ctl-env-setup", fb)
+                        # Setup must run as the user, never as root on a user HOME.
+                        self.assertIn("runuser -u", fb)
+                        self.assertIn("for g in kvm render video", fb)
+                        self.assertNotIn("usermod -aG kvm,render,video", fb)
+                        # Root chown must be gated by a realpath check.
+                        self.assertIn("realpath -e", fb)
 
         with tempfile.TemporaryDirectory() as tmp:
             ctrl_tar = Path(tmp) / "control.tar.gz"
@@ -112,7 +118,9 @@ class TestDebianPackaging(unittest.TestCase):
             with tarfile.open(ctrl_tar, "r:gz") as tar:
                 postinst_member = next(m for m in tar.getmembers() if m.name.endswith("postinst"))
                 postinst = tar.extractfile(postinst_member).read().decode("utf-8")
-                self.assertIn("usermod -aG kvm,render,video", postinst)
+                self.assertIn('for g in kvm render video', postinst)
+                self.assertIn('usermod -aG "${g}" "${u}"', postinst)
+                self.assertNotIn("usermod -aG kvm,render,video", postinst)
                 self.assertIn("modprobe udmabuf", postinst)
                 self.assertLess(postinst.index("modprobe udmabuf"), postinst.index("udevadm trigger"))
 
