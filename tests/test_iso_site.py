@@ -139,7 +139,13 @@ class TestIsoSiteScripts(unittest.TestCase):
             sidecar = (dest / "reims-os-24.04-amd64-0.2.0.iso.sha256").read_text(encoding="utf-8")
             self.assertIn(entry["sha256"], sidecar)
             self.assertIn("reims-os-24.04-amd64-0.2.0.iso", sidecar)
-            self.assertIn("Reims Desktop 0.2.0", (dest / "index.html").read_text(encoding="utf-8"))
+            index = (dest / "index.html").read_text(encoding="utf-8")
+            self.assertIn("Reims Desktop 0.2.0", index)
+            # O label vem depois do sha256 na linha TSV: sem o 7º campo ele
+            # vazava para dentro do checksum exibido (e o link ficava sem nome).
+            self.assertNotIn("\t", index)
+            self.assertIn(f'<code>{entry["sha256"]}</code>', index)
+            self.assertIn("github.com/joaosantiag0/reims-desktop/releases", index)
 
     def test_publish_local_iso_renames_and_prunes_previous(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

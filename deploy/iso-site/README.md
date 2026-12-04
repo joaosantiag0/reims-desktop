@@ -1,69 +1,77 @@
-# Site de downloads das ISOs (reims-desktop.stageapps.com.br)
+# ISO download site (reims-desktop.stageapps.com.br)
 
-Publica as **ISOs mais recentes** do GitHub Releases em
-<https://reims-desktop.stageapps.com.br>, com página de download, `.sha256` e
-`manifest.json` (consumível pelo Reims USB Flasher).
+Publishes the **latest ISOs** from GitHub Releases at
+<https://reims-desktop.stageapps.com.br>, with a download page, `.sha256`
+sidecars and a `manifest.json` (consumed by the Reims USB Flasher).
 
-Também serve o **remaster do Lubuntu** (~2,7 GiB), que não cabe no limite de
-2 GiB por asset do GitHub Releases: o workflow dele envia o arquivo direto para
-a VPS.
+It also serves the **Lubuntu remaster** (~2.7 GiB), which does not fit the
+2 GiB per-asset limit of GitHub Releases: its workflow uploads the file directly
+to the VPS.
 
-## Como funciona
+## How it works
 
 ```
-deploy-isos.yml (após cada build de ISO ou manual)
-   ├── SSH na VPS (secrets VPS_*)
-   ├── copia docker-compose.yml + nginx.conf + sync/render scripts
-   ├── docker compose up -d  (nginx em 127.0.0.1:3510)
-   ├── sync-isos.sh baixa as N ISOs mais novas direto do GitHub na VPS
-   ├── render-iso-site.sh gera manifest.json + index.html
-   ├── registra reims-desktop.stageapps.com.br no nameserver (Traefik)
+deploy-isos.yml (after every ISO build, or manually)
+   ├── SSH into the VPS (VPS_* secrets)
+   ├── copies docker-compose.yml + nginx.conf + sync/render scripts
+   ├── docker compose up -d  (nginx on 127.0.0.1:3510)
+   ├── sync-isos.sh downloads the N newest ISOs straight from GitHub on the VPS
+   ├── render-iso-site.sh generates manifest.json + index.html
+   ├── registers reims-desktop.stageapps.com.br with the nameserver (Traefik)
    └── health check https://…/manifest.json
 
-build-iso-lubuntu.yml (tag v* ou dispatch)
-   ├── build + slim (MAX_ISO_BYTES=0: passa dos 2 GiB)
-   ├── rsync do ISO para ~/apps/reims-iso/isos/.incoming/
-   └── publish-local-iso.sh: renomeia com a versão, calcula sha256, grava
-       .meta, remove a versão local anterior do mesmo flavor e re-renderiza
+build-iso-lubuntu.yml (v* tag or dispatch)
+   ├── build + slim (MAX_ISO_BYTES=0: goes past 2 GiB)
+   ├── rsync the ISO to ~/apps/reims-iso/isos/.incoming/
+   └── publish-local-iso.sh: renames it with the version, computes sha256,
+       writes .meta, removes the previous local version of the same flavor and
+       re-renders the site
 ```
 
-Cada ISO tem um `<arquivo>.iso.meta` (chave=valor) com `version`, `flavor`
-(`minimal`/`lubuntu`), `name` (rótulo humano), `published_at` e `source`
-(`github`/`local`). O `render-iso-site.sh` lê esses metadados, garante o
-`.sha256`, e gera `manifest.json` + `index.html` de forma atômica.
+Each ISO has a `<file>.iso.meta` (key=value) with `version`, `flavor`
+(`minimal`/`lubuntu`), `name` (human label), `published_at` and `source`
+(`github`/`local`). `render-iso-site.sh` reads that metadata, ensures the
+`.sha256` sidecar and atomically writes `manifest.json` + `index.html`.
 
-O `sync-isos.sh` só apaga as ISOs que ele mesmo baixou (lista em
-`.github-managed`); arquivos publicados por outros caminhos são preservados.
+`sync-isos.sh` only deletes the ISOs it downloaded itself (tracked in
+`.github-managed`); files published through other paths are preserved.
 
-## Secrets necessários (Settings → Secrets and variables → Actions)
+## Required secrets (Settings → Secrets and variables → Actions)
 
-| Secret | Uso |
+| Secret | Purpose |
 |---|---|
-| `VPS_HOST` | host SSH da VPS |
-| `VPS_USER` | usuário SSH (precisa estar no grupo `docker`) |
-| `VPS_SSH_KEY` | chave privada |
+| `VPS_HOST` | VPS SSH host |
+| `VPS_USER` | SSH user (must be in the `docker` group) |
+| `VPS_SSH_KEY` | private key |
 | `VPS_KNOWN_HOSTS` | known_hosts (`ssh-keyscan`) |
-| `VPS_PUBLIC_IP` | IP usado no alvo do Traefik |
-| `TRAEFIK_API_KEY` | API do nameserver |
-| `TRAEFIK_PROJECT_ID` | projeto no nameserver |
+| `VPS_PUBLIC_IP` | IP used as the Traefik target |
+| `TRAEFIK_API_KEY` | nameserver API key |
+| `TRAEFIK_PROJECT_ID` | nameserver project |
 
-O build do Lubuntu usa os quatro primeiros (envio por rsync) e não precisa dos
-`TRAEFIK_*`.
+The Lubuntu build uses the first four (rsync upload) and does not need the
+`TRAEFIK_*` secrets.
 
-## Rodar manualmente
+## Running manually
 
 ```bash
-# sincronizar as ISOs do GitHub
+# sync the ISOs from GitHub
 gh workflow run deploy-isos.yml -R joaosantiag0/reims-desktop --ref development
 
-# publicar o remaster do Lubuntu (rótulo opcional, padrão dev-<commit>)
+# publish the Lubuntu remaster (optional label, defaults to dev-<commit>)
 gh workflow run build-iso-lubuntu.yml -R joaosantiag0/reims-desktop \
-  --ref development -f version=dev-teste
+  --ref development -f version=dev-test
 ```
 
-Os `workflow_dispatch` só funcionam com o arquivo na branch padrão (`main`);
-`workflow_run` também faz checkout da default branch. Enquanto o merge
-`development → main` não acontece, os deploys automáticos não rodam.
+`workflow_dispatch` only works once the workflow file is on the default branch
+(`main`); `workflow_run` also checks out the default branch. Until the
+`development → main` merge happens, automatic deploys do not run.
+
+## Download page
+
+`GET https://reims-desktop.stageapps.com.br/` returns the `index.html` generated
+by `render-iso-site.sh`: a static page with the latest ISOs, size, version,
+checksum and links to GitHub Releases — the simplest path for anyone who just
+wants to download an ISO without using the flasher.
 
 ## Manifest
 
@@ -81,6 +89,6 @@ Os `workflow_dispatch` só funcionam com o arquivo na branch padrão (`main`);
 }
 ```
 
-O flasher usa esse manifest como complemento às Releases do GitHub e deduplica
-por `(version, flavor)` — é assim que o Lubuntu aparece na lista mesmo tendo
-mais de 2 GiB.
+The flasher uses this manifest as a complement to GitHub Releases and
+deduplicates by `(version, flavor)` — that is how the Lubuntu image shows up in
+the list even though it is larger than 2 GiB.
