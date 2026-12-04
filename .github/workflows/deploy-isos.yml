@@ -30,7 +30,10 @@ env:
   ISO_SITE_DOMAIN: reims-desktop.stageapps.com.br
   ISO_SITE_PORT: "3510"
   ADMIN_API_URL: https://nameserver.stageapps.com.br
-  APP_DIR: ~/apps/reims-iso
+  # $HOME expande no shell REMOTO (os comandos vão entre aspas duplas);
+  # o nome relativo é usado no scp, que não expande variáveis.
+  APP_DIR: $HOME/apps/reims-iso
+  APP_DIR_REL: apps/reims-iso
   GITHUB_REPO: joaosantiag0/reims-desktop
   VPS_HOST: ${{ secrets.VPS_HOST }}
   VPS_USER: ${{ secrets.VPS_USER }}
@@ -82,23 +85,34 @@ jobs:
 
       - name: Install site scaffolding on the VPS
         run: |
+          # shellcheck shell=bash disable=SC2029
           set -euo pipefail
-          ssh "${VPS_USER}@${VPS_HOST}" "mkdir -p ${APP_DIR}/isos"
+          # Expansão local proposital: os comandos remotos são montados aqui e
+          # vão numa variável. $HOME fica para o shell remoto expandir.
+          mkdir_cmd="mkdir -p \"${APP_DIR}/isos\""
+          ssh "${VPS_USER}@${VPS_HOST}" "$mkdir_cmd"
           scp deploy/iso-site/docker-compose.yml deploy/iso-site/nginx.conf \
-            "${VPS_USER}@${VPS_HOST}:${APP_DIR}/"
-          scp deploy/scripts/sync-isos.sh "${VPS_USER}@${VPS_HOST}:${APP_DIR}/"
-          ssh "${VPS_USER}@${VPS_HOST}" "chmod +x ${APP_DIR}/sync-isos.sh"
+            "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
+          scp deploy/scripts/sync-isos.sh "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
+          chmod_cmd="chmod +x \"${APP_DIR}/sync-isos.sh\""
+          ssh "${VPS_USER}@${VPS_HOST}" "$chmod_cmd"
+          # docker compose lê este .env na VPS (porta local usada só para debug).
+          write_env_cmd="cat > \"${APP_DIR}/.env\""
+          printf 'ISO_SITE_PORT=%s\n' "${ISO_SITE_PORT}" \
+            | ssh "${VPS_USER}@${VPS_HOST}" "$write_env_cmd"
 
       - name: Start/refresh nginx
         run: |
-          ssh "${VPS_USER}@${VPS_HOST}" \
-            "cd ${APP_DIR} && ISO_SITE_PORT=${ISO_SITE_PORT} docker compose up -d --remove-orphans"
+          # shellcheck shell=bash disable=SC2029
+          up_cmd="cd \"${APP_DIR}\" && docker compose up -d --remove-orphans"
+          ssh "${VPS_USER}@${VPS_HOST}" "$up_cmd"
 
       - name: Sync the latest ISOs
         run: |
+          # shellcheck shell=bash disable=SC2029
           KEEP="${{ github.event.inputs.keep || '5' }}"
-          ssh "${VPS_USER}@${VPS_HOST}" \
-            "bash ${APP_DIR}/sync-isos.sh ${GITHUB_REPO} ${APP_DIR}/isos ${KEEP}"
+          sync_cmd="bash \"${APP_DIR}/sync-isos.sh\" '${GITHUB_REPO}' \"${APP_DIR}/isos\" '${KEEP}'"
+          ssh "${VPS_USER}@${VPS_HOST}" "$sync_cmd"
 
       - name: Register the domain on the nameserver
         continue-on-error: true
