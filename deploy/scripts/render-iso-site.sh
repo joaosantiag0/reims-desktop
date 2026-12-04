@@ -91,11 +91,11 @@ mv -f "${DEST}/.manifest.json.tmp" "${DEST}/manifest.json"
 {
     cat <<'HTML'
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Reims OS — ISOs</title>
+<title>Reims Desktop — ISO downloads</title>
 <style>
   :root { color-scheme: dark; }
   body { margin:0; min-height:100vh; background:#121418; color:#F1F5F9;
@@ -117,8 +117,8 @@ mv -f "${DEST}/.manifest.json.tmp" "${DEST}/manifest.json"
 </head>
 <body>
 <header>
-  <h1>Reims OS — ISOs</h1>
-  <p class="sub">As versões mais recentes. Baixe direto ou grave com o Reims USB Flasher. Pacotes <code>.deb</code> e o flasher ficam nas <a href="https://github.com/joaosantiag0/reims-desktop/releases">Releases do GitHub</a>.</p>
+  <h1>Reims Desktop — ISO downloads</h1>
+  <p class="sub">The latest images. Download directly or write them with the Reims USB Flasher. <code>.deb</code> packages and the flasher builds are on <a href="https://github.com/joaosantiag0/reims-desktop/releases">GitHub Releases</a>.</p>
 </header>
 <main>
 <ul>
@@ -135,7 +135,7 @@ HTML
     cat <<'HTML'
 </ul>
 </main>
-<footer>Reims Desktop — projeto independente, sem vínculo com a Apple Inc. ou com o Reims upstream.<br>
+<footer>Reims Desktop — an independent project with no affiliation with Apple Inc. or upstream Reims.<br>
 <a href="https://github.com/joaosantiag0/reims-desktop">GitHub</a> ·
 <a href="https://github.com/joaosantiag0/reims-desktop/releases">Releases</a> ·
 <a href="/manifest.json">manifest.json</a></footer>

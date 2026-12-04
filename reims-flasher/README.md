@@ -1,19 +1,25 @@
 # Reims USB Flasher (`reims-flasher`)
 
-Utilitário desktop multiplataforma (**Windows, macOS e Linux**) em **Python + PySide6** para baixar a ISO do Reims OS (ou selecionar uma `.iso` / `.img` local), listar com segurança apenas pendrives USB removíveis e gerar um pendrive bootável com verificação SHA-256.
+Cross-platform desktop utility (**Windows, macOS and Linux**) built with
+**Python + PySide6** to download the Reims OS ISO (or pick a local `.iso` /
+`.img`), safely list only removable USB drives and create a bootable USB stick
+with SHA-256 verification.
 
-> **Aviso Legal:** O Reims Desktop e o Reims USB Flasher são projetos comunitários independentes e não oficiais, **sem qualquer vínculo ou afiliação com a Apple Inc. ou com o projeto upstream Reims (`steelbrain/reims-vgpu`)**. Nenhum binário proprietário da Apple é distribuído por este repositório.
+> **Legal notice:** Reims Desktop and the Reims USB Flasher are independent,
+> unofficial community projects, **with no connection to or affiliation with
+> Apple Inc. or the upstream Reims project (`steelbrain/reims-vgpu`)**. No Apple
+> proprietary binaries are distributed by this repository.
 
 ---
 
-## Como executar localmente
+## Running locally
 
 ```bash
 cd reims-flasher
 uv run --with PySide6 python -m reims_flasher.main
 ```
 
-Para testar a interface sem gravar em um pendrive real (modo mock):
+To exercise the UI without writing to a real USB drive (mock mode):
 
 ```bash
 REIMS_FLASHER_MOCK=1 PYTHONPATH=src uv run --with PySide6 python -m reims_flasher.main
@@ -21,19 +27,19 @@ REIMS_FLASHER_MOCK=1 PYTHONPATH=src uv run --with PySide6 python -m reims_flashe
 
 ---
 
-## Como funciona em cada sistema
+## How it works on each platform
 
-| Plataforma | Detecção de Pendrive | Desmontagem / Gravação | Elevação de Privilégios |
+| Platform | USB drive detection | Unmount / writing | Privilege elevation |
 | --- | --- | --- | --- |
 | **macOS** | `diskutil list -plist external physical` | `diskutil unmountDisk` + `/dev/rdiskN` | `osascript` (`administrator privileges`) |
-| **Linux** | `lsblk -J -b` (`RM=1` ou `TRAN=usb`, filtrando discos de sistema) | `umount` + `/dev/sdX` + `fsync` | `pkexec` (Polkit) |
+| **Linux** | `lsblk -J -b` (`RM=1` or `TRAN=usb`, filtering system disks) | `umount` + `/dev/sdX` + `fsync` | `pkexec` (Polkit) |
 | **Windows** | PowerShell `Get-Disk` (`BusType=USB`, `IsSystem=False`) | `diskpart` + `\\.\PhysicalDriveN` | UAC (`ShellExecuteW(..., "runas")`) |
 
 ---
 
-## Empacotamento (Windows, macOS, Linux)
+## Packaging (Windows, macOS, Linux)
 
-Com `pyinstaller` instalado no ambiente do sistema alvo:
+With `pyinstaller` installed in the target environment:
 
 ```bash
 cd reims-flasher
@@ -42,17 +48,17 @@ pyinstaller --noconfirm --windowed --name "Reims USB Flasher" \
   src/reims_flasher/main.py
 ```
 
-*(No Windows, substitua `:` por `;` em `--add-data`.)*
+*(On Windows, replace `:` with `;` in `--add-data`.)*
 
 ---
 
-## Testes Automatizados
+## Automated tests
 
 ```bash
 PYTHONPATH=reims-flasher/src pytest -v reims-flasher/tests
 ```
 
-Com PySide6 real em modo headless:
+With real PySide6 in headless mode:
 
 ```bash
 QT_QPA_PLATFORM=offscreen PYTHONPATH=reims-flasher/src uv run --python reims-gui/.venv/bin/python --with pytest pytest -v reims-flasher/tests
