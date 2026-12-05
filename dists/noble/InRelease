@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Sat, 05 Dec 2026 22:27:36 UTC
+Date: Sat, 05 Dec 2026 22:28:01 UTC
 MD5Sum:
- da33586a924d50f4b0cdd31d4cd3f9fe 2324 main/binary-amd64/Packages
- fbf758cc70d5a138d69b870ae9df0a19 1074 main/binary-amd64/Packages.gz
- da33586a924d50f4b0cdd31d4cd3f9fe 2324 main/binary-all/Packages
- fbf758cc70d5a138d69b870ae9df0a19 1074 main/binary-all/Packages.gz
+ 57045196e93323a6766313861d50f668 2324 main/binary-amd64/Packages
+ 53e6ea3ff273688f83cb601ed9481284 1077 main/binary-amd64/Packages.gz
+ 57045196e93323a6766313861d50f668 2324 main/binary-all/Packages
+ 53e6ea3ff273688f83cb601ed9481284 1077 main/binary-all/Packages.gz
 SHA256:
- a33363d0630b797d3ccd95130fd83e531331e070401430d8ff2aff729fe449ce 2324 main/binary-amd64/Packages
- 983d62d3b080940abc025ebb60975590d831d39f1f1fc30d053818132f51194a 1074 main/binary-amd64/Packages.gz
- a33363d0630b797d3ccd95130fd83e531331e070401430d8ff2aff729fe449ce 2324 main/binary-all/Packages
- 983d62d3b080940abc025ebb60975590d831d39f1f1fc30d053818132f51194a 1074 main/binary-all/Packages.gz
+ e95e47af394fb74fe6b6a32e1698c8f8548f6690d32fa61976eb280080e2fdb0 2324 main/binary-amd64/Packages
+ a571229c8557c4dfe2fdf8e259c33a3299574dbf4abfe2360752e72d0a51fc2b 1077 main/binary-amd64/Packages.gz
+ e95e47af394fb74fe6b6a32e1698c8f8548f6690d32fa61976eb280080e2fdb0 2324 main/binary-all/Packages
+ a571229c8557c4dfe2fdf8e259c33a3299574dbf4abfe2360752e72d0a51fc2b 1077 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsUj9kACgkQ3iA/ySEd
-mNV/BQ//WREOmPoomh9h8EPdL8CF83BUKW/G6YV5xCJht8c4w68RsqvlKEfUHz0V
-Ol0Y3y/A876gkBRdHy8aGEgXFvQFz8y7DbDne2IS0kWg+6SzX1MRJYRMHVgn59op
-eLK42dCUbFrwTIMGyUO/WmmjYl2dfLQFyKFkK5683vbm82oKzz25wnovCXciqBoq
-hjgrXtMsQ37nSfMLzidIGaZvQ1aSf0Ot7u8Ra4nc7cNWSjzScokTvFj5++XdgB2c
-Joz7onyuxece9C58Yn7x3fgr1v/C20kiJlADT1oSA8QrJPt9Z1acKm44n+uCi7PY
-XFaeSW4kRtsAcca4vMFz4GxThZ1Rj+AcUDH/yXQtw05C/EurFUG6C2tEUUo/GcVS
-Puwk5vFQg9N6Ujxl9YIkeZPxquuvaxq/UsoNoo7mIDSJibjxM+fV7JXDooqwatsf
-W4IObC3Sn1uBuIcgMoKTNogHJ5/MvnL1gusCZjZi9hrn8KR/pkOlqEMMpbi0pETG
-knGHwolJxtMWs34hy+kvhHWV+SrkRR2W+ZgWN+/xtZUYq2KuKOaP4Cv+MWM2xaTc
-8M0EsRKlPfr4oPZ4T/eczk5WsP1Il8/Xkrhf8RsJsO7humy0ZV4DbjS2UmqIMftx
-tc9Ie6aNP0uHFgnHdM76RDgUbTNul70LThWR/hbhC0lQSG127QI=
-=a8Lc
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsUj/EACgkQ3iA/ySEd
+mNXg/BAAkQ/E7WUoV7sdnBDtRSEom04hVvqVgGiPPiGRBJkPMUWQ4bO/n8X5Ecvj
+P/qsgs39+rL/6ud14mP6peW7io+omeiV+8bm505wZ1GrMkW8RbXHI0g5HvOCBZoz
+9n0eDeD4kBSz+wWzq+aqofKtr3ZKBXyTx8TbAgpykyDl+a4bTQUKR2gJw6HuGJtx
+sBPOnEatkeLSsXlvDwFPuH8bzn4bydBICTR9wzEyQsxo/UM4mnMMxNfAJJs6i9b4
+6Ltox0uGCauor+OIu4bLUuTVV7OFXHlIjmg/uoi+p9PBpVzuhJzV2WbpnjAjPPj/
+D+db1EUVe2x6dXXQ+7iQuey3L+fPo2mbCWnDd+Eih45qtcazd4o3SWSByFs+wcw0
+VnHFXqPYdVsM8WbxKz8NNbcW7p18hZytvEmkjpo1mmIeOr2UmB7XpR/MYIee+n/t
+uR0nS2UUyKjhVC8Xi71kzvqgvac3QjO+3maRdBAfMhscAdLWks9TraIjv2kGsL9b
+n8NP43NxWd4b0beGMZd2DObpHYKExn7VIWRJzZ1DV+xrkP/EkNeOBpqFzefcTbwR
+Wk3oTdrUs+1s1n+0FlN3i4U/SwPjGzf5Asngo6bvjatsPpGiq4aKE9FmqBEwQ20Z
+rf2YPm9HK3O4Oh05rTw0bydpnxYc80ybxQCYGXlYxCJ08HA6JiQ=
+=Z9qn
 -----END PGP SIGNATURE-----
