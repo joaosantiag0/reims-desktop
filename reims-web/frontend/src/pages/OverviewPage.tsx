@@ -23,6 +23,7 @@ import {
 } from "recharts";
 import { Button, Card, Skeleton } from "@/components/ui/Primitives";
 import { VmCard } from "@/components/vm/VmCard";
+import { useI18n } from "@/i18n";
 import type {
   DoctorHealth,
   GpuDevice,
@@ -74,6 +75,7 @@ export function OverviewPage({
   onCloneVm,
   onDeleteVm,
 }: OverviewPageProps) {
+  const { t, locale } = useI18n();
   const [timeWindow, setTimeWindow] = useState<TimeWindow>("15m");
 
   const latest = statsHistory[statsHistory.length - 1];
@@ -95,7 +97,7 @@ export function OverviewPage({
   const liveGpuTemp = latest?.gpu_temp_celsius ?? null;
 
   const chartData = statsHistory.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString("pt-BR", {
+    time: new Date(s.timestamp).toLocaleTimeString(locale, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -121,16 +123,19 @@ export function OverviewPage({
           <div>
             <div className="inline-flex items-center gap-2 rounded-full border border-violet-500/30 bg-violet-500/10 px-3 py-1 text-xs font-medium text-violet-300">
               <Server className="h-3.5 w-3.5" />
-              <span>{host?.hostname || "Servidor Reims"}</span>
+              <span>{host?.hostname || t("web.overview.server_fallback")}</span>
               <span className="text-slate-500">•</span>
               <span>{host?.os || "Linux KVM"}</span>
             </div>
             <h1 className="mt-3 text-2xl font-semibold tracking-tight text-white">
-              Painel de Infraestrutura macOS
+              {t("web.overview.title")}
             </h1>
             <p className="mt-1 text-sm text-slate-300">
-              {runningVms.length} de {vms.length} máquinas virtuais em execução •{" "}
-              {gpus.length} GPU(s) detectada(s) via Vulkan
+              {t("web.overview.subtitle", {
+                running: runningVms.length,
+                total: vms.length,
+                gpus: gpus.length,
+              })}
             </p>
           </div>
 
@@ -161,7 +166,7 @@ export function OverviewPage({
             )}
             <Button variant="primary" onClick={() => onNavigate("create")}>
               <Plus className="h-4 w-4" />
-              Nova Máquina Virtual
+              {t("web.overview.new_vm")}
             </Button>
           </div>
         </div>
@@ -177,7 +182,7 @@ export function OverviewPage({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                  CPU Host
+                  {t("web.overview.cpu_host")}
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-violet-500/15 text-violet-400">
                   <Cpu className="h-4 w-4" />
@@ -192,7 +197,7 @@ export function OverviewPage({
                 </span>
               </div>
               <p className="mt-1 truncate text-xs text-slate-400" title={host?.cpu.model || ""}>
-                {host?.cpu.model || "Não disponível"}
+                {host?.cpu.model || t("web.overview.not_available")}
               </p>
               <div className="mt-3 h-10 w-full">
                 <ResponsiveContainer width="100%" height="100%">
@@ -210,9 +215,9 @@ export function OverviewPage({
                 </ResponsiveContainer>
               </div>
               <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-                <span>Temperatura</span>
+                <span>{t("web.overview.temperature")}</span>
                 <span className="text-slate-200">
-                  {liveCpuTemp !== null ? `${liveCpuTemp.toFixed(1)} °C` : "Não disponível"}
+                  {liveCpuTemp !== null ? `${liveCpuTemp.toFixed(1)} °C` : t("web.overview.not_available")}
                 </span>
               </div>
             </>
@@ -227,7 +232,7 @@ export function OverviewPage({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                  Memória RAM
+                  {t("web.overview.ram_memory")}
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-500/15 text-blue-400">
                   <MemoryStick className="h-4 w-4" />
@@ -236,7 +241,7 @@ export function OverviewPage({
               <div className="mt-3 flex items-baseline justify-between">
                 <div className="text-2xl font-bold text-white">{memPct}%</div>
                 <span className="text-xs text-slate-400">
-                  {formatBytes(host?.memory.used_bytes)} / {formatBytes(host?.memory.total_bytes)}
+                  {formatBytes(host?.memory.used_bytes, 1, t("web.common.unavailable"))} / {formatBytes(host?.memory.total_bytes, 1, t("web.common.unavailable"))}
                 </span>
               </div>
               <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#090A10]">
@@ -247,15 +252,15 @@ export function OverviewPage({
               </div>
               <div className="mt-4 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-400">
-                  <span>Disponível</span>
+                  <span>{t("web.overview.available")}</span>
                   <span className="text-slate-200">
-                    {formatBytes(host?.memory.available_bytes)}
+                    {formatBytes(host?.memory.available_bytes, 1, t("web.common.unavailable"))}
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>Reservada p/ VMs</span>
+                  <span>{t("web.overview.reserved_for_vms")}</span>
                   <span className="font-medium text-blue-300">
-                    {formatBytes(host?.memory.vm_reserved_bytes)}
+                    {formatBytes(host?.memory.vm_reserved_bytes, 1, t("web.common.unavailable"))}
                   </span>
                 </div>
               </div>
@@ -271,34 +276,34 @@ export function OverviewPage({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                  GPU & Aceleração
+                  {t("web.overview.gpu_acceleration")}
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-fuchsia-500/15 text-fuchsia-400">
                   <MonitorPlay className="h-4 w-4" />
                 </div>
               </div>
               <div className="mt-3 text-sm font-semibold text-white line-clamp-2 min-h-[2.5rem]">
-                {primaryGpu?.name || "Não disponível"}
+                {primaryGpu?.name || t("web.overview.not_available")}
               </div>
               <div className="mt-2 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-400">
-                  <span>Tecnologia</span>
+                  <span>{t("web.overview.technology")}</span>
                   <span className="text-fuchsia-300 font-medium">
-                    reims-vgpu (Compartilhado)
+                    reims-vgpu ({t("web.overview.gpu_shared")})
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>Uso / Temp GPU</span>
+                  <span>{t("web.overview.gpu_usage_temp")}</span>
                   <span className={latest?.gpu_percent !== null || liveGpuTemp !== null ? "text-slate-200" : "text-slate-500"}>
                     {latest?.gpu_percent !== null && latest?.gpu_percent !== undefined
                       ? `${latest.gpu_percent.toFixed(0)}%${liveGpuTemp !== null ? ` • ${liveGpuTemp.toFixed(1)} °C` : ""}`
                       : liveGpuTemp !== null
                         ? `${liveGpuTemp.toFixed(1)} °C`
-                        : "Não disponível"}
+                        : t("web.overview.not_available")}
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>VMs com GPU</span>
+                  <span>{t("web.overview.vms_with_gpu")}</span>
                   <span className="text-slate-200">{vmsWithGpu}</span>
                 </div>
               </div>
@@ -314,7 +319,7 @@ export function OverviewPage({
             <>
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                  Armazenamento
+                  {t("web.overview.storage")}
                 </span>
                 <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
                   <HardDrive className="h-4 w-4" />
@@ -323,7 +328,7 @@ export function OverviewPage({
               <div className="mt-3 flex items-baseline justify-between">
                 <div className="text-2xl font-bold text-white">{diskPct}%</div>
                 <span className="text-xs text-slate-400">
-                  {formatBytes(host?.storage.used_bytes)} / {formatBytes(host?.storage.total_bytes)}
+                  {formatBytes(host?.storage.used_bytes, 1, t("web.common.unavailable"))} / {formatBytes(host?.storage.total_bytes, 1, t("web.common.unavailable"))}
                 </span>
               </div>
               <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#090A10]">
@@ -334,15 +339,19 @@ export function OverviewPage({
               </div>
               <div className="mt-4 space-y-1.5 text-xs">
                 <div className="flex justify-between text-slate-400">
-                  <span>Espaço livre</span>
+                  <span>{t("web.overview.free_space")}</span>
                   <span className="text-slate-200">
-                    {formatBytes(host?.storage.available_bytes)}
+                    {formatBytes(host?.storage.available_bytes, 1, t("web.common.unavailable"))}
                   </span>
                 </div>
                 <div className="flex justify-between text-slate-400">
-                  <span>VMs ({host?.storage.volumes_count ?? 0} volumes)</span>
+                  <span>
+                    {t("web.overview.vms_volumes", {
+                      count: host?.storage.volumes_count ?? 0,
+                    })}
+                  </span>
                   <span className="font-medium text-emerald-300">
-                    {formatBytes(host?.storage.vm_used_bytes)}
+                    {formatBytes(host?.storage.vm_used_bytes, 1, t("web.common.unavailable"))}
                   </span>
                 </div>
               </div>
@@ -357,7 +366,7 @@ export function OverviewPage({
           <div className="flex items-center gap-2">
             <Activity className="h-4 w-4 text-violet-400" />
             <h2 className="text-base font-semibold text-white">
-              Telemetria em Tempo Real
+              {t("web.overview.realtime_telemetry")}
             </h2>
           </div>
           <div className="flex items-center gap-1 rounded-lg border border-[#292A3A] bg-[#090A10] p-1">
@@ -381,9 +390,13 @@ export function OverviewPage({
           <div className="rounded-xl border border-[#292A3A]/80 bg-[#0D0E17] p-4">
             <div className="mb-2 flex items-center justify-between text-xs">
               <span className="font-medium text-slate-300">
-                {hasTempSeries ? "CPU, Memória (%) & Temperatura (°C)" : "CPU & Memória (%)"}
+                {hasTempSeries
+                  ? t("web.overview.chart_cpu_ram_temp")
+                  : t("web.overview.chart_cpu_ram")}
               </span>
-              <span className="text-slate-500">Janela: {timeWindow}</span>
+              <span className="text-slate-500">
+                {t("web.overview.window_label", { window: timeWindow })}
+              </span>
             </div>
             <div className="h-52 w-full">
               <ResponsiveContainer width="100%" height="100%">
@@ -450,7 +463,7 @@ export function OverviewPage({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
             {[
               {
-                title: "Temperatura do Host",
+                title: t("web.overview.host_temperature"),
                 icon: Thermometer,
                 iconClass:
                   liveCpuTemp !== null && liveCpuTemp >= 85
@@ -460,38 +473,40 @@ export function OverviewPage({
                       : "text-emerald-400",
                 detail:
                   liveGpuTemp !== null
-                    ? `CPU em tempo real • GPU: ${liveGpuTemp.toFixed(1)} °C`
-                    : "Sensor térmico da CPU (hwmon / thermal_zone)",
+                    ? t("web.overview.host_temp_gpu_detail", {
+                        temp: liveGpuTemp.toFixed(1),
+                      })
+                    : t("web.overview.cpu_thermal_sensor"),
                 value: liveCpuTemp !== null ? `${liveCpuTemp.toFixed(1)} °C` : null,
               },
               {
-                title: "I/O de Disco",
+                title: t("web.overview.disk_io"),
                 icon: HardDrive,
                 iconClass: "text-emerald-400",
-                detail: "Leitura + escrita agregada em dispositivos de bloco",
+                detail: t("web.overview.disk_io_detail"),
                 value:
                   latest?.disk_io_mbps !== null && latest?.disk_io_mbps !== undefined
                     ? `${latest.disk_io_mbps.toFixed(2)} MB/s`
                     : null,
               },
               {
-                title: "Tráfego de Rede",
+                title: t("web.overview.network_traffic"),
                 icon: Network,
                 iconClass: "text-blue-400",
-                detail: "RX + TX agregado nas interfaces de rede",
+                detail: t("web.overview.network_detail"),
                 value:
                   latest?.net_mbps !== null && latest?.net_mbps !== undefined
                     ? `${latest.net_mbps.toFixed(2)} Mbps`
                     : null,
               },
               {
-                title: "Utilização da GPU",
+                title: t("web.overview.gpu_utilization"),
                 icon: MonitorPlay,
                 iconClass: "text-fuchsia-400",
                 detail:
                   latest?.gpu_percent !== null && latest?.gpu_percent !== undefined
-                    ? "Uso em tempo real via DRM / nvidia-smi"
-                    : "Não exposto pelo driver NVK/nouveau atual",
+                    ? t("web.overview.gpu_live_detail")
+                    : t("web.overview.gpu_not_exposed"),
                 value:
                   latest?.gpu_percent !== null && latest?.gpu_percent !== undefined
                     ? `${latest.gpu_percent.toFixed(0)}%`
@@ -522,7 +537,7 @@ export function OverviewPage({
                         : "border border-[#292A3A] bg-[#141520] text-[11px] font-normal text-slate-400"
                     }`}
                   >
-                    {item.value ?? "Não disponível"}
+                    {item.value ?? t("web.overview.not_available")}
                   </span>
                 </div>
               );
@@ -534,23 +549,25 @@ export function OverviewPage({
       {/* VMs Fleet preview */}
       <div>
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-base font-semibold text-white">Máquinas Virtuais</h2>
+          <h2 className="text-base font-semibold text-white">
+            {t("web.overview.virtual_machines")}
+          </h2>
           <Button variant="ghost" size="sm" onClick={() => onNavigate("vms")}>
-            Ver todas ({vms.length})
+            {t("web.overview.view_all", { count: vms.length })}
           </Button>
         </div>
         {vms.length === 0 ? (
           <Card className="flex flex-col items-center justify-center p-10 text-center">
             <Server className="h-10 w-10 text-slate-600" />
             <h3 className="mt-3 text-sm font-medium text-white">
-              Nenhuma máquina virtual cadastrada
+              {t("web.overview.empty_title")}
             </h3>
             <p className="mt-1 text-xs text-slate-400">
-              Crie sua primeira VM macOS acelerada por GPU com alguns cliques.
+              {t("web.overview.empty_desc")}
             </p>
             <Button variant="primary" size="sm" className="mt-4" onClick={() => onNavigate("create")}>
               <Plus className="h-3.5 w-3.5" />
-              Criar VM
+              {t("web.overview.create_vm")}
             </Button>
           </Card>
         ) : (

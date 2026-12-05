@@ -1,8 +1,12 @@
 import type { VmStatus } from "@/types/vm";
 
-export function formatBytes(bytes: number | null | undefined, decimals = 1): string {
+export function formatBytes(
+  bytes: number | null | undefined,
+  decimals = 1,
+  unavailable = "N/A"
+): string {
   if (bytes === null || bytes === undefined || Number.isNaN(bytes)) {
-    return "Não disponível";
+    return unavailable;
   }
   if (bytes === 0) return "0 B";
   const k = 1024;
@@ -11,8 +15,11 @@ export function formatBytes(bytes: number | null | undefined, decimals = 1): str
   return `${(bytes / Math.pow(k, i)).toFixed(decimals)} ${sizes[i]}`;
 }
 
-export function formatUptime(seconds: number | null | undefined): string {
-  if (seconds === null || seconds === undefined) return "Não disponível";
+export function formatUptime(
+  seconds: number | null | undefined,
+  unavailable = "N/A"
+): string {
+  if (seconds === null || seconds === undefined) return unavailable;
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   if (h > 0) return `${h}h ${m}m`;

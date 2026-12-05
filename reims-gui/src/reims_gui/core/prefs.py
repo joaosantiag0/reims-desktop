@@ -25,6 +25,7 @@ VALID_POLICIES = frozenset({POLICY_ASK, POLICY_ALWAYS, POLICY_NEVER})
 
 KEY_LAST_VM = "last_vm"
 KEY_LAST_VM_POLICY = "last_vm_policy"
+KEY_LANGUAGE = "language"
 
 
 def config_dir() -> Path:
@@ -100,6 +101,23 @@ def set_last_vm_policy(policy: str) -> None:
 
 def get_last_vm_policy() -> str:
     return load_prefs().get(KEY_LAST_VM_POLICY, POLICY_ASK)
+
+
+def get_language() -> Optional[str]:
+    """Language explicitly chosen by the user, if any.
+
+    When this returns ``None`` the caller should follow the operating system
+    language instead.
+    """
+    value = load_prefs().get(KEY_LANGUAGE)
+    return value if isinstance(value, str) and value else None
+
+
+def set_language(lang_code: str) -> None:
+    """Remember the language the user picked in the settings dialog."""
+    if not lang_code:
+        return
+    _update(KEY_LANGUAGE, str(lang_code))
 
 
 # Services that are NEVER stopped by VM Mode (always kept alive).

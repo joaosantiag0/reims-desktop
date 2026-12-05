@@ -1,7 +1,18 @@
 """Unit tests for the Translator and localization dictionaries."""
 
+import os
 import unittest
-from reims_gui.i18n.translator import Translator, t
+from unittest import mock
+
+from reims_gui.i18n.translator import (
+    FALLBACK_LANGUAGE,
+    SUPPORTED_LANGUAGES,
+    Translator,
+    detect_system_language,
+    language_from_accept_header,
+    normalize_language_tag,
+    t,
+)
 
 
 class TestTranslator(unittest.TestCase):
@@ -77,6 +88,88 @@ class TestTranslator(unittest.TestCase):
                 t("common.close"), "common.close",
                 f"common.close not translated in {lang}",
             )
+
+
+class TestNormalizeLanguageTag(unittest.TestCase):
+    def test_portuguese_variants(self):
+        for tag in ("pt", "pt_BR", "pt-BR", "pt_BR.UTF-8", "pt_PT", "pt_BR@euro"):
+            self.assertEqual(normalize_language_tag(tag), "pt_BR", tag)
+
+    def test_spanish_variants(self):
+        for tag in ("es", "es_ES", "es-ES", "es_MX", "es_ES.UTF-8"):
+            self.assertEqual(normalize_language_tag(tag), "es_ES", tag)
+
+    def test_english_variants(self):
+        for tag in ("en", "en_US", "en-GB", "en_GB.UTF-8"):
+            self.assertEqual(normalize_language_tag(tag), "en_US", tag)
+
+    def test_unsupported_and_empty_tags(self):
+        for tag in (None, "", "  ", "fr_FR", "de", "C", "POSIX", "C.UTF-8", "123"):
+            self.assertIsNone(normalize_language_tag(tag), tag)
+
+
+class TestDetectSystemLanguage(unittest.TestCase):
+    def test_english_os_is_not_forced_to_portuguese(self):
+        # Regression: the GUI used to default to pt_BR on every OS.
+        self.assertEqual(detect_system_language({"LANG": "en_US.UTF-8"}), "en_US")
+
+    def test_language_preference_list_is_honoured(self):
+        self.assertEqual(
+            detect_system_language({"LANGUAGE": "es_ES:pt_BR", "LANG": "en_US"}),
+            "es_ES",
+        )
+
+    def test_lc_all_overrides_lang(self):
+        self.assertEqual(
+            detect_system_language({"LC_ALL": "pt_BR.UTF-8", "LANG": "en_US.UTF-8"}),
+            "pt_BR",
+        )
+
+    def test_locale_module_is_used_when_env_is_empty(self):
+        self.assertEqual(
+            detect_system_language({}, system_locale="es_MX.UTF-8"), "es_ES"
+        )
+
+    def test_unsupported_language_falls_back_to_english(self):
+        self.assertEqual(
+            detect_system_language({"LANG": "fr_FR.UTF-8"}, system_locale=None),
+            FALLBACK_LANGUAGE,
+        )
+
+    def test_real_environment_matches_supported_language(self):
+        with mock.patch.dict(os.environ, {"LANG": "en_US.UTF-8"}, clear=True):
+            self.assertEqual(detect_system_language(), "en_US")
+        with mock.patch.dict(os.environ, {"LANG": "pt_BR.UTF-8"}, clear=True):
+            self.assertEqual(detect_system_language(), "pt_BR")
+
+    def test_translator_resolves_explicit_language(self):
+        self.assertIn(FALLBACK_LANGUAGE, SUPPORTED_LANGUAGES)
+        self.assertEqual(Translator._resolve_initial_language("pt-BR.UTF-8"), "pt_BR")
+        self.assertEqual(Translator._resolve_initial_language("es_MX"), "es_ES")
+
+    def test_translator_uses_detected_language_by_default(self):
+        with mock.patch.dict(os.environ, {"LANG": "en_GB.UTF-8"}, clear=True):
+            tr = Translator()
+        self.assertEqual(tr.current_language, "en_US")
+        self.assertEqual(tr.translate("vm.status.running"), "Running")
+
+
+class TestAcceptLanguageHeader(unittest.TestCase):
+    def test_first_supported_language_wins(self):
+        self.assertEqual(language_from_accept_header("pt-BR,pt;q=0.9,en;q=0.8"), "pt_BR")
+
+    def test_quality_values_are_honoured(self):
+        self.assertEqual(language_from_accept_header("en;q=0.5,es-MX;q=0.9"), "es_ES")
+
+    def test_unsupported_languages_are_skipped(self):
+        self.assertEqual(
+            language_from_accept_header("fr-FR,de;q=0.9,en-GB;q=0.8"), "en_US"
+        )
+
+    def test_wildcard_and_empty_headers(self):
+        self.assertIsNone(language_from_accept_header("*"))
+        self.assertIsNone(language_from_accept_header(""))
+        self.assertIsNone(language_from_accept_header(None))
 
 
 if __name__ == "__main__":
