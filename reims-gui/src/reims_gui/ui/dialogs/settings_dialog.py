@@ -9,8 +9,9 @@ from reims_gui.core.prefs import (
     get_keep_services,
     set_keep_services,
 )
+from reims_gui.core import prefs
 from reims_gui.core.updater import SystemUpdater
-from reims_gui.i18n.translator import Translator, t
+from reims_gui.i18n.translator import Translator, normalize_language_tag, t
 from reims_gui.qt_compat import QtCore, QtWidgets
 from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsPanel
 from reims_gui.ui.dialogs.update_dialog import UpdateDialog
@@ -168,6 +169,9 @@ class SettingsDialog(QtWidgets.QDialog):
         lang_code = self.cmb_lang.itemData(index)
         if lang_code:
             self.translator.set_language(lang_code)
+            # Persist the explicit choice so it survives a restart instead of
+            # being overwritten by the OS language detection on next launch.
+            prefs.set_language(lang_code)
             self.retranslate()
 
     def _handle_check_updates(self) -> None:

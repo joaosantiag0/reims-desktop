@@ -59,6 +59,13 @@ class TestPrefs(PrefsEnvTestCase):
         prefs.set_last_vm_policy("sometimes")
         self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ASK)
 
+    def test_language_preference_roundtrip(self):
+        self.assertIsNone(prefs.get_language())
+        prefs.set_language("en_US")
+        self.assertEqual(prefs.get_language(), "en_US")
+        prefs.set_language("pt_BR")
+        self.assertEqual(prefs.get_language(), "pt_BR")
+
     def test_corrupt_file_returns_empty(self):
         prefs.config_file().parent.mkdir(parents=True, exist_ok=True)
         with open(prefs.config_file(), "w", encoding="utf-8") as f:
