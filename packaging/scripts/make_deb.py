@@ -133,10 +133,17 @@ def build_deb_native(pkg_root: Path, output_deb: Path) -> Path:
 
 
 def build_deb(pkg_root: Path, output_deb: Path, force_fallback: bool = False) -> Path:
-    """Builds a .deb package using dpkg-deb if present, otherwise native fallback."""
+    """Builds a .deb package using dpkg-deb if present, otherwise native fallback.
+
+    ``--root-owner-group`` is mandatory: without it dpkg-deb stores the build
+    user's uid/gid in data.tar.gz. Building as a normal user (uid 1000/1001)
+    then ships files owned by that uid — including
+    /etc/sudoers.d/90-reims-vm-mode, which makes sudo refuse every call
+    ("is owned by uid 1001, should be 0") and leaves the system unmanageable.
+    """
     dpkg_deb = shutil.which("dpkg-deb")
     if dpkg_deb and not force_fallback:
-        cmd = [dpkg_deb, "--build", "-Zgzip", str(pkg_root), str(output_deb)]
+        cmd = [dpkg_deb, "--build", "--root-owner-group", "-Zgzip", str(pkg_root), str(output_deb)]
         subprocess.run(cmd, check=True)
         return output_deb
     return build_deb_native(pkg_root, output_deb)
