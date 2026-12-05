@@ -1,0 +1,47 @@
+Package: reims-core
+Version: 0.1.0+nightly.20261205220411+dfacf749e788
+Section: admin
+Priority: optional
+Architecture: all
+Maintainer: Reims Desktop Team <dev@reims-desktop.org>
+Depends: qemu-system-x86, ovmf, swtpm, libvulkan1, mesa-vulkan-drivers, udev, openssh-server, ufw
+Description: Core configuration and kernel rules for Reims Desktop (reims-vgpu)
+ Configures kernel modules (/dev/udmabuf, kvm) and udev access rules
+ required for accelerated macOS guest virtualization on Linux hosts.
+Filename: pool/main/reims-core_0.1.0+nightly.20261205220411+dfacf749e788_all.deb
+Size: 10497314
+SHA256: 668c6b1c944c8dff9750517a362c6c434eb245865b87302cc4fea6bc5db1e22c
+MD5sum: 69903ef06d9bd4a3362b96f857927c20
+
+Package: reims-gui
+Version: 0.1.0+nightly.20261205220411+dfacf749e788
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Reims Desktop Team <dev@reims-desktop.org>
+Depends: python3 (>= 3.10), python3-pyqt6 | python3-pyside6 | python3-pyqt5, reims-core (>= 0.1.0)
+Description: Graphical Interface for Reims Desktop and reims-desktop-ctl
+ Modern Qt6 graphical user interface for managing macOS virtual machines
+ with hardware-accelerated graphics using reims-vgpu and Vulkan.
+Filename: pool/main/reims-gui_0.1.0+nightly.20261205220411+dfacf749e788_all.deb
+Size: 3861130
+SHA256: b1019168fe540ff3583387374a3da2c7c0b80120e18e676ae58fe6b807976af4
+MD5sum: d60be2dd4d68887e55cca59dedc33f54
+
+Package: reims-web
+Version: 0.1.0+nightly.20261205220411+dfacf749e788
+Section: utils
+Priority: optional
+Architecture: all
+Maintainer: Reims Desktop Team <dev@reims-desktop.org>
+Depends: python3 (>= 3.10), python3-fastapi, python3-uvicorn, scrot, xdotool, x11-utils, reims-core (>= 0.1.0), reims-gui (>= 0.1.0)
+Description: Proxmox-style Web Console for Reims Desktop
+ Browser-based VM manager (FastAPI + vanilla JS SPA) listening on :8006,
+ reusing the Qt-free core layer of reims-gui to control reims-ctl:
+ live host charts, diagnostics, GPU list, VM lifecycle and creation wizard.
+ Reims Desktop is an independent community project with no affiliation with
+ Apple Inc. or the upstream Reims (steelbrain/reims-vgpu) project.
+Filename: pool/main/reims-web_0.1.0+nightly.20261205220411+dfacf749e788_all.deb
+Size: 10414360
+SHA256: f8aecb70a08deb6c29cace38593b9f2b3ed15283964818c4ec5a2ff1707d895e
+MD5sum: aba6e3e1db10d7cb7752c52c56f20484

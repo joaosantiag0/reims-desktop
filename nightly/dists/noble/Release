@@ -1,0 +1,19 @@
+Origin: Reims Desktop
+Label: Reims Desktop
+Suite: noble
+Codename: noble
+Version: 24.04
+Architectures: amd64 all
+Components: main
+Description: Official Reims Desktop APT Repository
+Date: Sat, 05 Dec 2026 22:04:21 UTC
+MD5Sum:
+ a721d013c9faad8f67af4d50b2511600 2336 main/binary-amd64/Packages
+ 4825673e2ff4b1de76c1a45f4588a048 1076 main/binary-amd64/Packages.gz
+ a721d013c9faad8f67af4d50b2511600 2336 main/binary-all/Packages
+ 4825673e2ff4b1de76c1a45f4588a048 1076 main/binary-all/Packages.gz
+SHA256:
+ cd1e8ef3e3ee14ec78738f9249ff9c6b2535cb2c572653c5d38696fcea531a35 2336 main/binary-amd64/Packages
+ c695fb8566d5116635a4dd91bd39d91d7a2945cda631662ab155b7b513ca1f65 1076 main/binary-amd64/Packages.gz
+ cd1e8ef3e3ee14ec78738f9249ff9c6b2535cb2c572653c5d38696fcea531a35 2336 main/binary-all/Packages
+ c695fb8566d5116635a4dd91bd39d91d7a2945cda631662ab155b7b513ca1f65 1076 main/binary-all/Packages.gz

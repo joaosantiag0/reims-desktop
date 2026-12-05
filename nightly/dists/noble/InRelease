@@ -1,0 +1,38 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Reims Desktop
+Label: Reims Desktop
+Suite: noble
+Codename: noble
+Version: 24.04
+Architectures: amd64 all
+Components: main
+Description: Official Reims Desktop APT Repository
+Date: Sat, 05 Dec 2026 22:04:21 UTC
+MD5Sum:
+ a721d013c9faad8f67af4d50b2511600 2336 main/binary-amd64/Packages
+ 4825673e2ff4b1de76c1a45f4588a048 1076 main/binary-amd64/Packages.gz
+ a721d013c9faad8f67af4d50b2511600 2336 main/binary-all/Packages
+ 4825673e2ff4b1de76c1a45f4588a048 1076 main/binary-all/Packages.gz
+SHA256:
+ cd1e8ef3e3ee14ec78738f9249ff9c6b2535cb2c572653c5d38696fcea531a35 2336 main/binary-amd64/Packages
+ c695fb8566d5116635a4dd91bd39d91d7a2945cda631662ab155b7b513ca1f65 1076 main/binary-amd64/Packages.gz
+ cd1e8ef3e3ee14ec78738f9249ff9c6b2535cb2c572653c5d38696fcea531a35 2336 main/binary-all/Packages
+ c695fb8566d5116635a4dd91bd39d91d7a2945cda631662ab155b7b513ca1f65 1076 main/binary-all/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsUimUACgkQ3iA/ySEd
+mNXQsQ//WYgpOTdaMiVOLIVGRKtjkk6TpLKtBbarw+4cc4AqRwbUNi8tg/rN9s1F
+YByk0G4X13nDbuA+2eKsWQH6KfSP0UgC3w6qeWjbEfZqrgi3lbSz21AaZ3j+0L3y
+VYPPeRpWePRLQQ8P+HJsrevV15YgYLkdMLsdfJ1UzovYtLXNbSjZGXqcvLIw5qoR
+tV9Ki5JM20cc2C1LXnqlEcibeadfjGU3Kc6zIKHxTPl9tQ8z4XsjY2EjYUKuNS9p
+YQBEutPilT0s3+WpnW/M49iIsryuNRrjSXjuScLxxSxd9p3RGaBfqrhbNj4OvLpc
++Ag7pNtqJ5xYJfCcZRfVrjfMz1Oyl6ZDjf74/+ao7jsPpm9mTb7XtNQ7a5rS4gK8
+jW+SRPflRTCaGAhLB6z+1A0VWdW9x+74rx3n40FPjh2bfhYmdcOkz2ErpzHnkWc9
+IRzPisebRsl7qkQUVFewP8irBYPIMXBD+2VRlFiL+oeT3DcTv0fKuvvjafpM0I2c
+D+mef4Lx2TMWtj5z9L7OHy0SlOFa6J2zXePdblp+72LpP20YTLWfY/7LbiwgK2Lm
+7ylOMfS2MhWhkVs/WnJHs7zfSh7gxeTUFjy6jujcjxslolKlwqFbYhyZSU7sVa1g
+4OiZmRRM46IHRUkfLNRQG1jGscHiA5Zzn23OAnPeid5Uh3qCNMg=
+=PDo2
+-----END PGP SIGNATURE-----
