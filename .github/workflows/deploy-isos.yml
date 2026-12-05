@@ -1,0 +1,161 @@
+name: Publish ISO downloads
+
+# Publica as ISOs mais recentes em https://reims-desktop.stageapps.com.br
+# (nginx na VPS + rota do Traefik registrada no nameserver).
+#
+# - roda depois de cada build do ISO remasterizado (workflow_run) e manualmente;
+# - a VPS baixa as ISOs direto do GitHub Releases (não passam pelo runner);
+# - mantém as 5 mais recentes, com .sha256 e manifest.json para o flasher.
+on:
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: "Quantas ISOs manter no servidor"
+        required: false
+        default: "5"
+  workflow_run:
+    workflows:
+      - "Build Reims Desktop ISO (Lubuntu remaster)"
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iso-site-deploy
+  cancel-in-progress: false
+
+env:
+  ISO_SITE_DOMAIN: reims-desktop.stageapps.com.br
+  ISO_SITE_PORT: "3510"
+  ADMIN_API_URL: https://nameserver.stageapps.com.br
+  # $HOME expande no shell REMOTO (os comandos vão entre aspas duplas);
+  # o nome relativo é usado no scp, que não expande variáveis.
+  APP_DIR: $HOME/apps/reims-iso
+  APP_DIR_REL: apps/reims-iso
+  GITHUB_REPO: joaosantiag0/reims-desktop
+  VPS_HOST: ${{ secrets.VPS_HOST }}
+  VPS_USER: ${{ secrets.VPS_USER }}
+  VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+  VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+  VPS_PUBLIC_IP: ${{ secrets.VPS_PUBLIC_IP }}
+  TRAEFIK_API_KEY: ${{ secrets.TRAEFIK_API_KEY }}
+  TRAEFIK_PROJECT_ID: ${{ secrets.TRAEFIK_PROJECT_ID }}
+
+jobs:
+  publish:
+    name: Sync ISOs and route the domain
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate deploy secrets
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in VPS_HOST VPS_USER VPS_SSH_KEY VPS_KNOWN_HOSTS VPS_PUBLIC_IP; do
+            [ -n "${!name:-}" ] || missing+=("$name")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Missing secrets: ${missing[*]}" >&2
+            echo "Configure em Settings → Secrets and variables → Actions" >&2
+            echo "Necessários: VPS_HOST, VPS_USER, VPS_SSH_KEY, VPS_KNOWN_HOSTS, VPS_PUBLIC_IP" >&2
+            exit 1
+          fi
+
+      - name: Install workflow dependencies
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq jq openssh-client curl
+
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<'EOF'
+          Host *
+            IdentityFile ~/.ssh/deploy_key
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+          EOF
+          sed -i 's/^[[:space:]]*//' ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      - uses: actions/checkout@v4
+
+      - name: Install site scaffolding on the VPS
+        run: |
+          # shellcheck shell=bash disable=SC2029
+          set -euo pipefail
+          # Expansão local proposital: os comandos remotos são montados aqui e
+          # vão numa variável. $HOME fica para o shell remoto expandir.
+          mkdir_cmd="mkdir -p \"${APP_DIR}/isos\""
+          ssh "${VPS_USER}@${VPS_HOST}" "$mkdir_cmd"
+          scp deploy/iso-site/docker-compose.yml deploy/iso-site/nginx.conf \
+            "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
+          scp deploy/scripts/sync-isos.sh deploy/scripts/render-iso-site.sh \
+            "${VPS_USER}@${VPS_HOST}:${APP_DIR_REL}/"
+          chmod_cmd="chmod +x \"${APP_DIR}/sync-isos.sh\" \"${APP_DIR}/render-iso-site.sh\""
+          ssh "${VPS_USER}@${VPS_HOST}" "$chmod_cmd"
+          # docker compose lê este .env na VPS (porta local usada só para debug).
+          write_env_cmd="cat > \"${APP_DIR}/.env\""
+          printf 'ISO_SITE_PORT=%s\n' "${ISO_SITE_PORT}" \
+            | ssh "${VPS_USER}@${VPS_HOST}" "$write_env_cmd"
+
+      - name: Start/refresh nginx
+        run: |
+          # shellcheck shell=bash disable=SC2029
+          up_cmd="cd \"${APP_DIR}\" && docker compose up -d --remove-orphans"
+          ssh "${VPS_USER}@${VPS_HOST}" "$up_cmd"
+          # O nginx.conf é bind-mount: recarrega para valer a versão recém-copiada.
+          reload_cmd="cd \"${APP_DIR}\" && docker compose exec -T isos nginx -s reload"
+          ssh "${VPS_USER}@${VPS_HOST}" "$reload_cmd"
+
+      - name: Sync the latest ISOs
+        run: |
+          # shellcheck shell=bash disable=SC2029
+          KEEP="${{ github.event.inputs.keep || '5' }}"
+          sync_cmd="bash \"${APP_DIR}/sync-isos.sh\" '${GITHUB_REPO}' \"${APP_DIR}/isos\" '${KEEP}'"
+          ssh "${VPS_USER}@${VPS_HOST}" "$sync_cmd"
+
+      - name: Register the domain on the nameserver
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          if [ -z "${TRAEFIK_API_KEY:-}" ] || [ -z "${TRAEFIK_PROJECT_ID:-}" ]; then
+            echo "::warning::TRAEFIK_API_KEY/TRAEFIK_PROJECT_ID ausentes — domínio não registrado"
+            exit 0
+          fi
+          # shellcheck disable=SC1091
+          source deploy/scripts/traefik-domain-api.sh
+          wait_for_nameserver_api
+          TARGET="http://reims-isos:80"
+          echo "Registrando ${ISO_SITE_DOMAIN} -> ${TARGET}"
+          DOMAIN_ID=$(register_domain "${ISO_SITE_DOMAIN}" "${TARGET}")
+          echo "Domínio registrado (id=${DOMAIN_ID})"
+
+      - name: Health check
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 12); do
+            CODE=$(curl -s --max-time 15 -o /dev/null -w '%{http_code}' "https://${ISO_SITE_DOMAIN}/manifest.json" 2>/dev/null) || CODE="000"
+            if [ "$CODE" = "200" ]; then
+              echo "https://${ISO_SITE_DOMAIN}/manifest.json → HTTP 200"
+              curl -fsS "https://${ISO_SITE_DOMAIN}/manifest.json" | jq -r '.isos[] | "  \(.version)  \(.name)  \(.size) bytes"'
+              exit 0
+            fi
+            echo "Aguardando ${ISO_SITE_DOMAIN} (HTTP ${CODE}, ${i}/12)..."
+            sleep 10
+          done
+          echo "::warning::Health check não passou (DNS/Traefik podem precisar de tempo)"
+
+      - name: Report
+        run: |
+          {
+            echo "## ISOs publicadas"
+            echo ""
+            echo "- Site: https://${ISO_SITE_DOMAIN}"
+            echo "- Manifest: https://${ISO_SITE_DOMAIN}/manifest.json"
+            echo "- Mantidas: ${{ github.event.inputs.keep || '5' }} versões mais recentes"
+            echo "- Trigger: ${{ github.event_name }}"
+          } >> "$GITHUB_STEP_SUMMARY"

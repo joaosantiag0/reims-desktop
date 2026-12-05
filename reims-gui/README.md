@@ -15,21 +15,25 @@ Engineered for **Reims Desktop** (Ubuntu 24.04 LTS / LXQt base), but compatible 
 
 * **Virtual Machine Manager:** Real-time visual status monitoring (Running, Stopped, Error), vCPUs, RAM, and assigned vGPU.
 * **New VM Wizard:**
-  * macOS release selector (macOS 26 Tahoe, macOS 15 Sequoia, macOS 14 Sonoma).
-  * Fine-grained resource allocation for vCPUs, RAM, and disk storage with intuitive sliders.
-  * Physical GPU selection for Vulkan acceleration.
+  * macOS release selector (macOS 26 Tahoe, 15 Sequoia, 14 Sonoma, 13 Ventura).
+  * Fine-grained resource allocation for vCPUs, RAM, and disk storage.
+  * Physical GPU selection for Vulkan acceleration, display count/resolution and graphics backend.
   * Direct downloads of Apple recovery installers via `reims-desktop-util`.
+* **VM Settings & Power:** edit CPU/RAM/GPU, audio/network/SSH, disk controller, logs and extra QEMU args; ACPI shutdown or force stop with configurable timeouts.
 * **Host Health Diagnostics (Doctor Panel):**
   * Live verification of KVM availability (`/dev/kvm`), `/dev/udmabuf` kernel module, Vulkan drivers (NVIDIA/AMD/Intel), and compatible QEMU binary.
+  * Warning dialogs with remediation when a required component is missing.
+* **Web Console Security:** enable/disable `reims-web`, set the admin password and configure TOTP 2FA from the Control Center (shared `web-auth.json`).
 * **Quick Actions:**
   * Start VM (launches dedicated window with Vulkan acceleration).
-  * Terminal view (`reims-desktop-ctl view`).
   * Graceful shutdown (ACPI) or force stop.
-  * Machine configuration adjustments (`reims-desktop-ctl set`).
+  * Machine configuration adjustments (`reims-desktop-ctl set`), including OpenCore updates.
+  * Restore the LXQt desktop when VM Mode left it suspended.
 * **Internationalization (i18n):**
   * Full native support for **English (en_US)**, **Portuguese (pt_BR)**, and **Spanish (es_ES)**, with automatic system language detection and dynamic switching in the header.
 * **Mock / Demo Mode:**
   * Allows UI execution, development, and unit testing on systems without KVM or Vulkan hardware (`reims-desktop --mock`).
+* **CLI flags:** `--mock`, `--lang <pt_BR|en_US|es_ES>`, `--binary <path-to-ctl>`, `--open-last-vm`.
 
 ---
 

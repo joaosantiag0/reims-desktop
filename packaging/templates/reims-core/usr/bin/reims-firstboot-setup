@@ -14,13 +14,37 @@ TMP_DEB="/tmp/reims-vgpu-amd64.deb"
 
 log() { echo "[reims-firstboot] $*"; }
 
-if [[ -e "${FLAG_FILE}" ]]; then
+# REIMS_FORCE=1 roda de novo mesmo depois do primeiro boot, para o botão
+# "Consertar" do Diagnóstico do Host (o guard de flag é só para o boot).
+if [[ -e "${FLAG_FILE}" && "${REIMS_FORCE:-0}" != "1" ]]; then
     log "Primeiro boot já concluído; nada a fazer."
     exit 0
 fi
 mkdir -p "${FLAG_DIR}"
 
 command -v dpkg >/dev/null 2>&1 || { log "dpkg não disponível; abortando."; exit 1; }
+
+# 0. Garante módulos kvm/udmabuf, regras udev e grupos de usuários humanos
+if command -v modprobe >/dev/null 2>&1; then
+    modprobe kvm || true
+    modprobe udmabuf || true
+fi
+if command -v udevadm >/dev/null 2>&1; then
+    udevadm control --reload-rules || true
+    udevadm trigger --subsystem-match=misc --sysname-match=kvm --sysname-match=udmabuf || true
+fi
+if command -v usermod >/dev/null 2>&1; then
+    for g in kvm render video; do
+        getent group "${g}" >/dev/null 2>&1 || groupadd -r "${g}" || true
+    done
+    while IFS=: read -r uname _ uid _ _ _ _; do
+        if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 ]]; then
+            for g in kvm render video; do
+                usermod -aG "${g}" "${uname}" >/dev/null 2>&1 || true
+            done
+        fi
+    done < /etc/passwd
+fi
 
 # 1. Rede: espera até 60s por uma conexão (ethernet ou Wi-Fi já configurado)
 net_connected() {
@@ -43,6 +67,20 @@ if ! net_connected; then
 fi
 log "Rede conectada."
 
+# 1b. Kernel >= 7.2: o reims-vgpu recusa iniciar VMs em kernels anteriores
+# (udmabuf sobre large pages é malformado antes do 7.2). Sem isso o usuário
+# cai no erro "this host runs Linux X, ... needs Linux 7.2 or later".
+# Best-effort: uma falha aqui não pode impedir o resto do setup.
+if [ -x /usr/bin/reims-install-kernel ]; then
+    log "Verificando requisito de kernel (>= 7.2) para o reims-vgpu ..."
+    if /usr/bin/reims-install-kernel; then
+        log "Kernel compatível verificado."
+    else
+        log "AVISO: kernel >= 7.2 não pôde ser instalado; VMs com reims-vgpu"
+        log "       ficarão bloqueadas até atualizar o kernel (use vmware-svga)."
+    fi
+fi
+
 # 2. Download do deb upstream (Release 'latest', asset de nome fixo)
 log "Baixando reims-vgpu (upstream) de ${ASSET_URL} ..."
 if ! curl -fSL --retry 3 --progress-bar -o "${TMP_DEB}" "${ASSET_URL}"; then
@@ -60,6 +98,34 @@ log "Sincronizando o apt (reims-core, reims-gui, reims-web e sistema) ..."
 apt-get update
 apt-get install -y reims-core reims-gui reims-web || true
 apt-get upgrade -y || true
+
+# Cria symlinks de QEMU em ~/.local/share/reims-ctl/qemu/current/bin/ para cada
+# usuário humano imediatamente, sem exigir logout/login após o firstboot.
+# O setup roda COMO O USUÁRIO (não como root): assim symlinks no home do usuário
+# nunca são seguidos com privilégio de root.
+if [[ -x /usr/bin/reims-ctl-env-setup ]]; then
+    if command -v runuser >/dev/null 2>&1; then
+        while IFS=: read -r uname _ uid _ _ uhome _; do
+            if [[ "${uid}" -ge 1000 && "${uid}" -lt 65534 && "${uhome}" == /* && -d "${uhome}" ]]; then
+                target="${uhome}/.local/share/reims-ctl"
+                # Corrige diretórios criados como root por versões antigas, mas só
+                # quando o caminho real continua dentro do home (nunca via symlink).
+                if command -v stat >/dev/null 2>&1 && command -v realpath >/dev/null 2>&1 \
+                    && [[ -d "${target}" && ! -L "${target}" ]] \
+                    && [[ "$(stat -c %u -- "${target}" 2>/dev/null)" != "${uid}" ]] \
+                    && [[ "$(realpath -e -- "${target}" 2>/dev/null)" == "${target}" ]]; then
+                    chown -R "${uid}:$(id -g "${uname}" 2>/dev/null || echo "${uid}")" "${target}" 2>/dev/null || true
+                fi
+                runuser -u "${uname}" -- /usr/bin/env HOME="${uhome}" /usr/bin/reims-ctl-env-setup </dev/null || true
+            fi
+        done < /etc/passwd
+    else
+        log "runuser indisponível; symlinks de QEMU serão criados na sessão do usuário."
+    fi
+    if [[ -d /var/lib/reims-ctl ]]; then
+        HOME=/var/lib/reims-ctl /usr/bin/reims-ctl-env-setup || true
+    fi
+fi
 
 rm -f "${TMP_DEB}"
 touch "${FLAG_FILE}"

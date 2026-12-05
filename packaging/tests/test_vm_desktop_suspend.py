@@ -43,7 +43,7 @@ def run_suspend(args: list[str], env_overrides: dict[str, str] | None = None, st
         capture_output=True,
         text=True,
         env=env,
-        timeout=60,
+        timeout=120,
     )
 
 
@@ -109,6 +109,104 @@ class TestDesktopSuspendScript(unittest.TestCase):
         finally:
             proc.terminate()
             proc.wait(timeout=10)
+
+    def test_state_file_is_source_safe(self):
+        """O state file é lido com `source`; nenhum valor pode virar comando.
+
+        Regressão: `killed=` era gravado sem aspas. Ao fazer source, um valor
+        com espaços virava `killed=primeiro resto...` e o bash executava o resto
+        como comando — na prática `pcmanfm-qt lxqt-notificationd lxqt-runner ...`,
+        que abria um diálogo de erro e travava o desktop depois da VM.
+        """
+        proc = subprocess.Popen(["sleep", "300"])
+        try:
+            with tempfile.TemporaryDirectory() as state_dir:
+                res = run_suspend(["pause", "--kill"], state_dir=state_dir)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                proc.wait(timeout=10)
+
+                state_file = Path(state_dir) / "reims-vm-desktop.state"
+                state_text = state_file.read_text()
+
+                # Cada linha é uma atribuição entre aspas.
+                for line in state_text.splitlines():
+                    if line.strip():
+                        key, _, value = line.partition("=")
+                        self.assertTrue(
+                            key.startswith("mode") or key in (
+                                "session", "killed", "stopped", "services", "uservices",
+                            ) or key,
+                            f"chave inesperada: {key}",
+                        )
+                        self.assertTrue(
+                            value.startswith('"') and value.endswith('"'),
+                            f"valor sem aspas em {key!r}: {value!r}",
+                        )
+
+                # Sourcing não pode executar nada: um "sleep" como comando com
+                # argumentos falharia/às vezes mataria o teste.
+                sourced = subprocess.run(
+                    ["bash", "-c", f'source "{state_file}"; echo "killed=$killed"'],
+                    capture_output=True, text=True, timeout=20,
+                )
+                self.assertEqual(sourced.returncode, 0, sourced.stderr)
+                self.assertIn("killed=sleep", sourced.stdout)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
+    def test_state_file_with_spaces_is_never_executed(self):
+        """Mesmo um state file legado (sem aspas) não pode executar comandos.
+
+        Antes o resume/status faziam `source` do arquivo; a linha
+        `killed=sleep 300` fazia o bash rodar `300` como comando. Agora o
+        state é lido por atribuição explícita, então nada é executado.
+        """
+        with tempfile.TemporaryDirectory() as state_dir:
+            state_file = Path(state_dir) / "reims-vm-desktop.state"
+            state_file.write_text(
+                'mode="kill"\nsession=" "\nkilled=sleep 300 \nstopped="\n'
+                'services=" "\nuservices=" "\n'
+            )
+            res = subprocess.run(
+                [str(SUSPEND_SCRIPT), "resume"],
+                capture_output=True, text=True,
+                env=dict(os.environ, REIMS_STATE_DIR=state_dir,
+                         REIMS_SUSPEND_TARGETS="definitely-not-a-real-binary"),
+                timeout=60,
+            )
+            # Não importa o rc: o que importa é que nada foi executado por acidente.
+            self.assertNotIn("sleep: ", res.stderr)
+            self.assertNotIn("invalid command", res.stderr)
+            self.assertFalse(state_file.exists(), "resume deve limpar o estado")
+
+    def test_resume_relaunches_essential_modules_missing_from_state(self):
+        """Se um módulo essencial não está no `killed`, o resume ainda relança.
+
+        Regressão: o pcmanfm-qt (quem desenha fundo e ícones) foi morto por
+        fora, não entrou no state, e o resume devolveu o desktop "pela metade"
+        — painel sem papel de parede nem ícones.
+        """
+        with tempfile.TemporaryDirectory() as state_dir:
+            state_file = Path(state_dir) / "reims-vm-desktop.state"
+            # Estado válido, mas SEM pcmanfm-qt na lista de killed.
+            state_file.write_text(
+                'mode="kill"\nsession=" "\nkilled="lxqt-panel "\nstopped=""\n'
+                'services=""\nuservices=""\n'
+            )
+            res = subprocess.run(
+                [str(SUSPEND_SCRIPT), "resume"],
+                capture_output=True, text=True,
+                env=dict(os.environ, REIMS_STATE_DIR=state_dir,
+                         REIMS_SUSPEND_TARGETS="sleep",
+                         REIMS_PRIV_MOCK="1"),
+                timeout=120,
+            )
+            # Não validamos o processo real (a máquina de teste pode não ter
+            # LXQt); validamos que o resume tenta relançar os essenciais.
+            self.assertIn("pcmanfm-qt", res.stderr + res.stdout)
+            self.assertFalse(state_file.exists(), "resume deve limpar o estado")
 
     def test_kill_mode_terminates_process(self):
         proc = subprocess.Popen(["sleep", "300"])

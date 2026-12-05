@@ -35,7 +35,7 @@ This document establishes operational guidelines, best practices, and mandatory 
 1. **Pre-check:** Inspect current repository status (`git status`, existing test suites).
 2. **Incremental Implementation:** Make cohesive changes in small, logical steps.
 3. **Validation:** Run all test suites across projects.
-4. **Clear Communication:** Document changes clearly with absolute file links and state test results.
+4. **Clear Communication:** Document changes clearly with absolute file links and state test results. Anything published to GitHub follows Section 5 (English only).
 
 ---
 
@@ -47,3 +47,16 @@ This document establishes operational guidelines, best practices, and mandatory 
 * **Zero Apple Binaries:** Never commit, bundle, or distribute any Apple proprietary binaries, ROMs, firmware, kernel images, DMGs, or copyrighted macOS assets in this repository or in any generated `.deb` packages or ISOs.
 * **User-Side Recovery:** Any macOS recovery downloads or installation assets must only be fetched directly by the end-user on their own machine from Apple's public servers.
 * **No Affiliation Disclaimers:** Always maintain clear disclaimers that Reims Desktop is an independent, unofficial community project with **no connection to or affiliation with Apple Inc. or upstream Reims (`steelbrain/reims-vgpu`)**.
+
+---
+
+## 5. GitHub Language (Mandatory)
+
+> [!IMPORTANT]
+> **Everything published on GitHub is written in English.**
+
+* **English only on GitHub:** Commit messages, PR titles and bodies, review comments, issues, release notes, GitHub Actions workflow names/steps, repository docs, and code comments must be written in English.
+* **Portuguese/Spanish live only in the product:** natural-language user-facing text belongs in the locale files (`locales/en_US.json`, `pt_BR.json`, `es_ES.json`) or in the project's own user documentation, never in GitHub artifacts.
+* **Translations keep technical terms intact:** code, identifiers, file paths, commands, log excerpts, error strings, and CI output stay verbatim inside translation; only the prose around them is translated.
+* **Legacy content is fixed on touch:** when editing an existing Portuguese PR, issue, or doc, translate the whole item instead of mixing languages. Merged PR titles and bodies should also be normalized to English.
+* **Conventional Commits:** keep the `type(scope): subject` format in English, e.g. `fix(iso): keep Plymouth frames small so the initrd fits in VM RAM`.

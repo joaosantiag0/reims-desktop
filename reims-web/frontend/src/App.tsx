@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Header } from "@/components/layout/Header";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { ConfirmModal, ToastContainer } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import { CreateVmPage } from "@/pages/CreateVmPage";
 import { LoginPage } from "@/pages/LoginPage";
 import { MonitoringPage } from "@/pages/MonitoringPage";
@@ -24,6 +25,7 @@ import type {
 } from "@/types/vm";
 
 export function App() {
+  const { t } = useI18n();
   const [authChecked, setAuthChecked] = useState(false);
   const [authRequired, setAuthRequired] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
@@ -58,7 +60,7 @@ export function App() {
       const id = `${Date.now()}-${Math.random()}`;
       setToasts((prev) => [...prev.slice(-4), { id, kind, title, description }]);
       window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
+        setToasts((prev) => prev.filter((toast) => toast.id !== id));
       }, 4500);
     },
     []
@@ -109,7 +111,7 @@ export function App() {
           .restoreDesktop()
           .then((res) => {
             if (res.restored) {
-              addToast("success", "Desktop restaurado", "O Modo VM liberou o desktop novamente.");
+              addToast("success", t("web.desktop.restored_title"), t("web.desktop.restored_desc"));
             }
             return api.getDesktopStatus();
           })
@@ -123,24 +125,24 @@ export function App() {
     } finally {
       setLoading(false);
     }
-  }, [addToast]);
+  }, [addToast, t]);
 
   const handleRestoreDesktop = useCallback(async () => {
     setRestoringDesktop(true);
     try {
       const res = await api.restoreDesktop();
       if (res.restored) {
-        addToast("success", "Desktop restaurado");
+        addToast("success", t("web.desktop.restored_title"));
       } else if (res.state === "running") {
-        addToast("info", "O desktop já está ativo");
+        addToast("info", t("web.desktop.already_running"));
       }
       setDesktopStatus(await api.getDesktopStatus());
     } catch (e) {
-      addToast("error", "Não foi possível restaurar o desktop", String(e));
+      addToast("error", t("web.desktop.restore_failed"), String(e));
     } finally {
       setRestoringDesktop(false);
     }
-  }, [addToast]);
+  }, [addToast, t]);
 
   useEffect(() => {
     if (!authenticated) return;
@@ -170,7 +172,7 @@ export function App() {
       addToast("success", successMsg);
       await refreshAll();
     } catch (e) {
-      addToast("error", `Erro ao executar ${action} em "${name}"`, String(e));
+      addToast("error", t("web.vm.action_error", { action: t(`web.vm.action.${action}`), name }), String(e));
     } finally {
       setBusyMap((m) => ({ ...m, [name]: null }));
     }
@@ -194,7 +196,7 @@ export function App() {
   if (!authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#090A10] text-sm text-slate-400">
-        Conectando ao servidor Reims...
+        {t("web.connecting")}
       </div>
     );
   }
@@ -244,21 +246,21 @@ export function App() {
               busyMap={busyMap}
               onNavigate={setPage}
               onSelectVm={handleSelectVm}
-              onStartVm={(n) => runVmAction(n, "start", () => api.startVm(n), `VM "${n}" iniciada`)}
-              onStopVm={(n, f) => runVmAction(n, "stop", () => api.stopVm(n, f), `VM "${n}" parada`)}
-              onRestartVm={(n) => runVmAction(n, "restart", () => api.restartVm(n), `VM "${n}" reiniciada`)}
-              onSuspendVm={(n) => runVmAction(n, "suspend", () => api.suspendVm(n), `VM "${n}" suspensa`)}
+              onStartVm={(n) => runVmAction(n, "start", () => api.startVm(n), t("web.vm.started", { name: n }))}
+              onStopVm={(n, f) => runVmAction(n, "stop", () => api.stopVm(n, f), t("web.vm.stopped", { name: n }))}
+              onRestartVm={(n) => runVmAction(n, "restart", () => api.restartVm(n), t("web.vm.restarted", { name: n }))}
+              onSuspendVm={(n) => runVmAction(n, "suspend", () => api.suspendVm(n), t("web.vm.suspended", { name: n }))}
               onOpenConsole={handleOpenConsole}
               onSnapshotVm={async (n) => {
                 try {
-                  const snap = await api.createSnapshot(n, `snap-${Date.now()}`, "Snapshot rápido");
-                  addToast("success", `Snapshot "${snap.name}" criado para "${n}"`);
+                  const snap = await api.createSnapshot(n, `snap-${Date.now()}`, t("web.snapshot.quick_description"));
+                  addToast("success", t("web.snapshot.created", { name: snap.name, vm: n }));
                 } catch (e) {
-                  addToast("error", `Erro ao criar snapshot para "${n}"`, String(e));
+                  addToast("error", t("web.snapshot.create_failed", { vm: n }), String(e));
                 }
               }}
               onCloneVm={(n) =>
-                addToast("info", `Clonagem de "${n}"`, "Operação ainda não integrada ao reims-ctl.")
+                addToast("info", t("web.vm.clone_title", { name: n }), t("web.vm.clone_unavailable"))
               }
               onDeleteVm={(n) => setDeleteTarget(n)}
             />
@@ -270,21 +272,21 @@ export function App() {
               busyMap={busyMap}
               onNavigate={setPage}
               onSelectVm={handleSelectVm}
-              onStartVm={(n) => runVmAction(n, "start", () => api.startVm(n), `VM "${n}" iniciada`)}
-              onStopVm={(n, f) => runVmAction(n, "stop", () => api.stopVm(n, f), `VM "${n}" parada`)}
-              onRestartVm={(n) => runVmAction(n, "restart", () => api.restartVm(n), `VM "${n}" reiniciada`)}
-              onSuspendVm={(n) => runVmAction(n, "suspend", () => api.suspendVm(n), `VM "${n}" suspensa`)}
+              onStartVm={(n) => runVmAction(n, "start", () => api.startVm(n), t("web.vm.started", { name: n }))}
+              onStopVm={(n, f) => runVmAction(n, "stop", () => api.stopVm(n, f), t("web.vm.stopped", { name: n }))}
+              onRestartVm={(n) => runVmAction(n, "restart", () => api.restartVm(n), t("web.vm.restarted", { name: n }))}
+              onSuspendVm={(n) => runVmAction(n, "suspend", () => api.suspendVm(n), t("web.vm.suspended", { name: n }))}
               onOpenConsole={handleOpenConsole}
               onSnapshotVm={async (n) => {
                 try {
-                  const snap = await api.createSnapshot(n, `snap-${Date.now()}`, "Snapshot rápido");
-                  addToast("success", `Snapshot "${snap.name}" criado para "${n}"`);
+                  const snap = await api.createSnapshot(n, `snap-${Date.now()}`, t("web.snapshot.quick_description"));
+                  addToast("success", t("web.snapshot.created", { name: snap.name, vm: n }));
                 } catch (e) {
-                  addToast("error", `Erro ao criar snapshot para "${n}"`, String(e));
+                  addToast("error", t("web.snapshot.create_failed", { vm: n }), String(e));
                 }
               }}
               onCloneVm={(n) =>
-                addToast("info", `Clonagem de "${n}"`, "Operação ainda não integrada ao reims-ctl.")
+                addToast("info", t("web.vm.clone_title", { name: n }), t("web.vm.clone_unavailable"))
               }
               onDeleteVm={(n) => setDeleteTarget(n)}
             />
@@ -339,8 +341,8 @@ export function App() {
               gpus={gpus}
               statsHistory={statsHistory}
               onBack={() => setPage("vms")}
-              onStart={(n) => runVmAction(n, "start", () => api.startVm(n), `VM "${n}" iniciada`)}
-              onStop={(n, f) => runVmAction(n, "stop", () => api.stopVm(n, f), `VM "${n}" parada`)}
+              onStart={(n) => runVmAction(n, "start", () => api.startVm(n), t("web.vm.started", { name: n }))}
+              onStop={(n, f) => runVmAction(n, "stop", () => api.stopVm(n, f), t("web.vm.stopped", { name: n }))}
               onOpenConsole={handleOpenConsole}
               onRefresh={refreshAll}
               onToast={addToast}
@@ -351,15 +353,15 @@ export function App() {
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title={`Remover "${deleteTarget}"?`}
-        description="Esta ação removerá permanentemente a máquina virtual e seus arquivos de disco no servidor."
-        confirmLabel="Remover VM"
+        title={t("web.delete.title", { name: deleteTarget ?? "" })}
+        description={t("web.delete.description")}
+        confirmLabel={t("web.delete.confirm")}
         loading={Boolean(deleteTarget && busyMap[deleteTarget] === "delete")}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={async () => {
           if (!deleteTarget) return;
           const target = deleteTarget;
-          await runVmAction(target, "delete", () => api.deleteVm(target), `VM "${target}" removida`);
+          await runVmAction(target, "delete", () => api.deleteVm(target), t("web.vm.deleted", { name: target }));
           setDeleteTarget(null);
           if (selectedVmName === target) setPage("vms");
         }}
@@ -367,31 +369,31 @@ export function App() {
 
       <ToastContainer
         toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))}
+        onDismiss={(id) => setToasts((prev) => prev.filter((toast) => toast.id !== id))}
       />
 
       {!authRequired && showFirstTimeAuth && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md rounded-2xl border border-[#292A3A] bg-[#141520] p-6 shadow-2xl">
             <h2 className="text-base font-semibold text-white">
-              Segurança do Acesso Web
+              {t("web.onboarding.title")}
             </h2>
             <p className="mt-1 text-xs text-slate-400">
-              Este é o seu primeiro acesso. Deseja definir uma senha de proteção agora ou continuar sem senha?
+              {t("web.onboarding.description")}
             </p>
             <div className="mt-4 space-y-3">
               <input
                 type="password"
                 value={firstTimePassword}
                 onChange={(e) => setFirstTimePassword(e.target.value)}
-                placeholder="Nova senha (opcional)"
+                placeholder={t("web.onboarding.password_placeholder")}
                 className="w-full rounded-lg border border-[#292A3A] bg-[#0B0C14] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-violet-500"
               />
               <input
                 type="password"
                 value={firstTimeConfirm}
                 onChange={(e) => setFirstTimeConfirm(e.target.value)}
-                placeholder="Confirmar senha"
+                placeholder={t("web.onboarding.confirm_placeholder")}
                 className="w-full rounded-lg border border-[#292A3A] bg-[#0B0C14] px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-violet-500"
               />
             </div>
@@ -405,14 +407,14 @@ export function App() {
                 }}
                 className="rounded-lg border border-[#292A3A] bg-[#1A1B28] px-3 py-2 text-xs font-medium text-slate-300 hover:bg-[#222436]"
               >
-                Continuar sem senha
+                {t("web.onboarding.skip")}
               </button>
               <button
                 type="button"
                 disabled={savingFirstTimeAuth || !firstTimePassword}
                 onClick={async () => {
                   if (firstTimePassword !== firstTimeConfirm) {
-                    addToast("error", "As senhas não coincidem");
+                    addToast("error", t("web.onboarding.password_mismatch"));
                     return;
                   }
                   setSavingFirstTimeAuth(true);
@@ -421,11 +423,11 @@ export function App() {
                     window.localStorage.setItem("reims_web_onboarding_done", "1");
                     setAuthRequired(true);
                     setShowFirstTimeAuth(false);
-                    addToast("success", "Senha configurada com sucesso");
+                    addToast("success", t("web.onboarding.password_saved"));
                   } catch (err) {
                     addToast(
                       "error",
-                      "Erro ao configurar senha",
+                      t("web.onboarding.password_error"),
                       err instanceof Error ? err.message : String(err)
                     );
                   } finally {
@@ -434,7 +436,7 @@ export function App() {
                 }}
                 className="rounded-lg bg-violet-600 px-3 py-2 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
               >
-                {savingFirstTimeAuth ? "Salvando..." : "Definir senha"}
+                {savingFirstTimeAuth ? t("web.onboarding.saving") : t("web.onboarding.set_password")}
               </button>
             </div>
           </div>

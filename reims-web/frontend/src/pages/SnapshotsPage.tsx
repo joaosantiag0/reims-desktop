@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Archive, Camera, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { Button, Card } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
 import type { VmBackup, VmInfo, VmSnapshot } from "@/types/vm";
 
@@ -11,6 +12,7 @@ export function SnapshotsPage({
   vms: VmInfo[];
   onToast: (kind: "success" | "error" | "info", title: string, desc?: string) => void;
 }) {
+  const { t, locale } = useI18n();
   const [tab, setTab] = useState<"snapshots" | "backups">("snapshots");
   const [snapshots, setSnapshots] = useState<VmSnapshot[]>([]);
   const [backups, setBackups] = useState<VmBackup[]>([]);
@@ -31,9 +33,9 @@ export function SnapshotsPage({
       setSnapshots(snaps);
       setBackups(bkps);
     } catch (e) {
-      onToast("error", "Erro ao carregar snapshots/backups", String(e));
+      onToast("error", t("web.snapshots.load_error_title"), String(e));
     }
-  }, [onToast]);
+  }, [onToast, t]);
 
   useEffect(() => {
     refresh();
@@ -43,20 +45,24 @@ export function SnapshotsPage({
     if (!vmName || !snapName.trim()) return;
     setBusy(true);
     try {
-      const created = await api.createSnapshot(vmName, snapName.trim(), "Snapshot manual");
+      const created = await api.createSnapshot(
+        vmName,
+        snapName.trim(),
+        t("web.snapshots.default_description")
+      );
       setSnapName("");
       await refresh();
       onToast(
         "success",
-        `Snapshot "${created.name}" criado`,
+        t("web.snapshots.created_title", { name: created.name }),
         created.method === "qmp"
-          ? "Estado salvo a quente via QMP."
+          ? t("web.snapshots.created_qmp")
           : created.mocked
-            ? "Modo simulado ativo."
-            : "Snapshot QCOW2 salvo em disco."
+            ? t("web.snapshots.created_mocked")
+            : t("web.snapshots.created_qcow2")
       );
     } catch (e) {
-      onToast("error", "Falha ao criar snapshot", String(e));
+      onToast("error", t("web.snapshots.create_failed"), String(e));
     } finally {
       setBusy(false);
     }
@@ -66,9 +72,12 @@ export function SnapshotsPage({
     setBusy(true);
     try {
       await api.restoreSnapshot(s.vm_name, s.id);
-      onToast("success", `Snapshot "${s.name}" restaurado em "${s.vm_name}"`);
+      onToast(
+        "success",
+        t("web.snapshots.restored_title", { name: s.name, vm: s.vm_name })
+      );
     } catch (e) {
-      onToast("error", "Falha ao restaurar snapshot", String(e));
+      onToast("error", t("web.snapshots.restore_failed"), String(e));
     } finally {
       setBusy(false);
     }
@@ -79,9 +88,9 @@ export function SnapshotsPage({
     try {
       await api.deleteSnapshot(s.vm_name, s.id);
       await refresh();
-      onToast("success", `Snapshot "${s.name}" removido`);
+      onToast("success", t("web.snapshots.removed_title", { name: s.name }));
     } catch (e) {
-      onToast("error", "Falha ao remover snapshot", String(e));
+      onToast("error", t("web.snapshots.remove_failed"), String(e));
     } finally {
       setBusy(false);
     }
@@ -97,13 +106,17 @@ export function SnapshotsPage({
       );
       setBackupLabel("");
       await refresh();
-      onToast("success", `Backup "${created.label}" criado`, `Armazenado em ${created.path}`);
+      onToast(
+        "success",
+        t("web.snapshots.backup_created_title", { label: created.label }),
+        t("web.snapshots.backup_created_desc", { path: created.path })
+      );
     } catch (e) {
       onToast(
         "error",
-        "Falha ao criar backup",
+        t("web.snapshots.backup_create_failed"),
         String(e).includes("vm_must_be_stopped_for_backup")
-          ? "Desligue a VM antes de gerar um backup completo do disco."
+          ? t("web.snapshots.backup_stopped_hint")
           : String(e)
       );
     } finally {
@@ -115,13 +128,16 @@ export function SnapshotsPage({
     setBusy(true);
     try {
       await api.restoreBackup(b.vm_name, b.id);
-      onToast("success", `Backup "${b.label}" restaurado para "${b.vm_name}"`);
+      onToast(
+        "success",
+        t("web.snapshots.backup_restored_title", { label: b.label, vm: b.vm_name })
+      );
     } catch (e) {
       onToast(
         "error",
-        "Falha ao restaurar backup",
+        t("web.snapshots.backup_restore_failed"),
         String(e).includes("vm_must_be_stopped_for_backup")
-          ? "Desligue a VM antes de restaurar um backup completo."
+          ? t("web.snapshots.backup_restore_stopped_hint")
           : String(e)
       );
     } finally {
@@ -134,9 +150,9 @@ export function SnapshotsPage({
     try {
       await api.deleteBackup(b.vm_name, b.id);
       await refresh();
-      onToast("success", `Backup "${b.label}" removido`);
+      onToast("success", t("web.snapshots.backup_removed_title", { label: b.label }));
     } catch (e) {
-      onToast("error", "Falha ao remover backup", String(e));
+      onToast("error", t("web.snapshots.backup_remove_failed"), String(e));
     } finally {
       setBusy(false);
     }
@@ -146,10 +162,8 @@ export function SnapshotsPage({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-white">Snapshots e Backups</h1>
-          <p className="text-xs text-slate-400">
-            Snapshots QCOW2/QMP para restauração rápida e backups completos em disco externo.
-          </p>
+          <h1 className="text-xl font-semibold text-white">{t("web.snapshots.title")}</h1>
+          <p className="text-xs text-slate-400">{t("web.snapshots.subtitle")}</p>
         </div>
 
         <div className="flex rounded-lg border border-[#292A3A] bg-[#090A10] p-1 text-xs">
@@ -162,7 +176,7 @@ export function SnapshotsPage({
                 : "text-slate-400 hover:text-white"
             }`}
           >
-            Snapshots ({snapshots.length})
+            {t("web.snapshots.tab_snapshots", { count: snapshots.length })}
           </button>
           <button
             type="button"
@@ -173,7 +187,7 @@ export function SnapshotsPage({
                 : "text-slate-400 hover:text-white"
             }`}
           >
-            Backups ({backups.length})
+            {t("web.snapshots.tab_backups", { count: backups.length })}
           </button>
         </div>
       </div>
@@ -186,7 +200,7 @@ export function SnapshotsPage({
               onChange={(e) => setVmName(e.target.value)}
               className="rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
             >
-              {vms.length === 0 && <option value="">Nenhuma VM</option>}
+              {vms.length === 0 && <option value="">{t("web.snapshots.no_vms")}</option>}
               {vms.map((v) => (
                 <option key={v.name} value={v.name}>
                   {v.name} ({v.status})
@@ -197,7 +211,7 @@ export function SnapshotsPage({
               type="text"
               value={snapName}
               onChange={(e) => setSnapName(e.target.value)}
-              placeholder="Nome do snapshot (ex.: pre-xcode-update)"
+              placeholder={t("web.snapshots.name_placeholder")}
               className="flex-1 min-w-[200px] rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
             />
             <Button
@@ -208,17 +222,17 @@ export function SnapshotsPage({
               disabled={!vmName || !snapName.trim() || busy}
             >
               <Plus className="h-3.5 w-3.5" />
-              Criar Snapshot
+              {t("web.snapshots.create")}
             </Button>
           </Card>
 
           {snapshots.length === 0 ? (
             <Card className="flex flex-col items-center justify-center p-12 text-center">
               <Camera className="h-10 w-10 text-slate-600" />
-              <h3 className="mt-3 text-sm font-medium text-white">Nenhum snapshot salvo</h3>
-              <p className="mt-1 text-xs text-slate-400">
-                Crie um snapshot acima para registrar um ponto de restauração.
-              </p>
+              <h3 className="mt-3 text-sm font-medium text-white">
+                {t("web.snapshots.empty_title")}
+              </h3>
+              <p className="mt-1 text-xs text-slate-400">{t("web.snapshots.empty_desc")}</p>
             </Card>
           ) : (
             <div className="space-y-2.5">
@@ -237,7 +251,7 @@ export function SnapshotsPage({
                       )}
                     </div>
                     <div className="mt-1 text-slate-400">
-                      {new Date(s.created_at).toLocaleString("pt-BR")} • {s.description}
+                      {new Date(s.created_at).toLocaleString(locale)} • {s.description}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -248,7 +262,7 @@ export function SnapshotsPage({
                       onClick={() => handleRestoreSnapshot(s)}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Restaurar
+                      {t("web.snapshots.restore")}
                     </Button>
                     <Button
                       variant="danger"
@@ -257,7 +271,7 @@ export function SnapshotsPage({
                       onClick={() => handleDeleteSnapshot(s)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Remover
+                      {t("web.common.remove")}
                     </Button>
                   </div>
                 </Card>
@@ -273,7 +287,7 @@ export function SnapshotsPage({
               onChange={(e) => setVmName(e.target.value)}
               className="rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
             >
-              {vms.length === 0 && <option value="">Nenhuma VM</option>}
+              {vms.length === 0 && <option value="">{t("web.snapshots.no_vms")}</option>}
               {vms.map((v) => (
                 <option key={v.name} value={v.name}>
                   {v.name} ({v.status})
@@ -284,7 +298,7 @@ export function SnapshotsPage({
               type="text"
               value={backupLabel}
               onChange={(e) => setBackupLabel(e.target.value)}
-              placeholder="Rótulo do backup (ex.: antes-macos-15)"
+              placeholder={t("web.snapshots.backup_label_placeholder")}
               className="flex-1 min-w-[200px] rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
             />
             <Button
@@ -295,16 +309,18 @@ export function SnapshotsPage({
               disabled={!vmName || busy}
             >
               <Plus className="h-3.5 w-3.5" />
-              Gerar Backup
+              {t("web.snapshots.generate_backup")}
             </Button>
           </Card>
 
           {backups.length === 0 ? (
             <Card className="flex flex-col items-center justify-center p-12 text-center">
               <Archive className="h-10 w-10 text-slate-600" />
-              <h3 className="mt-3 text-sm font-medium text-white">Nenhum backup externo</h3>
+              <h3 className="mt-3 text-sm font-medium text-white">
+                {t("web.snapshots.backups_empty_title")}
+              </h3>
               <p className="mt-1 text-xs text-slate-400">
-                Desligue uma VM e gere um backup completo do disco e configurações.
+                {t("web.snapshots.backups_empty_desc")}
               </p>
             </Card>
           ) : (
@@ -322,7 +338,7 @@ export function SnapshotsPage({
                       </span>
                     </div>
                     <div className="mt-1 text-slate-400">
-                      {new Date(b.created_at).toLocaleString("pt-BR")} • {b.path}
+                      {new Date(b.created_at).toLocaleString(locale)} • {b.path}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -333,7 +349,7 @@ export function SnapshotsPage({
                       onClick={() => handleRestoreBackup(b)}
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Restaurar
+                      {t("web.snapshots.restore")}
                     </Button>
                     <Button
                       variant="danger"
@@ -342,7 +358,7 @@ export function SnapshotsPage({
                       onClick={() => handleDeleteBackup(b)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      Remover
+                      {t("web.common.remove")}
                     </Button>
                   </div>
                 </Card>

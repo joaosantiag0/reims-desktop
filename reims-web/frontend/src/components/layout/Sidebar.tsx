@@ -11,6 +11,7 @@ import {
   Settings,
   Terminal,
 } from "lucide-react";
+import { useI18n } from "@/i18n";
 import type { NavPage } from "@/types/vm";
 
 interface SidebarProps {
@@ -24,14 +25,14 @@ interface SidebarProps {
   onToggleCollapse: () => void;
 }
 
-const NAV_ITEMS: { id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "vms", label: "Minhas VMs", icon: Server },
-  { id: "create", label: "Criar VM", icon: PlusCircle },
-  { id: "monitoring", label: "Monitoramento", icon: Activity },
-  { id: "remote", label: "Acesso remoto", icon: Terminal },
-  { id: "snapshots", label: "Snapshots e backups", icon: Camera },
-  { id: "settings", label: "Configurações", icon: Settings },
+const NAV_ITEMS: { id: NavPage; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: "overview", icon: LayoutDashboard },
+  { id: "vms", icon: Server },
+  { id: "create", icon: PlusCircle },
+  { id: "monitoring", icon: Activity },
+  { id: "remote", icon: Terminal },
+  { id: "snapshots", icon: Camera },
+  { id: "settings", icon: Settings },
 ];
 
 export function Sidebar({
@@ -44,6 +45,7 @@ export function Sidebar({
   onNavigate,
   onToggleCollapse,
 }: SidebarProps) {
+  const { t } = useI18n();
   return (
     <aside
       className={`flex shrink-0 flex-col border-r border-[#292A3A] bg-[#0D0E17] transition-all duration-200 ${
@@ -74,7 +76,7 @@ export function Sidebar({
         </button>
         <button
           onClick={onToggleCollapse}
-          title={collapsed ? "Expandir menu" : "Recolher menu"}
+          title={collapsed ? t("web.sidebar.expand") : t("web.sidebar.collapse")}
           className="rounded-lg p-1.5 text-slate-400 hover:bg-white/5 hover:text-white"
         >
           {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
@@ -85,6 +87,7 @@ export function Sidebar({
       <nav className="flex-1 space-y-1 p-3">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
+          const label = t(`web.nav.${item.id}`);
           const active =
             activePage === item.id ||
             (activePage === "vm-detail" && item.id === "vms");
@@ -92,7 +95,7 @@ export function Sidebar({
             <button
               key={item.id}
               onClick={() => onNavigate(item.id)}
-              title={collapsed ? item.label : undefined}
+              title={collapsed ? label : undefined}
               className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
                 active
                   ? "bg-gradient-to-r from-violet-600/20 via-indigo-600/15 to-transparent text-white border border-violet-500/30 shadow-[inset_2px_0_0_#8B5CF6]"
@@ -104,7 +107,7 @@ export function Sidebar({
                   active ? "text-violet-400" : "text-slate-400 group-hover:text-slate-200"
                 }`}
               />
-              {!collapsed && <span className="truncate">{item.label}</span>}
+              {!collapsed && <span className="truncate">{label}</span>}
               {!collapsed && item.id === "vms" && vmCount > 0 && (
                 <span className="ml-auto rounded-md bg-[#1D1F2E] px-1.5 py-0.5 text-[11px] text-slate-300">
                   {runningCount}/{vmCount}
@@ -135,7 +138,7 @@ export function Sidebar({
               </div>
               <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
                 <span>ReimsOS v0.1.0</span>
-                <span>{wsConnected ? "Online" : "Polling"}</span>
+                <span>{wsConnected ? t("web.status.online") : t("web.status.polling")}</span>
               </div>
             </div>
             <div className="flex items-center gap-2.5 px-1">
@@ -144,7 +147,7 @@ export function Sidebar({
               </div>
               <div className="min-w-0">
                 <div className="truncate text-xs font-medium text-slate-200">
-                  Administrador
+                  {t("web.sidebar.admin")}
                 </div>
                 <div className="truncate text-[11px] text-slate-500">
                   KVM + reims-vgpu
@@ -155,7 +158,7 @@ export function Sidebar({
         ) : (
           <div className="flex flex-col items-center gap-2">
             <span
-              title={wsConnected ? "Servidor conectado" : "Reconectando"}
+              title={wsConnected ? t("web.sidebar.connected") : t("web.sidebar.reconnecting")}
               className={`h-2.5 w-2.5 rounded-full ${
                 wsConnected ? "bg-emerald-400" : "bg-amber-400"
               }`}

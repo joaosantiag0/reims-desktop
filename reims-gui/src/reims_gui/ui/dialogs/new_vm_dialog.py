@@ -160,8 +160,9 @@ class NewVmDialog(QDialog):
         form.addRow(t("vm_settings.resolution"), self.txt_resolution)
 
         self.chk_borderless = QCheckBox(t("vm_settings.borderless"))
-        self.chk_borderless.setChecked(False)
-        form.addRow("", self.chk_borderless)
+        self.chk_borderless.setChecked(True)
+        # Sempre tela cheia: a opção de janela foi removida (não aparece no form).
+        self.chk_borderless.setVisible(False)
 
         self.chk_audio = QCheckBox(t("vm_settings.audio_enabled"))
         self.chk_audio.setChecked(True)
@@ -289,7 +290,7 @@ class NewVmDialog(QDialog):
             graphics=str(gfx_data or "reims-vgpu"),
             displays=int(self.spin_displays.value()),
             resolution=res_txt or None,
-            borderless=bool(self.chk_borderless.isChecked()),
+            borderless=True,  # sempre tela cheia
             audio_enabled=bool(self.chk_audio.isChecked()),
             network_enabled=bool(self.chk_network.isChecked()),
             ssh_port=int(self.spin_ssh.value()),

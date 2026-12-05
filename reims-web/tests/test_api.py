@@ -265,12 +265,31 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertIsNotNone(data["disk_io_mbps"])
         self.assertIsNotNone(data["net_mbps"])
 
-    def test_i18n_endpoint_switches_language(self):
+    def test_i18n_endpoint_returns_requested_language(self):
         res = self.tc.get("/api/i18n", params={"lang": "en_US"})
         self.assertEqual(res.status_code, 200)
         data = res.json()
         self.assertEqual(data["current"], "en_US")
         self.assertEqual(data["translations"]["app.title"], "Reims Desktop")
+        self.assertIn("pt_BR", data["supported"])
+
+    def test_i18n_endpoint_follows_accept_language(self):
+        res = self.tc.get("/api/i18n", headers={"accept-language": "pt-BR,pt;q=0.9"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["current"], "pt_BR")
+        self.assertEqual(data["translations"]["vm.status.running"], "Executando")
+
+    def test_i18n_endpoint_does_not_mutate_global_language(self):
+        from reims_gui.i18n.translator import Translator
+
+        translator = Translator.get_instance()
+        original = translator.current_language
+        try:
+            self.tc.get("/api/i18n", params={"lang": "en_US"})
+            self.assertEqual(translator.current_language, original)
+        finally:
+            translator.set_language(original)
 
     def test_i18n_rejects_bad_lang(self):
         res = self.tc.get("/api/i18n", params={"lang": "../etc"})

@@ -100,6 +100,99 @@ QComboBox, QListWidget {
     color: #F1F5F9;
 }
 
+/* The popup of a QComboBox is a separate view window: without an explicit rule it
+   inherits the system palette (white) while the app-wide text color stays light,
+   which made the release list white-on-white. */
+QComboBox QAbstractItemView {
+    background-color: #1A1D24;
+    color: #F1F5F9;
+    border: 1px solid #2B303B;
+    border-radius: 6px;
+    outline: 0;
+    padding: 4px;
+    selection-background-color: #2563EB;
+    selection-color: #FFFFFF;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 22px;
+    padding: 4px 8px;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background-color: #2563EB;
+    color: #FFFFFF;
+}
+
+QListWidget::item {
+    padding: 6px 8px;
+    border-radius: 4px;
+}
+
+QListWidget::item:hover {
+    background-color: #262B36;
+}
+
+QListWidget::item:selected {
+    background-color: #2563EB;
+    color: #FFFFFF;
+}
+
+/* Radio/checkbox indicators are drawn by the style using the system palette, which
+   is invisible (or low contrast) against the dark cards. Draw them explicitly so the
+   selected ISO source is obvious. */
+QRadioButton, QCheckBox {
+    spacing: 8px;
+    color: #F1F5F9;
+}
+
+QRadioButton::indicator {
+    width: 14px;
+    height: 14px;
+    border-radius: 9px;
+    border: 2px solid #64748B;
+    background-color: transparent;
+}
+
+QRadioButton::indicator:hover {
+    border-color: #93C5FD;
+}
+
+QRadioButton::indicator:checked {
+    border: 2px solid #3B82F6;
+    background-color: qradialgradient(
+        cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5,
+        stop:0 #3B82F6, stop:0.5 #3B82F6,
+        stop:0.58 transparent, stop:1 transparent
+    );
+}
+
+QRadioButton::indicator:disabled {
+    border-color: #374151;
+}
+
+QCheckBox::indicator {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    border: 2px solid #64748B;
+    background-color: transparent;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #93C5FD;
+}
+
+QCheckBox::indicator:checked {
+    background-color: #2563EB;
+    border-color: #3B82F6;
+}
+
+QCheckBox::indicator:disabled {
+    border-color: #374151;
+    background-color: #1E222B;
+}
+
 QProgressBar {
     background-color: #121418;
     border: 1px solid #2B303B;

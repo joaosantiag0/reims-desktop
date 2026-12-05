@@ -1,8 +1,8 @@
-"""Guards the branch model: main = production, nightly = rolling.
+"""Guards the branch model: main = production, nightly = rolling, development = tests-only.
 
-Branches master/development are gone. Every workflow must trigger on exactly
-main + nightly, the nightly channel must never publish to the stable APT root,
-and stable releases must not be produced from nightly.
+Branch master is gone. CI triggers on main + nightly + development (tests-only),
+release/publishing workflows trigger on main + nightly, the nightly channel must
+never publish to the stable APT root, and stable releases must not be produced from nightly.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import check_published_apt as chk  # noqa: E402
 
-RETIRED_BRANCHES = ("master", "development")
+RETIRED_BRANCHES = ("master",)
 
 
 def _workflow(name: str) -> dict:
@@ -56,7 +56,7 @@ class TestBranchTriggers(unittest.TestCase):
 
     def test_ci_runs_on_main_and_nightly(self):
         branches = set(_branch_filters(_workflow("ci.yml")))
-        self.assertEqual(branches, {"main", "nightly"})
+        self.assertEqual(branches, {"main", "nightly", "development"})
 
     def test_flasher_runs_on_main_and_nightly(self):
         branches = set(_branch_filters(_workflow("build-flasher.yml")))
@@ -86,10 +86,19 @@ class TestNightlyChannelIsolation(unittest.TestCase):
         self.assertIn('echo "PUBLISH_DIR="', self.apt_text)
 
     def test_nightly_deploy_empties_only_its_own_subdir(self):
-        # O nightly limpa apenas a própria subpasta (pool/debs antigos não
-        # acumulam). A raiz preserva /nightly via checkout do gh-pages que o
-        # peaceiris faz quando destination_dir não é usado.
-        self.assertIn("empty_dest_dir: ${{ env.IS_NIGHTLY == 'true' }}", self.apt_text)
+        # `empty_dest_dir` não é um input de peaceiris/actions-gh-pages@v4 (o
+        # GitHub ignora inputs desconhecidos em silêncio, então o nightly
+        # acumulava pool/debs antigos). O input real é `keep_files`: com
+        # destination_dir ele roda `git rm -r '*'` dentro da subpasta, e na
+        # raiz (keep_files=true) preserva /nightly.
+        deploy = next(
+            step
+            for step in yaml.safe_load(self.apt_text)["jobs"]["build-and-deploy-apt"]["steps"]
+            if "actions-gh-pages" in str(step.get("uses", ""))
+        )
+        inputs = deploy["with"]
+        self.assertNotIn("empty_dest_dir", inputs, "input inexistente no @v4 (era ignorado)")
+        self.assertEqual(inputs["keep_files"], "${{ env.IS_NIGHTLY != 'true' }}")
 
     def test_concurrency_is_per_channel(self):
         # Um grupo compartilhado deixaria um push no nightly cancelar o publish
@@ -169,6 +178,101 @@ class TestReadmeMatchesBranchModel(unittest.TestCase):
 
     def test_readme_documents_nightly_apt_path(self):
         self.assertIn("/nightly", self.text)
+
+
+class TestCIFanOut(unittest.TestCase):
+    """O CI separa o check rápido do build caro (e não constrói duas vezes).
+
+    Regressões que estes testes travam:
+      * o job exigido pela proteção da main precisa continuar existindo com o
+        mesmo nome (`test-and-package`);
+      * o build completo não pode voltar para dentro do job de testes (ele
+        reconstruía os .deb depois de os testes já terem construído tudo);
+      * o build não pode rodar em `development`.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = _workflow("ci.yml")
+        cls.text = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        cls.jobs = cls.doc["jobs"]
+
+    def test_required_status_check_job_still_exists(self):
+        # required_status_checks da main exige o contexto "test-and-package".
+        self.assertIn("test-and-package", self.jobs)
+
+    def test_fast_job_runs_unit_suites_and_no_build(self):
+        steps = self.jobs["test-and-package"]["steps"]
+        runs = "\n".join(s.get("run", "") for s in steps)
+        for suite in (
+            "discover -s tests -p",
+            "cd reims-gui",
+            "discover -s reims-web/tests",
+        ):
+            self.assertIn(suite, runs)
+        self.assertNotIn("build_all.sh", runs, "o build saiu do job de testes rápidos")
+
+    def test_packaging_job_builds_once_and_is_path_filtered(self):
+        packaging = self.jobs["packaging"]
+        self.assertEqual(packaging["if"], "needs.changes.outputs.packaging == 'true'")
+        runs = "\n".join(s.get("run", "") for s in packaging["steps"])
+        self.assertEqual(runs.count("build_all.sh"), 1)
+        self.assertIn("build_all.sh --mock", runs, "CI não pode compilar o upstream")
+
+    def test_packaging_job_skips_build_on_development(self):
+        steps = self.jobs["packaging"]["steps"]
+        build = next(s for s in steps if "build_all.sh" in s.get("run", ""))
+        self.assertIn("development", build["if"])
+
+    def test_path_filter_covers_what_lands_in_a_deb_or_iso(self):
+        filters = self.jobs["changes"]["steps"][-1]["with"]["filters"]
+        for area in ("packaging/**", "iso-builder/**", "reims-gui/**", "reims-web/**", "scripts/**"):
+            self.assertIn(f"- '{area}'", filters)
+
+    def test_superseded_runs_are_cancelled(self):
+        concurrency = self.doc["concurrency"]
+        self.assertEqual(concurrency["group"], "ci-${{ github.workflow }}-${{ github.ref }}")
+        self.assertTrue(concurrency["cancel-in-progress"])
+
+    def test_changes_job_uses_a_blobless_history(self):
+        # fetch-depth 0 num repo com ~270 MB de pack levaria o clone inteiro
+        # para dentro do job de detecção; o filtro só precisa das árvores.
+        checkout = self.jobs["changes"]["steps"][0]
+        self.assertEqual(checkout["with"]["filter"], "blob:none")
+        self.assertEqual(checkout["with"]["fetch-depth"], 0)
+
+
+class TestPackagingTestsDoNotBuildUpstream(unittest.TestCase):
+    """Os testes de empacotamento nunca devem disparar o build real do upstream."""
+
+    def test_build_all_invocations_use_mock(self):
+        text = (REPO_ROOT / "packaging" / "tests" / "test_packaging.py").read_text(encoding="utf-8")
+        self.assertIn('"build_all.sh"), "--mock"', text)
+        self.assertNotIn('cmd = [str(self.scripts_dir / "build_all.sh")]', text)
+
+    def test_build_reims_binaries_mock_is_honoured(self):
+        text = (REPO_ROOT / "packaging" / "scripts" / "build_reims_binaries.sh").read_text(encoding="utf-8")
+        self.assertIn("--mock|--stable|--simulated)", text)
+
+
+class TestLubuntuIsoWorkflow(unittest.TestCase):
+    """O único workflow de ISO é o remaster do Lubuntu.
+
+    O build minimal (debootstrap) foi removido: `build_iso.sh` e
+    `build-iso.yml` não existem mais. O remaster embute o reims-vgpu
+    simulado (`--mock`) de propósito — o stack real tem ~1,5 GB e o
+    firstboot do sistema instalado baixa o pacote real da Release.
+    """
+
+    def test_minimal_iso_workflow_is_gone(self):
+        self.assertFalse((WORKFLOWS / "build-iso.yml").exists())
+
+    def test_lubuntu_workflow_builds_and_slims_the_remaster(self):
+        text = (WORKFLOWS / "build-iso-lubuntu.yml").read_text(encoding="utf-8")
+        self.assertIn("remaster_iso.sh", text)
+        self.assertIn("slim_iso.sh", text)
+        self.assertIn("build_all.sh --mock", text)
+        self.assertIn("verify_iso_commit.sh", text)
 
 
 class TestReleaseWorkflowCompleteness(unittest.TestCase):

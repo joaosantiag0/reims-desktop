@@ -6,6 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+ExecStartPre=-/usr/bin/reims-ctl-env-setup
 ExecStart=/usr/bin/reims-web --host 0.0.0.0 --port 8006
 Environment=PYTHONUNBUFFERED=1
 # Admin password: root-only file with a single line (plain or token).

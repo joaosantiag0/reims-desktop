@@ -29,8 +29,9 @@ class DoctorBar(QWidget):
         self.lbl_udmabuf = QLabel()
         self.lbl_vulkan = QLabel()
         self.lbl_qemu = QLabel()
+        self.lbl_kernel = QLabel()
 
-        for lbl in (self.lbl_kvm, self.lbl_udmabuf, self.lbl_vulkan, self.lbl_qemu):
+        for lbl in (self.lbl_kvm, self.lbl_udmabuf, self.lbl_vulkan, self.lbl_qemu, self.lbl_kernel):
             layout.addWidget(lbl)
 
         layout.addStretch()
@@ -41,6 +42,7 @@ class DoctorBar(QWidget):
         self._set_item_status(self.lbl_udmabuf, "udmabuf", health.udmabuf_ok)
         self._set_item_status(self.lbl_vulkan, "Vulkan", health.vulkan_ok)
         self._set_item_status(self.lbl_qemu, "QEMU vGPU", health.qemu_ok)
+        self._set_item_status(self.lbl_kernel, "Kernel", health.kernel_ok)
 
     def _set_item_status(self, label: QLabel, name: str, is_ok: bool):
         if is_ok:

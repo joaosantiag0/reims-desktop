@@ -15,16 +15,17 @@ from typing import Any, Dict, Optional
 logger = logging.getLogger(__name__)
 
 # Policy for opening the last VM at startup:
-#   "ask"    -> show a prompt each boot (default)
 #   "always" -> start it automatically, without asking
-#   "never"  -> user chose not to be asked again
+#   "never"  -> do nothing (the default)
+#   "ask"    -> legacy: used to show a prompt each boot. The dialog was removed,
+#               so it is read as "never" (existing prefs keep validating).
 POLICY_ASK = "ask"
 POLICY_ALWAYS = "always"
 POLICY_NEVER = "never"
 VALID_POLICIES = frozenset({POLICY_ASK, POLICY_ALWAYS, POLICY_NEVER})
-
 KEY_LAST_VM = "last_vm"
 KEY_LAST_VM_POLICY = "last_vm_policy"
+KEY_LANGUAGE = "language"
 
 
 def config_dir() -> Path:
@@ -99,7 +100,31 @@ def set_last_vm_policy(policy: str) -> None:
 
 
 def get_last_vm_policy() -> str:
-    return load_prefs().get(KEY_LAST_VM_POLICY, POLICY_ASK)
+    """Policy for opening the last VM at startup.
+
+    Defaults to ``never``: opening Control must not start a VM (nor ask) on its
+    own. A stored legacy ``ask`` also resolves to ``never``, since that dialog
+    no longer exists.
+    """
+    policy = load_prefs().get(KEY_LAST_VM_POLICY, POLICY_NEVER)
+    return POLICY_NEVER if policy == POLICY_ASK else policy
+
+
+def get_language() -> Optional[str]:
+    """Language explicitly chosen by the user, if any.
+
+    When this returns ``None`` the caller should follow the operating system
+    language instead.
+    """
+    value = load_prefs().get(KEY_LANGUAGE)
+    return value if isinstance(value, str) and value else None
+
+
+def set_language(lang_code: str) -> None:
+    """Remember the language the user picked in the settings dialog."""
+    if not lang_code:
+        return
+    _update(KEY_LANGUAGE, str(lang_code))
 
 
 # Services that are NEVER stopped by VM Mode (always kept alive).

@@ -352,9 +352,24 @@ do_pause() {
         done
     fi
 
-    printf 'mode=%s\nsession=%s\nkilled=%s\nstopped=%s\n' \
-        "${mode}" "${session_stopped}" "${killed_list}" "${stopped_list}" > "${STATE_FILE}"
+    # Grava o estado JÁ com aspas, antes de parar serviços: se a parada falhar
+    # no meio (set -e), o resume ainda sabe o que restaurar.
+    #
+    # Aspas são obrigatórias porque o resume faz `source` deste arquivo. A
+    # versão anterior gravava `killed=%s` sem aspas: um valor com espaços virava
+    # `killed=primeiro resto...`, e o bash executava o resto como COMANDO — na
+    # prática `pcmanfm-qt lxqt-notificationd lxqt-runner ...`, que abria um
+    # diálogo de erro e travava o desktop depois da VM.
+    write_state_file() {
+        local services_rec="$1" uservices_rec="$2"
+        {
+            printf 'mode="%s"\nsession="%s"\nkilled="%s"\nstopped="%s"\n' \
+                "${mode}" "${session_stopped}" "${killed_list}" "${stopped_list}"
+            printf 'services="%s"\nuservices="%s"\n' "${services_rec}" "${uservices_rec}"
+        } > "${STATE_FILE}"
+    }
 
+    write_state_file "" ""
     stop_system_services
     stop_user_services
     local services_rec="" uservices_rec=""
@@ -366,11 +381,10 @@ do_pause() {
         uservices_rec="$(cat "${STATE_DIR}/reims-vm-uservices.tmp")"
         rm -f "${STATE_DIR}/reims-vm-uservices.tmp"
     fi
-    {
-        printf 'mode="%s"\nsession="%s"\nkilled="%s"\nstopped="%s"\n' \
-            "${mode}" "${session_stopped}" "${killed_list}" "${stopped_list}"
-        printf 'services="%s"\nuservices="%s"\n' "${services_rec}" "${uservices_rec}"
-    } > "${STATE_FILE}"
+    write_state_file "${services_rec}" "${uservices_rec}"
+
+    # Libera os atalhos globais (openbox/LXQt) para o teclado chegar ao guest.
+    release_window_manager_keys
 
     drop_caches
 
@@ -382,15 +396,155 @@ do_pause() {
     fi
 }
 
+# ---------------------------------------------------------------------------
+# Atalhos globais que roubam teclas do guest
+#
+# O QEMU recebe o teclado quando a janela tem foco, mas os "passive grabs" do X
+# (openbox e lxqt-globalkeysd) rodam ANTES: Alt+Tab, Alt+F4, Super+1..9, Print,
+# Ctrl+Alt+F2 etc. nunca chegam à VM. Para o Modo VM, esses atalhos são
+# suspensos enquanto a VM roda e restaurados depois.
+#
+# Como:
+#   - lxqt-globalkeysd: encerrado (ele já está na lista de TARGETS);
+#   - openbox: recarregado com uma config sem <keybind> (uma cópia do rc.xml
+#     original com o bloco <keyboard> esvaziado), via `openbox --reconfigure`.
+#     O arquivo original é restaurado no resume.
+KEYS_STATE_DIR="${STATE_DIR}/keys"
+OPENBOX_RC_USER="${XDG_CONFIG_HOME:-${HOME}/.config}/openbox/rc.xml"
+OPENBOX_RC_SYSTEM="/etc/xdg/openbox/rc.xml"
+
+openbox_rc_source() {
+    if [[ -f "${OPENBOX_RC_USER}" ]]; then
+        printf '%s' "${OPENBOX_RC_USER}"
+    elif [[ -f "${OPENBOX_RC_SYSTEM}" ]]; then
+        printf '%s' "${OPENBOX_RC_SYSTEM}"
+    fi
+}
+
+# Libera os atalhos do openbox em execucao.
+#
+# `openbox --reconfigure` rele o MESMO arquivo com que o openbox iniciou: o rc
+# do usuario, se existir, senao o do sistema. Por isso gravamos a versao sem
+# atalhos no rc do usuario e reconfiguramos; no resume o original volta (ou o
+# arquivo e removido, se nao existia antes).
+release_window_manager_keys() {
+    local src rc_saved armless
+    command -v openbox >/dev/null 2>&1 || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    [[ -n "$(pids_for "openbox")" ]] || return 0
+
+    src="$(openbox_rc_source)"
+    [[ -n "${src}" ]] || return 0
+
+    mkdir -p "${KEYS_STATE_DIR}"
+    rc_saved="${KEYS_STATE_DIR}/rc.xml.saved"
+    armless="${KEYS_STATE_DIR}/rc.xml.nokeys"
+
+    # Idempotente: guarda o original so na primeira vez.
+    if [[ ! -f "${rc_saved}" ]]; then
+        cp -f "${src}" "${rc_saved}" 2>/dev/null || return 0
+        if [[ "${src}" == "${OPENBOX_RC_USER}" ]]; then
+            touch "${KEYS_STATE_DIR}/user-rc-existed"
+        fi
+    fi
+
+    python3 - "${rc_saved}" "${armless}" <<'PY'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+text = open(src, encoding="utf-8").read()
+
+# Um atalho é PRESERVADO durante a VM: Alt+Esc, o "sair da VM e voltar ao
+# Control" (reims-vm-release-keys). Ele precisa continuar funcionando com o
+# guest em foco — é justamente o atalho que devolve o teclado ao desktop.
+KEEP = re.compile(r'<keybind\b[^>]*key="A-Escape"[^>]*>.*?</keybind>', re.S)
+keep = KEEP.findall(text)
+
+text = re.sub(r"[ \t]*<keybind\b[^>]*>.*?</keybind>\s*", "", text, flags=re.S)
+text = re.sub(r"[ \t]*<keybind\b[^>]*/>\s*", "", text)
+
+# Reinjeta o Alt+Esc. Se o rc não o tinha, cria o do Reims Desktop: com a VM em
+# foco ele é o único meio de devolver o teclado ao desktop (o guest captura as
+# demais combinações).
+if not keep:
+    keep = ['''<keybind key="A-Escape">
+      <action name="Execute">
+        <command>/usr/bin/reims-vm-release-keys</command>
+        <execute>reims-vm-release-keys</execute>
+      </action>
+      <action name="Lower"/>
+      <action name="FocusToBottom"/>
+      <action name="Unfocus"/>
+    </keybind>''']
+if keep:
+    injected = "\n".join("    " + k.strip() for k in keep)
+    text = re.sub(r"(<keyboard>\s*)", r"\1\n" + injected + "\n", text, count=1)
+
+open(dst, "w", encoding="utf-8").write(text)
+PY
+    [[ -f "${armless}" ]] || return 0
+
+    mkdir -p "$(dirname "${OPENBOX_RC_USER}")"
+    cp -f "${armless}" "${OPENBOX_RC_USER}" 2>/dev/null || return 0
+    openbox --reconfigure >/dev/null 2>&1 || true
+    touch "${KEYS_STATE_DIR}/openbox-released"
+}
+
+restore_window_manager_keys() {
+    local rc_saved
+    command -v openbox >/dev/null 2>&1 || return 0
+    [[ -f "${KEYS_STATE_DIR}/openbox-released" ]] || return 0
+
+    rc_saved="${KEYS_STATE_DIR}/rc.xml.saved"
+    if [[ -f "${KEYS_STATE_DIR}/user-rc-existed" ]]; then
+        [[ -f "${rc_saved}" ]] && cp -f "${rc_saved}" "${OPENBOX_RC_USER}" 2>/dev/null || true
+    else
+        rm -f "${OPENBOX_RC_USER}" 2>/dev/null || true
+    fi
+    openbox --reconfigure >/dev/null 2>&1 || true
+    rm -rf "${KEYS_STATE_DIR}"
+}
+
+# Lê o state file SEM executá-lo. Antes havia `source`, o que tornava o arquivo
+# (em /run/user, gravado pelo próprio script) um vetor de execução: uma linha
+# `killed=a b c` fazia o bash rodar `b c ...` como comando. Com aspas corrigidas
+# isso não acontecia mais, mas ler por atribuição explícita elimina a classe do
+# problema de vez.
+load_state_file() {
+    local line key val
+    mode=""; session=""; killed=""; stopped=""; services=""; uservices=""
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        line="${line%$'\r'}"
+        [[ -z "${line}" || "${line}" == \#* ]] && continue
+        [[ "${line}" != *=* ]] && continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        # Desfaz um par de aspas simples/duplas, se houver.
+        if [[ ${#val} -ge 2 && ( ( "${val}" == \"*\" ) || ( "${val}" == \'*\' ) ) ]]; then
+            val="${val:1:${#val}-2}"
+        fi
+        case "${key}" in
+            mode)      mode="${val}" ;;
+            session)   session="${val}" ;;
+            killed)    killed="${val}" ;;
+            stopped)   stopped="${val}" ;;
+            services)  services="${val}" ;;
+            uservices) uservices="${val}" ;;
+            *) ;;  # chave desconhecida: ignora, nunca executa
+        esac
+    done < "${STATE_FILE}"
+}
+
 do_resume() {
     if [[ ! -s "${STATE_FILE}" ]]; then
         echo "==> Nenhum desktop suspenso; nada a restaurar."
         return 0
     fi
 
-    # shellcheck disable=SC1090
-    source "${STATE_FILE}"
+    load_state_file
     import_session_env
+
+    # 0) Devolve os atalhos globais ao desktop (o guest não está mais na tela).
+    restore_window_manager_keys
 
     # 1) Acorda o gerenciador de sessão primeiro (ele recria módulos sozinho)
     local pid entry name pids
@@ -428,7 +582,18 @@ do_resume() {
         echo "==> Serviços de usuário restaurados: ${uservices}"
     fi
 
-    # 4) Modo kill: espera o gerenciador de sessão reagir e relança o que faltar.
+    # 4) Módulos essenciais: se algum morreu por fora (crash, kill, ou porque
+    # não estava no `killed` do state), relança. Sem isso o desktop volta
+    # "pela metade": o painel sobe mas o fundo/ícones somem porque quem os
+    # desenha é o pcmanfm-qt.
+    local essential
+    for essential in pcmanfm-qt lxqt-panel; do
+        if [[ -z "$(pids_for "${essential}")" ]]; then
+            relaunch "${essential}"
+        fi
+    done
+
+    # 5) Modo kill: espera o gerenciador de sessão reagir e relança o que faltar.
     # O lxqt-session pode ressuscitar um módulo no CONT e ele morrer em seguida
     # (corrida vista ao vivo), então monitoramos por até 20s: relançamos o que
     # faltar a cada passada e só consideramos restaurado após 2 passadas limpas.
@@ -452,7 +617,7 @@ do_resume() {
         done
     fi
 
-    # 5) Se o lxqt-session morreu no processo, restaura a sessão inteira
+    # 6) Se o lxqt-session morreu no processo, restaura a sessão inteira
     if [[ -n "${session:-}" ]] && [[ -z "$(pids_for "lxqt-session")" ]]; then
         if [[ -n "${DISPLAY:-}" ]] && command -v startlxqt >/dev/null 2>&1; then
             ( startlxqt >/dev/null 2>&1 < /dev/null & )
@@ -465,9 +630,7 @@ do_resume() {
 
 do_status() {
     if [[ -s "${STATE_FILE}" ]]; then
-        local mode=""
-        # shellcheck disable=SC1090
-        source "${STATE_FILE}" 2>/dev/null || true
+        load_state_file
         echo "paused (mode=${mode:-pause})"
     else
         echo "running"
