@@ -257,6 +257,15 @@ if [[ -d "${CONFIG_DIR}/calamares/modules" ]]; then
     mkdir -p "${ROOTFS}/etc/calamares/modules"
     cp -rv "${CONFIG_DIR}/calamares/modules/"* "${ROOTFS}/etc/calamares/modules/"
 fi
+# Scripts chamados pelos módulos do Calamares (o shellprocess não aceita `$`).
+if [[ -d "${CONFIG_DIR}/calamares/scripts" ]]; then
+    mkdir -p "${ROOTFS}/usr/local/sbin"
+    for hook in "${CONFIG_DIR}/calamares/scripts/"*.sh; do
+        [[ -f "${hook}" ]] || continue
+        cp -vf "${hook}" "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+        chmod 0755 "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+    done
+fi
 
 # Remove módulos e contextos obsoletos de seleção de pacotes/snaps
 rm -f "${ROOTFS}/etc/calamares/modules/pkgselect"* "${ROOTFS}/usr/lib/x86_64-linux-gnu/calamares/modules/pkgselect/libcalamares_viewmodule_pkgselect.so" || true
