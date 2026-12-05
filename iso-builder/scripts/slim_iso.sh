@@ -56,6 +56,16 @@ cp -a "${WORK}/mnt/." "${TREE}/"
 umount "${WORK}/mnt"
 rmdir "${WORK}/mnt"
 
+# Um initrd gigante (ex.: o logo do Reims gravado em todos os frames do Plymouth)
+# não cabe na RAM de VMs simples e o boot trava na splash sem mensagem. Falha
+# cedo em vez de publicar um ISO que não inicializa.
+MAX_INITRD_BYTES="${MAX_INITRD_BYTES:-268435456}"  # 256 MiB
+initrd_size="$(stat -c %s "${TREE}/casper/initrd")"
+if (( initrd_size > MAX_INITRD_BYTES )); then
+    die "casper/initrd tem ${initrd_size} bytes (> ${MAX_INITRD_BYTES}): o boot pode travar por falta de RAM. Reduza os frames do Plymouth."
+fi
+echo "==> initrd: $(( initrd_size / 1024 / 1024 )) MiB (limite $(( MAX_INITRD_BYTES / 1024 / 1024 )) MiB)"
+
 echo "==> Descompactando filesystem.squashfs..."
 unsquashfs -d "${ROOTFS}" "${TREE}/casper/filesystem.squashfs" >/dev/null
 

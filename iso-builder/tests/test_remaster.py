@@ -116,6 +116,10 @@ class TestIsoRemastering(unittest.TestCase):
         self.assertIn("Reims Desktop", content)
         self.assertIn("+ boot_menu", content)
         self.assertIn('selected_item_pixmap_style = "select_*.png"', content)
+        # O menu de boot deve ser em inglês por padrão.
+        self.assertIn("Starting in %d seconds...", content)
+        self.assertNotIn("Iniciando", content)
+        self.assertNotIn("Pressione Enter", content)
 
         cfg = grub_dir / "50_reims_theme.cfg"
         self.assertTrue(cfg.exists(), "50_reims_theme.cfg not found")
@@ -144,7 +148,28 @@ class TestIsoRemastering(unittest.TestCase):
         self.assertIn("themes/reims", content)
         self.assertIn("50_reims_theme.cfg", content)
         self.assertIn("update-grub", content)
-        self.assertIn("Experimentar ou Instalar o Reims Desktop", content)
+        self.assertIn("Try or Install Reims Desktop", content)
+
+    def test_plymouth_frames_stay_small(self):
+        """O logo 1024x1024 não pode ir para cada frame do Plymouth.
+
+        Fazer isso gravava ~460 PNGs de ~1 MB no initrd (~485 MB no total), o
+        que estoura a RAM de VMs simples e trava o boot na splash (visto no
+        Hyper-V). Os frames devem vir do tema spinner, que tem 32x32 (~1 KB).
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${anim}"', content)
+        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${throb}"', content)
+        self.assertIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
+        self.assertIn('spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"', content)
+
+    def test_slim_iso_rejects_oversized_initrd(self):
+        """O slim deve falhar antes de publicar um ISO com initrd gigante."""
+        content = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("MAX_INITRD_BYTES", content)
+        self.assertIn('"${TREE}/casper/initrd"', content)
+        self.assertIn("initrd_size", content)
+
 
 
 if __name__ == "__main__":
