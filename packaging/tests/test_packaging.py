@@ -70,6 +70,13 @@ class TestDebianPackaging(unittest.TestCase):
                 self.assertTrue(any("usr/bin/reims-boot-theme-apply" in n for n in names))
                 self.assertTrue(any("usr/bin/reims-clean-bloatware" in n for n in names))
                 self.assertTrue(any("usr/bin/reims-update" in n for n in names))
+                # Instalador de kernel >= 7.2 (requisito do reims-vgpu).
+                self.assertTrue(any("usr/bin/reims-install-kernel" in n for n in names))
+                # Marca os atalhos do Desktop como confiáveis (PCManFM-Qt).
+                self.assertTrue(any("usr/bin/reims-desktop-trust" in n for n in names))
+                self.assertTrue(
+                    any("autostart/reims-desktop-trust.desktop" in n for n in names)
+                )
                 self.assertTrue(any("themes/reims/theme.txt" in n for n in names))
                 self.assertTrue(any("themes/reims/background.png" in n for n in names))
                 # Assets exigidos por reims-boot-theme-apply / touchpad / Calamares / LXQt
@@ -87,6 +94,49 @@ class TestDebianPackaging(unittest.TestCase):
                         self.assertIn("signed-by", content)
                         self.assertNotIn("trusted=yes", content)
                         self.assertIn("noble main", content)
+                    elif n.endswith("99-reims.rules"):
+                        member = tar.extractfile(tar.getmember(n))
+                        rules = member.read().decode("utf-8") if member else ""
+                        self.assertIn('KERNEL=="udmabuf"', rules)
+                        self.assertIn('TAG+="uaccess"', rules)
+                    elif n.endswith("modules-load.d/reims.conf"):
+                        member = tar.extractfile(tar.getmember(n))
+                        mods = member.read().decode("utf-8") if member else ""
+                        self.assertIn("udmabuf", mods)
+                        # kvm_intel + kvm_amd juntos fazem systemd-modules-load falhar
+                        mod_lines = [l.strip() for l in mods.splitlines() if l.strip() and not l.strip().startswith("#")]
+                        self.assertNotIn("kvm_intel", mod_lines)
+                        self.assertNotIn("kvm_amd", mod_lines)
+                    elif n.endswith("usr/bin/reims-firstboot-setup"):
+                        member = tar.extractfile(tar.getmember(n))
+                        fb = member.read().decode("utf-8") if member else ""
+                        self.assertIn("modprobe udmabuf", fb)
+                        self.assertIn("reims-ctl-env-setup", fb)
+                        # Setup must run as the user, never as root on a user HOME.
+                        self.assertIn("runuser -u", fb)
+                        self.assertIn("for g in kvm render video", fb)
+                        self.assertNotIn("usermod -aG kvm,render,video", fb)
+                        # Root chown must be gated by a realpath check.
+                        self.assertIn("realpath -e", fb)
+                        # O botão "Consertar" do diagnóstico precisa poder
+                        # reexecutar o setup mesmo depois do primeiro boot.
+                        self.assertIn("REIMS_FORCE", fb)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl_tar = Path(tmp) / "control.tar.gz"
+            ctrl_tar.write_bytes(members["control.tar.gz"])
+            with tarfile.open(ctrl_tar, "r:gz") as tar:
+                postinst_member = next(m for m in tar.getmembers() if m.name.endswith("postinst"))
+                postinst = tar.extractfile(postinst_member).read().decode("utf-8")
+                self.assertIn('for g in kvm render video', postinst)
+                self.assertIn('usermod -aG "${g}" "${u}"', postinst)
+                self.assertNotIn("usermod -aG kvm,render,video", postinst)
+                self.assertIn("modprobe udmabuf", postinst)
+                self.assertLess(postinst.index("modprobe udmabuf"), postinst.index("udevadm trigger"))
+                # Links qemu-* precisam existir já na instalação: sem qemu-img
+                # o primeiro "create" falhava com "qemu-img is missing".
+                self.assertIn("reims-ctl-env-setup", postinst)
+                self.assertIn("runuser -u", postinst)
 
     def test_build_gui_package(self):
         cmd = [str(self.scripts_dir / "build_gui_deb.sh")]
@@ -207,6 +257,37 @@ class TestDebianPackaging(unittest.TestCase):
         if self.dist_dir.is_dir():
             for deb in self.dist_dir.glob("*+test.*.deb"):
                 deb.unlink(missing_ok=True)
+
+    def test_make_deb_uses_root_owner_group(self):
+        """Sem --root-owner-group o uid do builder vaza para o .deb.
+
+        Regressão: um /etc/sudoers.d/90-reims-vm-mode com dono 1001 faz o sudo
+        recusar TODA invocação ("is owned by uid 1001, should be 0"), deixando
+        o sistema instalado inadministrável.
+        """
+        src = (self.scripts_dir / "make_deb.py").read_text(encoding="utf-8")
+        self.assertIn("--root-owner-group", src)
+
+    def test_built_debs_are_root_owned(self):
+        """Todo arquivo empacotado deve ser root:root."""
+        res = subprocess.run(
+            [str(self.scripts_dir / "build_core_deb.sh")],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(res.returncode, 0, f"build_core_deb.sh failed: {res.stderr}")
+
+        core_deb = self.dist_dir / "reims-core_0.1.0_all.deb"
+        members = self._extract_deb_members(core_deb)
+        with tempfile.TemporaryDirectory() as tmp:
+            data_tar = Path(tmp) / "data.tar.gz"
+            data_tar.write_bytes(members["data.tar.gz"])
+            with tarfile.open(data_tar, "r:gz") as tar:
+                offenders = [
+                    (m.name, m.uid, m.gid)
+                    for m in tar.getmembers()
+                    if m.uid != 0 or m.gid != 0
+                ]
+        self.assertEqual(offenders, [], f"files not owned by root: {offenders[:10]}")
 
     def test_generate_apt_repo_metadata(self):
         """generate_apt_repo.py deve produzir dists/pool com Packages por arquitetura."""

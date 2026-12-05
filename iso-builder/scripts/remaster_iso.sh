@@ -13,7 +13,7 @@ CONFIG_DIR="${REPO_ROOT}/iso-builder/config"
 DIST_DIR="${REPO_ROOT}/dist"
 STAGE_DIR="${REPO_ROOT}/build/iso-remaster"
 
-ISO_INPUT="${1:-"${DIST_DIR}/iso/reims-os-24.04-amd64.iso"}"
+ISO_INPUT="${1:-"${DIST_DIR}/iso/lubuntu-24.04-desktop-amd64.iso"}"
 ISO_OUTPUT="${2:-"${DIST_DIR}/iso/reims-os-remastered.iso"}"
 
 DRY_RUN=false
@@ -257,6 +257,15 @@ if [[ -d "${CONFIG_DIR}/calamares/modules" ]]; then
     mkdir -p "${ROOTFS}/etc/calamares/modules"
     cp -rv "${CONFIG_DIR}/calamares/modules/"* "${ROOTFS}/etc/calamares/modules/"
 fi
+# Scripts chamados pelos módulos do Calamares (o shellprocess não aceita `$`).
+if [[ -d "${CONFIG_DIR}/calamares/scripts" ]]; then
+    mkdir -p "${ROOTFS}/usr/local/sbin"
+    for hook in "${CONFIG_DIR}/calamares/scripts/"*.sh; do
+        [[ -f "${hook}" ]] || continue
+        cp -vf "${hook}" "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+        chmod 0755 "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+    done
+fi
 
 # Remove módulos e contextos obsoletos de seleção de pacotes/snaps
 rm -f "${ROOTFS}/etc/calamares/modules/pkgselect"* "${ROOTFS}/usr/lib/x86_64-linux-gnu/calamares/modules/pkgselect/libcalamares_viewmodule_pkgselect.so" || true
@@ -357,17 +366,19 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
         if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner" ]]; then
             cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/watermark.png"
             cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/bgrt-fallback.png"
-            # Substitui todos os frames de animação do logo do Lubuntu pelo logo do Reims Desktop
-            for anim in "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/animation-"*.png; do
-                if [[ -f "${anim}" ]]; then
-                    cp -f "${CUSTOM_DIR}/reims-logo.png" "${anim}"
-                fi
-            done
-            for throb in "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/throbber-"*.png; do
-                if [[ -f "${throb}" ]]; then
-                    cp -f "${CUSTOM_DIR}/reims-logo.png" "${throb}"
-                fi
-            done
+            # NUNCA grave o logo (1024x1024, ~1 MB) em cada frame da animação:
+            # são ~460 frames (animation + throbber), o que inflava o initrd para
+            # ~485 MB e travava o boot na splash em VMs com pouca RAM (Hyper-V).
+            # Reaproveita os frames 32x32 (~1 KB) do tema spinner.
+            spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"
+            spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"
+            if compgen -G "${spinner_src}/animation-*.png" >/dev/null; then
+                rm -f "${spinner_dst}/animation-"*.png "${spinner_dst}/throbber-"*.png
+                cp -f "${spinner_src}/animation-"*.png "${spinner_dst}/"
+                cp -f "${spinner_src}/throbber-"*.png "${spinner_dst}/" 2>/dev/null || true
+            else
+                echo "AVISO: frames pequenos do tema spinner ausentes; mantendo a animação original do Lubuntu." >&2
+            fi
         fi
 
         # Altera cores de fundo azul do Lubuntu para tema escuro do Reims Desktop (#121418)
@@ -440,9 +451,10 @@ cp -f "${CUSTOM_DIR}/grub/background.png" "${STAGE_DIR}/iso/boot/grub/background
 
 for CFG in "${STAGE_DIR}/iso/boot/grub/grub.cfg" "${STAGE_DIR}/iso/boot/grub/loopback.cfg"; do
     if [[ -f "${CFG}" ]]; then
-        sed -i 's/Try or Install Lubuntu/Experimentar ou Instalar o Reims Desktop/g' "${CFG}" || true
-        sed -i 's/Lubuntu (safe graphics)/Reims Desktop (Modo Seguro \/ Safe Graphics)/g' "${CFG}" || true
-        sed -i 's/OEM install (for manufacturers)/Instalação OEM Reims Desktop/g' "${CFG}" || true
+        # Menu de boot em inglês por padrão (idioma do sistema é escolhido depois,
+        # no instalador/prompt, nunca no GRUB).
+        sed -i 's/Try or Install Lubuntu/Try or Install Reims Desktop/g' "${CFG}" || true
+        sed -i 's/Lubuntu (safe graphics)/Reims Desktop (Safe Graphics)/g' "${CFG}" || true
         sed -i 's/Lubuntu/Reims Desktop/g' "${CFG}" || true
         sed -i 's|/boot/grub/themes/lubuntu-grub-theme/theme.txt|/boot/grub/themes/reims/theme.txt|g' "${CFG}" || true
         sed -i 's|/usr/share/grub/themes/lubuntu-grub-theme/theme.txt|/boot/grub/themes/reims/theme.txt|g' "${CFG}" || true
@@ -499,9 +511,19 @@ if [ -f /tmp/reims-logo.png ]; then
     cp -vf /tmp/reims-logo.png /usr/lib/python3/dist-packages/reims_gui/assets/reims-logo.png 2>/dev/null || true
 fi
 
-# 5. Atualiza initramfs com os novos icones e splash do Plymouth
+# 5. Kernel >= 7.2: o reims-vgpu exige Linux 7.2+ (abaixo disso o udmabuf
+# sobre large pages é malformado e a VM nem inicia). O Ubuntu 24.04 só traz
+# 6.14/7.0 no apt, então reims-install-kernel cai para o mainline. Roda ANTES
+# do initramfs para gerar o initrd do kernel novo.
+echo "==> Garantindo kernel >= 7.2 (requisito do reims-vgpu)..."
+REIMS_KERNEL_WORK_DIR=/var/cache/reims-kernel /usr/bin/reims-install-kernel || {
+    echo "AVISO: kernel >= 7.2 não instalado; VMs com reims-vgpu ficarão bloqueadas"
+    echo "       até um kernel novo (use vmware-svga como alternativa)." >&2
+}
+
+# 5b. Atualiza initramfs com os novos icones e splash do Plymouth
 echo "==> Atualizando initramfs com a identidade visual do Reims Desktop..."
-KERNEL_VER=$(ls /lib/modules 2>/dev/null | tail -n 1 || uname -r)
+KERNEL_VER=$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1 || uname -r)
 rm -f /boot/initrd.img*
 update-initramfs -c -k "${KERNEL_VER}" || update-initramfs -u || true
 

@@ -19,11 +19,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 MODULES_DIR="${REPO_ROOT}/iso-builder/config/calamares/modules"
+SCRIPTS_DIR="${REPO_ROOT}/iso-builder/config/calamares/scripts"
 BRANDING_DIR="${REPO_ROOT}/iso-builder/config/calamares/branding/reims"
 WORK="${WORK:-/var/tmp/reims-slim}"
 
-# Rastreabilidade: qual commit/versão gerou este ISO (o minimal já grava isso via
-# build_iso.sh; o remaster não gravava).
+# Rastreabilidade: qual commit/versão gerou este ISO. O stamp é lido depois por
+# verify_iso_commit.sh no workflow do remaster.
 REIMS_COMMIT="${REIMS_COMMIT:-$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
 REIMS_VERSION="${REIMS_VERSION:-dev}"
 REIMS_VERSION="${REIMS_VERSION#v}"
@@ -56,6 +57,16 @@ cp -a "${WORK}/mnt/." "${TREE}/"
 umount "${WORK}/mnt"
 rmdir "${WORK}/mnt"
 
+# Um initrd gigante (ex.: o logo do Reims gravado em todos os frames do Plymouth)
+# não cabe na RAM de VMs simples e o boot trava na splash sem mensagem. Falha
+# cedo em vez de publicar um ISO que não inicializa.
+MAX_INITRD_BYTES="${MAX_INITRD_BYTES:-268435456}"  # 256 MiB
+initrd_size="$(stat -c %s "${TREE}/casper/initrd")"
+if (( initrd_size > MAX_INITRD_BYTES )); then
+    die "casper/initrd tem ${initrd_size} bytes (> ${MAX_INITRD_BYTES}): o boot pode travar por falta de RAM. Reduza os frames do Plymouth."
+fi
+echo "==> initrd: $(( initrd_size / 1024 / 1024 )) MiB (limite $(( MAX_INITRD_BYTES / 1024 / 1024 )) MiB)"
+
 echo "==> Descompactando filesystem.squashfs..."
 unsquashfs -d "${ROOTFS}" "${TREE}/casper/filesystem.squashfs" >/dev/null
 
@@ -68,6 +79,15 @@ mkdir -p "${ROOTFS}/etc/calamares/modules"
 for conf in bootloader.conf before_bootloader_context.conf before_bootloader_mkdirs_context.conf reims_live_cleanup.conf; do
     [[ -f "${MODULES_DIR}/${conf}" ]] && cp -f "${MODULES_DIR}/${conf}" "${ROOTFS}/etc/calamares/modules/${conf}"
 done
+# Scripts chamados pelos módulos do Calamares (o shellprocess não aceita `$`).
+if [[ -d "${SCRIPTS_DIR}" ]]; then
+    mkdir -p "${ROOTFS}/usr/local/sbin"
+    for hook in "${SCRIPTS_DIR}/"*.sh; do
+        [[ -f "${hook}" ]] || continue
+        cp -f "${hook}" "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+        chmod 0755 "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+    done
+fi
 for branding in "${ROOTFS}/etc/calamares/branding/reims" "${ROOTFS}/etc/calamares/branding/lubuntu"; do
     [[ -d "${branding}" ]] || continue
     [[ -f "${branding}/show.qml" ]] || cp -f "${BRANDING_DIR}/show.qml" "${branding}/show.qml"

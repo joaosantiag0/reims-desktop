@@ -129,10 +129,10 @@ reims-desktop/
 ├── packaging/          # Debian packaging automation (.deb files)
 │   ├── templates/      # Base deb structures for reims-core, reims-gui, reims-web and reims-vgpu
 │   └── scripts/        # Build scripts to compile and package all .deb artifacts
-├── iso-builder/        # Live CD ISO remastering and build pipeline
-│   ├── config/         # Calamares installer config, essential packages list, autostart
+├── iso-builder/        # Lubuntu Live ISO remastering pipeline
+│   ├── config/         # Calamares installer config and autostart
 │   ├── customization/  # Plymouth dark themes, wallpapers, touchpad rules, welcome prompts
-│   └── scripts/        # ISO build scripts (build_iso.sh, remaster_iso.sh)
+│   └── scripts/        # ISO scripts (remaster_iso.sh, slim_iso.sh)
 ├── deploy/             # ISO download site (nginx + docker compose on the VPS)
 ├── tests/              # Cross-component tests (APT repo, publishing guards, ISO pipeline)
 ├── scripts/            # APT repo generation, publishing checks, frontend bundle fingerprint
@@ -181,7 +181,7 @@ every push.
 | :--- | :--- | :--- |
 | `changes` | always | `dorny/paths-filter` deciding whether packaging is affected. |
 | `test-and-package` | always | Unit/pipeline suites (`tests/`, `reims-gui`, `reims-web`). This is the required status check on `main`. |
-| `packaging` | only when a path that lands in a `.deb` or the ISO changed (`packaging/**`, `iso-builder/**`, `reims-gui/**`, `reims-web/**`, `scripts/**`, `assets/**`, `tests/**`, `.github/workflows/**`) | Packaging + ISO tests, `.deb` build, ISO dry-run and the artifact upload. Skipped on `development`. |
+| `packaging` | only when a path that lands in a `.deb` or the ISO changed (`packaging/**`, `iso-builder/**`, `reims-gui/**`, `reims-web/**`, `scripts/**`, `assets/**`, `tests/**`, `.github/workflows/**`) | Packaging + ISO remaster tests, `.deb` build and the artifact upload. Skipped on `development`. |
 
 The `reims-web` tests install Node.js 22 and the frontend dependencies because
 the console ships a Vite/React bundle checked into `reims-web/src/reims_web/static`.

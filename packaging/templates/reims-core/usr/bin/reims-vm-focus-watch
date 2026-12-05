@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# reims-vm-focus-watch: traz o Reims Desktop Control de volta quando o usuário
+# solta o teclado da VM.
+#
+# Por que observar o TÍTULO da janela: durante o grab o QEMU usa
+# XGrabKeyboard, que bloqueia o teclado para TODOS os clientes X (openbox,
+# LXQt, xbindkeys). Nenhum atalho "de fora" é entregue — só o próprio QEMU
+# solta, com Ctrl+Alt+Super. Mas o reims-vgpu publica o estado no título:
+#
+#   capturado : "Reims vGPU - press Ctrl+Alt+Super to release the keyboard"
+#   solto     : "Reims vGPU"
+#
+# Ler o título não depende do teclado, então continua funcionando durante o
+# grab. Quando ele volta a "solto", o usuário acabou de sair da VM: este
+# watcher traz o Control para a frente.
+# ==============================================================================
+set -euo pipefail
+
+export DISPLAY="${DISPLAY:-:0}"
+command -v xdotool >/dev/null 2>&1 || exit 0
+
+# Sem um X alcançável não há título para observar: sai em vez de girar à toa.
+xdotool getdisplaygeometry >/dev/null 2>&1 || exit 0
+
+CONTROL_TITLE_RE="${REIMS_CONTROL_TITLE:-^Reims Desktop$}"
+POLL_SECONDS="${REIMS_FOCUS_POLL:-0.3}"
+
+# 1 quando qualquer janela de VM diz que o teclado/ponteiro está capturado.
+vms_grabbed() {
+    local wid title
+    for wid in $(xdotool search --name "Reims vGPU" 2>/dev/null || true); do
+        title="$(xdotool getwindowname "${wid}" 2>/dev/null || true)"
+        [[ -n "${title}" ]] || continue
+        # Case-insensitive sem depender de ${var,,} (bash antigo).
+        case "$(printf '%s' "${title}" | tr '[:upper:]' '[:lower:]')" in
+            *"release the keyboard"*|*"release the pointer"*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+activate_control() {
+    local wid
+    for wid in $(xdotool search --name "${CONTROL_TITLE_RE}" 2>/dev/null || true); do
+        # `windowactivate` sozinho falha em algumas janelas Qt
+        # ("XGetWindowProperty[_NET_WM_DESKTOP] failed"); map+raise+focus é
+        # o que efetivamente traz a janela à frente.
+        xdotool windowmap "${wid}" >/dev/null 2>&1 || true
+        xdotool windowraise "${wid}" >/dev/null 2>&1 || true
+        xdotool windowfocus "${wid}" >/dev/null 2>&1 || true
+        return 0
+    done
+    return 1
+}
+
+# has_vm: há alguma janela de VM aberta? (sem ela não há o que observar)
+has_vm() {
+    [[ -n "$(xdotool search --name "Reims vGPU" 2>/dev/null | head -n1)" ]]
+}
+
+was_grabbed="no"
+while :; do
+    if has_vm; then
+        if vms_grabbed; then
+            was_grabbed="yes"
+        else
+            # Transição capturado -> solto: o usuário acabou de sair da VM.
+            if [[ "${was_grabbed}" == "yes" ]]; then
+                activate_control || true
+            fi
+            was_grabbed="no"
+        fi
+    else
+        # Sem VM na tela: nada capturado, e não acumula estado.
+        was_grabbed="no"
+    fi
+    sleep "${POLL_SECONDS}"
+done

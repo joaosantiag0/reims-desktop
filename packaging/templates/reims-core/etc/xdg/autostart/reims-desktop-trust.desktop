@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Reims Desktop Shortcut Trust
+Name[pt_BR]=Confiança nos Atalhos do Reims Desktop
+Name[es_ES]=Confianza en los Accesos de Reims Desktop
+Comment=Mark the Reims Desktop shortcuts as trusted so they open without a prompt
+Comment[pt_BR]=Marca os atalhos do Reims Desktop como confiáveis para abrirem sem diálogo
+Comment[es_ES]=Marca los accesos de Reims Desktop como confiables para abrirlos sin diálogo
+Exec=/usr/bin/reims-desktop-trust
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=LXQt;

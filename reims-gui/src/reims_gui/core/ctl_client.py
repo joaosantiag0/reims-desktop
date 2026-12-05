@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -189,8 +190,16 @@ def _parse_mib(value: str) -> Optional[int]:
 
 
 def parse_upstream_doctor(output: str) -> Tuple[Dict[str, bool], Dict[str, str]]:
-    """Parse upstream `doctor` lines: "ok  <what>: <detail>" / "FAIL <what>: <detail>"."""
-    ok: Dict[str, bool] = {"kvm": False, "udmabuf": False, "vulkan": False, "qemu": False}
+    """Parse upstream `doctor` lines: "ok  <what>: <detail>" / "FAIL <what>: <detail>".
+
+    A key appears with qualifiers too: upstream prints ``qemu:`` for the host's
+    own emulator and then ``qemu for vmapple-arm64 VMs:`` which can FAIL on
+    x86-64 hosts simply because no aarch64 binary is installed. A substring
+    match with last-line-wins reported the healthy x86-64 QEMU as broken and
+    blocked every VM start. The exact ``<what> == <key>`` line is authoritative;
+    a qualified line only fills the key when no exact one exists.
+    """
+    ok: Dict[str, bool] = {"kvm": False, "udmabuf": False, "vulkan": False, "qemu": False, "kernel": True}
     details: Dict[str, str] = {}
     for raw in output.splitlines():
         m = re.match(r"^(ok|FAIL)\s+(.+?):\s*(.*)$", raw.strip())
@@ -200,7 +209,12 @@ def parse_upstream_doctor(output: str) -> Tuple[Dict[str, bool], Dict[str, str]]
         what = m.group(2).strip().lower()
         detail = m.group(3).strip()
         for key in ok:
-            if key in what:
+            if what == key:
+                ok[key] = passed
+                details[key] = detail
+            elif key in what and key not in details:
+                # Qualified line (e.g. "qemu for vmapple-arm64 VMs"): keep the
+                # detail, but never let it override the exact line above.
                 ok[key] = passed
                 details[key] = detail
     return ok, details
@@ -214,6 +228,8 @@ def parse_desktop_doctor(output: str) -> Tuple[Dict[str, bool], Dict[str, str]]:
         "udmabuf": "udmabuf" in low and "error" not in low,
         "vulkan": "vulkan" in low and "error" not in low,
         "qemu": "qemu" in low and "error" not in low,
+        # O stub não checa kernel; não inventa uma falha aqui.
+        "kernel": True,
     }
     return ok, {}
 
@@ -397,8 +413,8 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
         cmd += ["--displays", str(int(req.displays))]
     if req.resolution:
         cmd += ["--resolution", str(req.resolution).strip()]
-    if req.borderless is not None:
-        cmd += ["--borderless", "true" if req.borderless else "false"]
+    # Sempre tela cheia: a opção de janela foi removida.
+    cmd += ["--borderless", "true"]
     if req.audio_enabled is not None:
         cmd += ["--audio", "true" if req.audio_enabled else "false"]
     if req.network_enabled is not None:
@@ -429,7 +445,8 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
         cmd += ["--displays", str(max(1, min(4, int(settings.displays))))]
     if settings.resolution.strip():
         cmd += ["--resolution", settings.resolution.strip()]
-    cmd += ["--borderless", "true" if settings.borderless else "false"]
+    # Sempre tela cheia (opção de janela removida).
+    cmd += ["--borderless", "true"]
     cmd += ["--capture", "true" if settings.capture else "false"]
     cmd += ["--audio", "true" if settings.audio_enabled else "false"]
     if settings.audio_backend:
@@ -478,7 +495,7 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
         gpu_name=gpu.get("name") or None,
         displays=int(display.get("count", 1) or 1),
         resolution=str(display.get("resolution", "1920x1080")),
-        borderless=bool(display.get("borderless", False)),
+        borderless=True,
         capture=bool(display.get("capture", True)),
         audio_enabled=bool(audio.get("enabled", True)),
         audio_backend=str(audio.get("backend") or "auto"),
@@ -501,6 +518,9 @@ class ReimsCtlClient:
     detected by its `--help` text, and the bundled bash `reims-desktop-ctl`.
     """
 
+    # Minimum interval between attempts to (re)create the QEMU symlinks.
+    QEMU_LINK_RETRY_SECONDS = 60.0
+
     def __init__(self, binary_path: Optional[str] = None, mock: bool = False):
         self.binary_path = (
             binary_path
@@ -512,6 +532,10 @@ class ReimsCtlClient:
         self.mock = mock or not os.path.exists(self.binary_path)
         self.backend = "mock" if self.mock else detect_ctl_backend(self.binary_path)
         self._show_cache: Dict[str, Dict[str, str]] = {}
+        # Throttle `reims-ctl-env-setup`: doctor health is refreshed every few
+        # seconds, so retrying on every call would spawn a subprocess (up to 5s)
+        # repeatedly and freeze the UI when the QEMU links cannot be created.
+        self._qemu_links_attempt_at: Optional[float] = None
 
         # In-memory state for mock mode
         self._mock_vms: List[VmInfo] = [
@@ -588,6 +612,8 @@ class ReimsCtlClient:
 
         health = DoctorHealth()
         try:
+            if self.backend == "upstream":
+                self._ensure_upstream_qemu_links()
             res = subprocess.run([self.binary_path, "doctor"], capture_output=True, text=True, timeout=10)
             output = res.stdout + res.stderr
             if self.backend == "upstream":
@@ -598,6 +624,7 @@ class ReimsCtlClient:
             health.udmabuf_ok = checks["udmabuf"]
             health.vulkan_ok = checks["vulkan"]
             health.qemu_ok = checks["qemu"]
+            health.kernel_ok = checks.get("kernel", True)
             if details.get("kvm"):
                 health.kvm_details = details["kvm"]
             if details.get("udmabuf"):
@@ -606,6 +633,8 @@ class ReimsCtlClient:
                 health.vulkan_details = details["vulkan"]
             if details.get("qemu"):
                 health.qemu_details = details["qemu"]
+            if details.get("kernel"):
+                health.kernel_details = details["kernel"]
         except Exception as e:
             logger.warning(f"Failed to execute reims-ctl doctor: {e}")
             health.kvm_ok = os.path.exists("/dev/kvm") and os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -743,6 +772,90 @@ class ReimsCtlClient:
             )
         return vms
 
+    @staticmethod
+    def _required_qemu_links() -> List[str]:
+        """Names of the qemu-* binaries that must be linked for the upstream ctl.
+
+        Driven by what the packaged stack actually shipped in /usr/lib/reims, so
+        a new helper (qemu-img, qemu-io, ...) is picked up without editing this
+        list. Falls back to the core set when the package directory is absent
+        (for example a reims-ctl installed from cargo rather than the .deb).
+        """
+        qemu_dir = Path("/usr/lib/reims")
+        names: List[str] = []
+        if qemu_dir.is_dir():
+            for entry in qemu_dir.iterdir():
+                if entry.name.startswith("qemu-") and entry.is_file():
+                    names.append(entry.name)
+        if not names:
+            names = ["qemu-system-x86_64", "qemu-img"]
+        return names
+
+    def _ensure_upstream_qemu_links(self, force: bool = False) -> None:
+        """Ensure ~/.local/share/reims-ctl/qemu/current/bin/ symlinks exist.
+
+        Runs `reims-ctl-env-setup` at most once per ``QEMU_LINK_RETRY_SECONDS``
+        unless ``force`` is set (explicit user actions such as starting a VM
+        should retry immediately). ``run_doctor`` is called on every UI
+        refresh, so retrying on every call would spawn a subprocess (up to 5s)
+        on the GUI thread and freeze the interface whenever the links cannot
+        be created.
+        """
+        bin_dir = Path.home() / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin"
+        # A VM precisa de mais que o emulador: `reims-ctl create` chama
+        # qemu-img. Antes, a checagem só olhava qemu-system-*, então um diretório
+        # com apenas esse link passava como "pronto" e o create falhava com
+        # "qemu-img is missing: reinstall with scripts/install-ctl.sh".
+        # Só considera pronto quando todo binário qemu-* instalado em
+        # /usr/lib/reims tem seu link aqui.
+        required = self._required_qemu_links()
+        if required and all((bin_dir / name).exists() for name in required):
+            return
+        setup_bin = "/usr/bin/reims-ctl-env-setup"
+        if not (os.path.isfile(setup_bin) and os.access(setup_bin, os.X_OK)):
+            return
+        now = time.monotonic()
+        if (
+            not force
+            and self._qemu_links_attempt_at is not None
+            and now - self._qemu_links_attempt_at < self.QEMU_LINK_RETRY_SECONDS
+        ):
+            return
+        self._qemu_links_attempt_at = now
+        try:
+            subprocess.run([setup_bin], capture_output=True, text=True, timeout=5)
+        except Exception as e:
+            logger.warning("Failed to run reims-ctl-env-setup: %s", e)
+
+    def _force_fullscreen(self, name: str) -> None:
+        """Garante `borderless = true` no vm.toml antes de abrir a janela.
+
+        A opção de janela foi removida: o Modo VM esconde o desktop e o guest
+        ocupa a tela. VMs antigas ainda têm borderless=false gravado, então
+        ajustamos no start. Best-effort: falhar aqui não impede iniciar.
+        """
+        vm_toml = Path.home() / ".local" / "share" / "reims-ctl" / "vms" / name / "vm.toml"
+        if not vm_toml.is_file():
+            return
+        try:
+            text = vm_toml.read_text(encoding="utf-8")
+        except OSError:
+            return
+        if re.search(r"^\s*borderless\s*=\s*true\s*$", text, re.M):
+            return
+        if re.search(r"^\s*borderless\s*=", text, re.M):
+            new_text = re.sub(r"^(\s*)borderless\s*=\s*\S+", r"\1borderless = true", text, flags=re.M)
+        else:
+            # Sem a chave: acrescenta em [display].
+            if re.search(r"^\[display\]", text, re.M):
+                new_text = re.sub(r"^(\[display\])", r"\1\nborderless = true", text, count=1, flags=re.M)
+            else:
+                return
+        try:
+            vm_toml.write_text(new_text, encoding="utf-8")
+        except OSError as e:
+            logger.debug("Não foi possível forçar fullscreen em %s: %s", vm_toml, e)
+
     def start_vm(self, name: str) -> bool:
         if self.mock:
             for vm in self._mock_vms:
@@ -757,6 +870,12 @@ class ReimsCtlClient:
             env = dict(os.environ)
             if "DISPLAY" not in env or not env["DISPLAY"]:
                 env["DISPLAY"] = ":0"
+            if self.backend == "upstream":
+                self._ensure_upstream_qemu_links(force=True)
+                # A VM roda sempre em tela cheia. VMs criadas antes desta regra
+                # têm borderless=false no vm.toml; garante aqui para que o start
+                # já abra sem bordas, sem exigir recriar a VM.
+                self._force_fullscreen(name)
             # VM mode: free CPU/RAM for the guest before the VM window opens
             # (idempotent no-op when REIMS_VM_MODE=off or nothing to suspend).
             suspend_desktop_for_vm()
@@ -765,16 +884,28 @@ class ReimsCtlClient:
                 # so wrapping it with `wrap` would resume the desktop immediately.
                 # Instead, start QEMU and spawn `watch-pid` to restore the desktop
                 # when QEMU actually exits.
-                proc = subprocess.Popen(
-                    [self.binary_path, "start", name],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    env=env,
-                    start_new_session=True,
-                )
+                vm_dir_path = Path.home() / ".local" / "share" / "reims-ctl" / "vms" / name
+                log_path = vm_dir_path / "start.log" if vm_dir_path.is_dir() else None
+                log_fh = open(log_path, "w", encoding="utf-8") if log_path else None
+                try:
+                    proc = subprocess.Popen(
+                        [self.binary_path, "start", name],
+                        stdout=log_fh if log_fh else subprocess.DEVNULL,
+                        stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
+                        env=env,
+                        start_new_session=True,
+                    )
+                finally:
+                    if log_fh:
+                        log_fh.close()
                 try:
                     code = proc.wait(timeout=10)
                     started = code == 0
+                    if not started:
+                        err_detail = ""
+                        if log_path and log_path.is_file():
+                            err_detail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+                        logger.error("reims-ctl start %s failed (rc=%s): %s", name, code, err_detail)
                 except subprocess.TimeoutExpired:
                     # Still attached: the VM window is running, so this is success.
                     started = True
@@ -878,6 +1009,10 @@ class ReimsCtlClient:
             return True
 
         if self.backend == "upstream":
+            # `create` chama qemu-img (disco) e o OpenCore; sem os links o
+            # upstream aborta com "qemu-img is missing". Refaz antes de criar,
+            # em vez de deixar o erro chegar ao usuário.
+            self._ensure_upstream_qemu_links(force=True)
             cmd = build_upstream_create_cmd(self.binary_path, req)
         else:
             cmd = [

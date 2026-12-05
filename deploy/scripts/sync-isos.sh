@@ -6,9 +6,9 @@
 # Roda na VPS: baixa direto do GitHub (sem passar pelo runner) e mantém apenas
 # as N ISOs mais novas, regenerando index.html e manifest.json.
 #
-# As releases do projeto usam o MESMO nome de asset (reims-os-24.04-amd64.iso)
-# em todas as tags, então cada arquivo é salvo como
-# "<nome>-<tag>.iso" (ex.: reims-os-24.04-amd64-v0.2.0.iso) para não colidir.
+# As releases podem reutilizar o MESMO nome de asset (ex.:
+# reims-os-lubuntu-24.04-amd64.iso) em mais de uma tag, então cada arquivo é
+# salvo como "<nome>-<tag>.iso" para não colidir.
 #
 # Só apaga arquivos que ele mesmo baixou (lista em .github-managed): ISOs
 # enviados por outros caminhos (ex.: o Lubuntu grande, via publish-local-iso.sh)
@@ -61,7 +61,7 @@ if [ ! -s "${WORK}/keep.tsv" ]; then
     exit 1
 fi
 
-# Nome local único por versão: reims-os-24.04-amd64-v0.2.0.iso
+# Nome local único por versão: reims-os-lubuntu-24.04-amd64-v0.2.0.iso
 local_name() { printf '%s-%s.iso' "${1%.iso}" "${2}"; }
 
 : > "${WORK}/keep_names"
@@ -99,9 +99,16 @@ while IFS=$'\t' read -r published tag name url size sha_url; do
     fi
     chmod 0644 "${sidecar}"
 
+    # O flavor vem do nome do asset: o repositório só publica o remaster do
+    # Lubuntu, mas um asset de flavor diferente não pode ser rotulado errado.
+    case "${name,,}" in
+        *lubuntu*) flavor="lubuntu" ;;
+        *) flavor="custom" ;;
+    esac
+
     {
         printf 'version=%s\n' "${tag#v}"
-        printf 'flavor=minimal\n'
+        printf 'flavor=%s\n' "${flavor}"
         printf 'name=Reims Desktop %s\n' "${tag#v}"
         printf 'published_at=%s\n' "${published}"
         printf 'source=github\n'

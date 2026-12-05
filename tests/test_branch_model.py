@@ -255,19 +255,24 @@ class TestPackagingTestsDoNotBuildUpstream(unittest.TestCase):
         self.assertIn("--mock|--stable|--simulated)", text)
 
 
-class TestIsoWorkflowEmbedsTheRealStack(unittest.TestCase):
-    """A ISO não pode ser construída com o reims-vgpu simulado.
+class TestLubuntuIsoWorkflow(unittest.TestCase):
+    """O único workflow de ISO é o remaster do Lubuntu.
 
-    `build-iso.yml` passava `build_all.sh --mock`, mas o flag era ignorado pelo
-    script (caía no case `*)`), então a ISO sempre embutiu o QEMU real. Agora
-    que `--mock` funciona, o workflow não pode usá-lo: a ISO precisa bootar
-    mesmo sem rede para baixar o reims-vgpu da Release.
+    O build minimal (debootstrap) foi removido: `build_iso.sh` e
+    `build-iso.yml` não existem mais. O remaster embute o reims-vgpu
+    simulado (`--mock`) de propósito — o stack real tem ~1,5 GB e o
+    firstboot do sistema instalado baixa o pacote real da Release.
     """
 
-    def test_iso_workflow_does_not_mock_the_upstream_stack(self):
-        text = (WORKFLOWS / "build-iso.yml").read_text(encoding="utf-8")
-        self.assertIn("build_all.sh", text)
-        self.assertNotIn("build_all.sh --mock", text)
+    def test_minimal_iso_workflow_is_gone(self):
+        self.assertFalse((WORKFLOWS / "build-iso.yml").exists())
+
+    def test_lubuntu_workflow_builds_and_slims_the_remaster(self):
+        text = (WORKFLOWS / "build-iso-lubuntu.yml").read_text(encoding="utf-8")
+        self.assertIn("remaster_iso.sh", text)
+        self.assertIn("slim_iso.sh", text)
+        self.assertIn("build_all.sh --mock", text)
+        self.assertIn("verify_iso_commit.sh", text)
 
 
 class TestReleaseWorkflowCompleteness(unittest.TestCase):

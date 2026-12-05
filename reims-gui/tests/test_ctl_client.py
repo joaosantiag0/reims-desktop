@@ -121,6 +121,58 @@ class TestUpstreamBackend(unittest.TestCase):
         self.assertEqual(details["kvm"], "usable")
         self.assertEqual(details["udmabuf"], "not openable")
 
+    def test_parse_upstream_doctor_qualified_line_does_not_override(self):
+        """A linha exata "qemu:" vale mais que um "qemu for vmapple-arm64" FAIL.
+
+        Regressão: num host x86-64 sem o QEMU aarch64, a linha qualificada
+        deixava `qemu_ok=False` e o diálogo bloqueava toda VM, mesmo com o
+        emulador x86-64 instalado e funcionando.
+        """
+        output = "\n".join(
+            [
+                "ok   qemu: /usr/lib/reims/qemu-system-x86_64 (QEMU emulator version 11.1.90)",
+                "FAIL qemu for vmapple-arm64 VMs: QEMU is not installed "
+                "(qemu-system-aarch64 is missing)",
+                "ok   /dev/kvm: usable",
+            ]
+        )
+        checks, details = ctl_client.parse_upstream_doctor(output)
+        self.assertTrue(checks["qemu"], "the exact 'qemu:' line must win")
+        self.assertIn("qemu-system-x86_64", details["qemu"])
+
+    def test_parse_upstream_doctor_qualified_line_fills_when_no_exact(self):
+        """Sem linha exata, a qualificada ainda define o estado do item."""
+        output = "FAIL qemu for vmapple-arm64 VMs: QEMU is not installed (qemu-system-aarch64 is missing)"
+        checks, details = ctl_client.parse_upstream_doctor(output)
+        self.assertFalse(checks["qemu"])
+        self.assertIn("aarch64", details["qemu"])
+
+    def test_parse_upstream_doctor_kernel_failure(self):
+        """O bloqueio real de kernel do reims-vgpu precisa virar item 'kernel'."""
+        output = (
+            "ok   qemu: /usr/lib/reims/qemu-system-x86_64 (QEMU 11.1.90)\n"
+            "FAIL kernel: this host runs Linux 6.14, and a VM on reims-vgpu's GPU "
+            "needs Linux 7.2 or later\n"
+            "ok   /dev/kvm: usable\n"
+        )
+        checks, details = ctl_client.parse_upstream_doctor(output)
+        self.assertFalse(checks["kernel"])
+        self.assertIn("7.2", details["kernel"])
+        # Os demais itens continuam funcionando.
+        self.assertTrue(checks["kvm"])
+        self.assertTrue(checks["qemu"])
+
+    def test_parse_upstream_doctor_kernel_ok(self):
+        output = "ok   kernel: Linux 7.3\nok   /dev/kvm: usable\n"
+        checks, details = ctl_client.parse_upstream_doctor(output)
+        self.assertTrue(checks["kernel"])
+        self.assertEqual(details["kernel"], "Linux 7.3")
+
+    def test_parse_upstream_doctor_without_kernel_line_defaults_ok(self):
+        """Um ctl antigo que não reporta kernel não deve virar falso negativo."""
+        checks, _ = ctl_client.parse_upstream_doctor("ok   /dev/kvm: usable\n")
+        self.assertTrue(checks["kernel"])
+
     def test_parse_upstream_gpus(self):
         output = "\n".join(
             [
@@ -204,6 +256,9 @@ class TestUpstreamBackend(unittest.TestCase):
                 "128G",
                 "--macos",
                 "tahoe",
+                # A VM roda sempre em tela cheia; a opção de janela foi removida.
+                "--borderless",
+                "true",
             ],
         )
 
@@ -423,6 +478,169 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertIn("--pid", watch_cmd)
         self.assertEqual(watch_cmd[watch_cmd.index("--pid") + 1], "4242")
 
+    def test_ensure_upstream_qemu_links_runs_setup_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch("os.access", return_value=True), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/reims-ctl-env-setup"])
+
+    def test_ensure_upstream_qemu_links_is_throttled(self):
+        """A missing QEMU must not spawn setup on every 4s doctor refresh."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch("os.access", return_value=True), \
+                 mock.patch.object(ctl_client.time, "monotonic", side_effect=[100.0, 110.0, 200.0, 201.0]), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()  # first attempt runs
+                client._ensure_upstream_qemu_links()  # within cooldown: skipped
+                client._ensure_upstream_qemu_links()  # after cooldown: runs again
+                client._ensure_upstream_qemu_links(force=True)  # explicit action: runs
+            self.assertEqual(run_mock.call_count, 3)
+
+    def test_ensure_upstream_qemu_links_skips_when_all_links_exist(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            bin_dir = fake_home / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin"
+            bin_dir.mkdir(parents=True)
+            for name in ("qemu-system-x86_64", "qemu-img"):
+                (bin_dir / name).write_text("")
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch.object(ctl_client.ReimsCtlClient, "_required_qemu_links",
+                                   return_value=["qemu-system-x86_64", "qemu-img"]), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()
+            run_mock.assert_not_called()
+
+    def test_missing_qemu_img_link_reruns_setup(self):
+        """Regressão: só qemu-system-x86_64 no diretório não basta.
+
+        `reims-ctl create` chama qemu-img e abortava com "qemu-img is missing",
+        mesmo com o emulador linkado, porque a checagem antiga só olhava
+        qemu-system-*.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            bin_dir = fake_home / ".local" / "share" / "reims-ctl" / "qemu" / "current" / "bin"
+            bin_dir.mkdir(parents=True)
+            (bin_dir / "qemu-system-x86_64").write_text("")
+            with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"), \
+                 mock.patch.object(ctl_client.Path, "home", return_value=fake_home), \
+                 mock.patch.object(ctl_client.ReimsCtlClient, "_required_qemu_links",
+                                   return_value=["qemu-system-x86_64", "qemu-img"]), \
+                 mock.patch("os.path.isfile", return_value=True), \
+                 mock.patch("os.access", return_value=True), \
+                 mock.patch.object(ctl_client.subprocess, "run") as run_mock:
+                client = self._make_client()
+                client._ensure_upstream_qemu_links()
+            run_mock.assert_called_once()
+            self.assertEqual(run_mock.call_args.args[0], ["/usr/bin/reims-ctl-env-setup"])
+
+    def test_required_qemu_links_covers_every_packaged_binary(self):
+        """A lista vem do que o pacote realmente instalou em /usr/lib/reims."""
+        with tempfile.TemporaryDirectory() as tmp:
+            qemu_dir = Path(tmp) / "reims"
+            qemu_dir.mkdir()
+            for name in ("qemu-system-x86_64", "qemu-img", "qemu-io", "reims-vgpu-compile"):
+                (qemu_dir / name).write_text("")
+
+            real_path = ctl_client.Path
+
+            def fake_path(value, *args, **kwargs):
+                if str(value) == "/usr/lib/reims":
+                    return qemu_dir
+                return real_path(value, *args, **kwargs)
+
+            with mock.patch.object(ctl_client, "Path", side_effect=fake_path):
+                names = ctl_client.ReimsCtlClient._required_qemu_links()
+
+        self.assertEqual(
+            sorted(names),
+            ["qemu-img", "qemu-io", "qemu-system-x86_64"],
+            "only qemu-* binaries must be required (not reims-vgpu-compile)",
+        )
+
+    def test_required_qemu_links_falls_back_without_package_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real_path = ctl_client.Path
+            missing = Path(tmp) / "does-not-exist"
+
+            def fake_path(value, *args, **kwargs):
+                if str(value) == "/usr/lib/reims":
+                    return missing
+                return real_path(value, *args, **kwargs)
+
+            with mock.patch.object(ctl_client, "Path", side_effect=fake_path):
+                names = ctl_client.ReimsCtlClient._required_qemu_links()
+        self.assertEqual(names, ["qemu-system-x86_64", "qemu-img"])
+
+    def test_force_fullscreen_rewrites_existing_vm_toml(self):
+        """VMs criadas antes da regra têm borderless=false; o start corrige."""
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            vm_dir = home / ".local" / "share" / "reims-ctl" / "vms" / "Old-VM"
+            vm_dir.mkdir(parents=True)
+            toml = vm_dir / "vm.toml"
+            toml.write_text('[display]\nresolution = "1920x1080"\nborderless = false\n\n[q35]\nport = 3\n')
+
+            client = ReimsCtlClient.__new__(ReimsCtlClient)
+            with mock.patch.object(ctl_client.Path, "home", return_value=home):
+                client._force_fullscreen("Old-VM")
+
+            text = toml.read_text()
+            self.assertIn("borderless = true", text)
+            self.assertIn('[q35]', text, "o resto do arquivo deve ser preservado")
+
+    def test_force_fullscreen_keeps_already_fullscreen_vm(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            vm_dir = home / ".local" / "share" / "reims-ctl" / "vms" / "New-VM"
+            vm_dir.mkdir(parents=True)
+            toml = vm_dir / "vm.toml"
+            original = '[display]\nborderless = true\n'
+            toml.write_text(original)
+
+            client = ReimsCtlClient.__new__(ReimsCtlClient)
+            with mock.patch.object(ctl_client.Path, "home", return_value=home):
+                client._force_fullscreen("New-VM")
+
+            self.assertEqual(toml.read_text(), original)
+
+    def test_force_fullscreen_adds_key_when_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            vm_dir = home / ".local" / "share" / "reims-ctl" / "vms" / "NoKey"
+            vm_dir.mkdir(parents=True)
+            toml = vm_dir / "vm.toml"
+            toml.write_text('[display]\nresolution = "2560x1440"\n\n[q35]\nport = 3\n')
+
+            client = ReimsCtlClient.__new__(ReimsCtlClient)
+            with mock.patch.object(ctl_client.Path, "home", return_value=home):
+                client._force_fullscreen("NoKey")
+
+            text = toml.read_text()
+            self.assertIn("borderless = true", text)
+            self.assertIn('[display]', text)
+
+    def test_force_fullscreen_is_safe_without_vm_toml(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            client = ReimsCtlClient.__new__(ReimsCtlClient)
+            with mock.patch.object(ctl_client.Path, "home", return_value=home):
+                client._force_fullscreen("Does-Not-Exist")  # não pode levantar
+
     def test_build_upstream_create_cmd_extended_flags(self):
         req = NewVmRequest(
             name="Tahoe-Pro",
@@ -462,8 +680,6 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             self.assertIn(flag, cmd)
 
     def test_build_upstream_set_cmd_and_parse_toml(self):
-        from reims_gui.core.models import VmSettings
-
         data = {
             "cpus": 6,
             "memory_mib": 12288,
