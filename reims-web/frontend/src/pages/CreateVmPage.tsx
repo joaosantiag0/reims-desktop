@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, Cpu, Globe, Laptop, Monitor, ShieldCheck } from "lucide-react";
 import { Button, Card } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
 import type { CreationTask, CreateVmPayload, GpuDevice, HostOverview } from "@/types/vm";
 import { formatBytes } from "@/utils/format";
@@ -14,11 +15,11 @@ interface CreateVmPageProps {
 }
 
 const STEPS = [
-  { id: 1, title: "Identificação", icon: Laptop },
-  { id: 2, title: "Recursos", icon: Cpu },
-  { id: 3, title: "Rede", icon: Globe },
-  { id: 4, title: "Acesso Remoto", icon: Monitor },
-  { id: 5, title: "Revisão", icon: ShieldCheck },
+  { id: 1, titleKey: "web.create.stepIdentify", icon: Laptop },
+  { id: 2, titleKey: "web.create.stepResources", icon: Cpu },
+  { id: 3, titleKey: "web.create.stepNetwork", icon: Globe },
+  { id: 4, titleKey: "web.create.stepRemoteAccess", icon: Monitor },
+  { id: 5, titleKey: "web.create.stepReview", icon: ShieldCheck },
 ];
 
 export function CreateVmPage({
@@ -28,6 +29,7 @@ export function CreateVmPage({
   onCancel,
   onToast,
 }: CreateVmPageProps) {
+  const { t } = useI18n();
   const [step, setStep] = useState(1);
   const [submitting, setSubmitting] = useState(false);
   const [task, setTask] = useState<CreationTask | null>(null);
@@ -87,19 +89,19 @@ export function CreateVmPage({
         if (updated.done) {
           window.clearInterval(timer);
           if (updated.ok) {
-            onToast("success", `VM "${updated.vm_name}" criada com sucesso`);
+            onToast("success", t("web.create.created", { name: updated.vm_name }));
             onCreated();
           } else {
-            onToast("error", "Falha ao criar VM", updated.message);
+            onToast("error", t("web.create.createFailed"), updated.message);
           }
         }
       } catch (e) {
         window.clearInterval(timer);
-        onToast("error", "Erro ao acompanhar criação", String(e));
+        onToast("error", t("web.create.trackError"), String(e));
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [task, onCreated, onToast]);
+  }, [task, onCreated, onToast, t]);
 
   const handleSubmit = async () => {
     if (!nameValid || cpuExceeds || ramExceeds || diskExceeds) return;
@@ -109,14 +111,14 @@ export function CreateVmPage({
       setTask({
         task_id: res.task_id,
         progress: 5,
-        message: "Iniciando criação da VM...",
+        message: t("web.create.startingCreation"),
         log: [],
         done: false,
         ok: false,
         vm_name: form.name,
       });
     } catch (e) {
-      onToast("error", "Não foi possível iniciar a criação", String(e));
+      onToast("error", t("web.create.startCreationFailed"), String(e));
     } finally {
       setSubmitting(false);
     }
@@ -126,7 +128,7 @@ export function CreateVmPage({
     return (
       <Card className="mx-auto max-w-2xl p-6 space-y-4">
         <h2 className="text-lg font-semibold text-white">
-          Provisionando "{task.vm_name}"
+          {t("web.create.provisioning", { name: task.vm_name })}
         </h2>
         <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#090A10]">
           <div
@@ -135,16 +137,16 @@ export function CreateVmPage({
           />
         </div>
         <div className="flex justify-between text-xs text-slate-300">
-          <span>{task.message || "Processando..."}</span>
+          <span>{task.message || t("web.create.processing")}</span>
           <span>{task.progress}%</span>
         </div>
         <pre className="h-56 overflow-auto rounded-xl border border-[#292A3A] bg-[#090A10] p-3 font-mono text-xs text-slate-300">
-          {task.log.join("\n") || "Aguardando logs do reims-ctl..."}
+          {task.log.join("\n") || t("web.create.awaitingLogs")}
         </pre>
         {task.done && (
           <div className="flex justify-end">
             <Button variant="primary" onClick={onCreated}>
-              Ir para Minhas VMs
+              {t("web.create.goToMyVms")}
             </Button>
           </div>
         )}
@@ -155,9 +157,9 @@ export function CreateVmPage({
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-white">Criar Máquina Virtual macOS</h1>
+        <h1 className="text-xl font-semibold text-white">{t("web.create.title")}</h1>
         <p className="text-xs text-slate-400">
-          Configure identificação, recursos físicos, rede e acesso remoto em 5 etapas.
+          {t("web.create.subtitle")}
         </p>
       </div>
 
@@ -180,7 +182,7 @@ export function CreateVmPage({
               }`}
             >
               {done ? <Check className="h-3.5 w-3.5 shrink-0" /> : <Icon className="h-3.5 w-3.5 shrink-0" />}
-              <span className="truncate">{s.id}. {s.title}</span>
+              <span className="truncate">{s.id}. {t(s.titleKey)}</span>
             </button>
           );
         })}
@@ -189,11 +191,11 @@ export function CreateVmPage({
       <Card className="p-6">
         {step === 1 && (
           <div className="space-y-4">
-            <h2 className="text-base font-semibold text-white">1. Identificação</h2>
+            <h2 className="text-base font-semibold text-white">{t("web.create.s1Heading")}</h2>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Nome da VM *
+                  {t("web.create.vmNameLabel")}
                 </label>
                 <input
                   type="text"
@@ -203,13 +205,13 @@ export function CreateVmPage({
                 />
                 {!nameValid && (
                   <p className="mt-1 text-xs text-rose-400">
-                    Use apenas letras, números, ponto, hífen ou underscore.
+                    {t("web.create.nameHint")}
                   </p>
                 )}
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Versão do macOS
+                  {t("web.create.macosVersionLabel")}
                 </label>
                 <select
                   value={form.macos_release}
@@ -225,13 +227,13 @@ export function CreateVmPage({
             </div>
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Descrição opcional
+                {t("web.create.descriptionLabel")}
               </label>
               <input
                 type="text"
                 value={form.description}
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
-                placeholder="Ex.: Ambiente Xcode / CI iOS"
+                placeholder={t("web.create.descriptionPlaceholder")}
                 className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
               />
             </div>
@@ -243,36 +245,36 @@ export function CreateVmPage({
                 onChange={(e) => setForm({ ...form, offline_installer: e.target.checked })}
                 className="h-4 w-4 accent-violet-500"
               />
-              <span>Baixar instalador offline completo (13–20 GB, `--offline`)</span>
+              <span>{t("web.create.offlineInstaller")}</span>
             </label>
 
             <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-slate-200 select-none">
-                Avançado (instalador próprio, disco existente, modo do disco)
+                {t("web.create.advancedInstaller")}
               </summary>
               <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    Instalador próprio (.dmg / .img) — opcional
+                    {t("web.create.customInstallerLabel")}
                   </label>
                   <input
                     type="text"
                     value={form.custom_installer_path || ""}
                     onChange={(e) => setForm({ ...form, custom_installer_path: e.target.value })}
-                    placeholder="/caminho/para/BaseSystem.dmg"
+                    placeholder={t("web.create.customInstallerPlaceholder")}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
                   />
                 </div>
                 <div>
                   <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                    Importar disco existente (.qcow2 / .raw) — opcional
+                    {t("web.create.existingDiskLabel")}
                   </label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={form.existing_disk_path || ""}
                       onChange={(e) => setForm({ ...form, existing_disk_path: e.target.value })}
-                      placeholder="/caminho/para/disk.qcow2"
+                      placeholder={t("web.create.existingDiskPlaceholder")}
                       className="flex-1 rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
                     />
                     <select
@@ -292,24 +294,28 @@ export function CreateVmPage({
 
         {step === 2 && (
           <div className="space-y-5">
-            <h2 className="text-base font-semibold text-white">2. Recursos Físicos</h2>
+            <h2 className="text-base font-semibold text-white">{t("web.create.s2Heading")}</h2>
 
             {/* Host availability summary */}
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#292A3A] bg-[#090A10] p-4 text-xs sm:grid-cols-3">
               <div>
-                <span className="text-slate-400">Threads disponíveis:</span>
+                <span className="text-slate-400">{t("web.create.threadsAvailable")}</span>
                 <div className="mt-0.5 font-semibold text-white">{maxCpus} threads</div>
               </div>
               <div>
-                <span className="text-slate-400">RAM livre p/ alocação:</span>
+                <span className="text-slate-400">{t("web.create.ramAvailable")}</span>
                 <div className="mt-0.5 font-semibold text-blue-300">
-                  {availableRamGb} GB de {hostRamTotalGb} GB ({reservedRamGb} GB reservados)
+                  {t("web.create.ramSummary", {
+                    available: availableRamGb,
+                    total: hostRamTotalGb,
+                    reserved: reservedRamGb,
+                  })}
                 </div>
               </div>
               <div>
-                <span className="text-slate-400">Disco disponível:</span>
+                <span className="text-slate-400">{t("web.create.diskAvailable")}</span>
                 <div className="mt-0.5 font-semibold text-emerald-300">
-                  {formatBytes(host?.storage.available_bytes)}
+                  {formatBytes(host?.storage.available_bytes, 1, t("web.common.unavailable"))}
                 </div>
               </div>
             </div>
@@ -317,7 +323,7 @@ export function CreateVmPage({
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  vCPUs (máx. {maxCpus})
+                  {t("web.create.vcpusLabel", { max: maxCpus })}
                 </label>
                 <input
                   type="number"
@@ -327,12 +333,12 @@ export function CreateVmPage({
                   onChange={(e) => setForm({ ...form, cpus: Number(e.target.value) })}
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 />
-                {cpuExceeds && <p className="mt-1 text-xs text-rose-400">Excede os threads do host.</p>}
+                {cpuExceeds && <p className="mt-1 text-xs text-rose-400">{t("web.create.cpuExceeds")}</p>}
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Memória RAM (MiB — {requestedRamGb} GB)
+                  {t("web.create.memoryLabel", { gb: requestedRamGb })}
                 </label>
                 <input
                   type="number"
@@ -344,13 +350,13 @@ export function CreateVmPage({
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 />
                 {ramExceeds && (
-                  <p className="mt-1 text-xs text-rose-400">Ultrapassa a RAM total do servidor.</p>
+                  <p className="mt-1 text-xs text-rose-400">{t("web.create.ramExceeds")}</p>
                 )}
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Tamanho do disco (GB)
+                  {t("web.create.diskSizeLabel")}
                 </label>
                 <input
                   type="number"
@@ -361,20 +367,20 @@ export function CreateVmPage({
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 />
                 {diskExceeds && (
-                  <p className="mt-1 text-xs text-rose-400">Espaço em disco insuficiente.</p>
+                  <p className="mt-1 text-xs text-rose-400">{t("web.create.diskExceeds")}</p>
                 )}
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  GPU (reims-vgpu Vulkan)
+                  {t("web.create.gpuLabel")}
                 </label>
                 <select
                   value={form.gpu_name || ""}
                   onChange={(e) => setForm({ ...form, gpu_name: e.target.value || null })}
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 >
-                  <option value="">Automático (melhor GPU Vulkan)</option>
+                  <option value="">{t("web.create.gpuAuto")}</option>
                   {gpus.map((g) => (
                     <option key={g.id_string} value={g.name}>
                       {g.name}
@@ -385,21 +391,21 @@ export function CreateVmPage({
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Driver Gráfico (`--graphics`)
+                  {t("web.create.graphicsLabel")}
                 </label>
                 <select
                   value={form.graphics || "reims-vgpu"}
                   onChange={(e) => setForm({ ...form, graphics: e.target.value as "reims-vgpu" | "vmware-svga" })}
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 >
-                  <option value="reims-vgpu">reims-vgpu (Vulkan acelerado)</option>
-                  <option value="vmware-svga">vmware-svga (sem aceleração GPU)</option>
+                  <option value="reims-vgpu">{t("web.create.graphicsReims")}</option>
+                  <option value="vmware-svga">{t("web.create.graphicsVmware")}</option>
                 </select>
               </div>
 
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Monitores (`--displays`, 1–4) & Resolução
+                  {t("web.create.displaysLabel")}
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -429,7 +435,7 @@ export function CreateVmPage({
                   onChange={(e) => setForm({ ...form, borderless: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
-                <span>Janela sem bordas</span>
+                <span>{t("web.create.borderless")}</span>
               </label>
               <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
                 <input
@@ -438,7 +444,7 @@ export function CreateVmPage({
                   onChange={(e) => setForm({ ...form, audio_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
-                <span>Habilitar áudio</span>
+                <span>{t("web.create.enableAudio")}</span>
               </label>
               <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
                 <input
@@ -447,7 +453,7 @@ export function CreateVmPage({
                   onChange={(e) => setForm({ ...form, network_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
-                <span>Habilitar rede</span>
+                <span>{t("web.create.enableNetwork")}</span>
               </label>
             </div>
           </div>
@@ -455,14 +461,14 @@ export function CreateVmPage({
 
         {step === 3 && (
           <div className="space-y-4">
-            <h2 className="text-base font-semibold text-white">3. Rede</h2>
+            <h2 className="text-base font-semibold text-white">{t("web.create.s3Heading")}</h2>
             <p className="text-xs text-slate-400">
-              Nota: configurações avançadas de rede são registradas no perfil da UI; o backend atual usa virtio-net NAT por padrão.
+              {t("web.create.networkNote")}
             </p>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Modo de rede
+                  {t("web.create.networkModeLabel")}
                 </label>
                 <select
                   value={form.network_mode}
@@ -471,13 +477,13 @@ export function CreateVmPage({
                   }
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 >
-                  <option value="user-nat">QEMU User NAT (virtio-net-pci)</option>
-                  <option value="bridge">Bridge LAN (requer configuração no host)</option>
+                  <option value="user-nat">{t("web.create.networkUserNat")}</option>
+                  <option value="bridge">{t("web.create.networkBridge")}</option>
                 </select>
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Endereçamento IP
+                  {t("web.create.ipLabel")}
                 </label>
                 <select
                   value={form.ip_mode}
@@ -486,13 +492,13 @@ export function CreateVmPage({
                   }
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 >
-                  <option value="dhcp">DHCP automático</option>
-                  <option value="static">IP estático</option>
+                  <option value="dhcp">{t("web.create.ipDhcp")}</option>
+                  <option value="static">{t("web.create.ipStatic")}</option>
                 </select>
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Porta SSH (`--ssh-port`, 0 = desativada)
+                  {t("web.create.sshPortLabel")}
                 </label>
                 <input
                   type="number"
@@ -507,11 +513,11 @@ export function CreateVmPage({
 
             <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-slate-200 select-none">
-                Avançado (endereço MAC)
+                {t("web.create.advancedMac")}
               </summary>
               <div className="mt-3">
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  Endereço MAC (`--mac`) — opcional
+                  {t("web.create.macLabel")}
                 </label>
                 <input
                   type="text"
@@ -527,7 +533,7 @@ export function CreateVmPage({
 
         {step === 4 && (
           <div className="space-y-4">
-            <h2 className="text-base font-semibold text-white">4. Acesso Remoto</h2>
+            <h2 className="text-base font-semibold text-white">{t("web.create.s4Heading")}</h2>
             <label className="flex items-center gap-3 rounded-xl border border-[#292A3A] bg-[#090A10] p-4 text-sm text-slate-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -536,15 +542,15 @@ export function CreateVmPage({
                 className="h-4 w-4 accent-violet-500"
               />
               <div>
-                <div className="font-medium">Habilitar console remoto integrado</div>
+                <div className="font-medium">{t("web.create.remoteAccessLabel")}</div>
                 <div className="text-xs text-slate-400">
-                  Permite visualizar a tela da VM e enviar mouse/teclado diretamente pelo navegador.
+                  {t("web.create.remoteAccessDesc")}
                 </div>
               </div>
             </label>
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Protocolo de console
+                {t("web.create.protocolLabel")}
               </label>
               <select
                 value={form.remote_protocol}
@@ -556,9 +562,9 @@ export function CreateVmPage({
                 }
                 className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
               >
-                <option value="mjpeg-xdotool">Reims Live Stream (MJPEG + xdotool — ativo)</option>
-                <option value="novnc">noVNC / WebSocket (quando disponível no QEMU)</option>
-                <option value="spice">SPICE (planejado)</option>
+                <option value="mjpeg-xdotool">{t("web.create.protocolMjpeg")}</option>
+                <option value="novnc">{t("web.create.protocolNovnc")}</option>
+                <option value="spice">{t("web.create.protocolSpice")}</option>
               </select>
             </div>
           </div>
@@ -566,16 +572,16 @@ export function CreateVmPage({
 
         {step === 5 && (
           <div className="space-y-4">
-            <h2 className="text-base font-semibold text-white">5. Revisão Final</h2>
+            <h2 className="text-base font-semibold text-white">{t("web.create.s5Heading")}</h2>
             <div className="grid grid-cols-2 gap-3 rounded-xl border border-[#292A3A] bg-[#090A10] p-4 text-xs sm:grid-cols-3">
-              <div><span className="text-slate-400">Nome:</span> <strong className="text-white">{form.name}</strong></div>
-              <div><span className="text-slate-400">macOS:</span> <strong className="text-white">{form.macos_release}</strong></div>
-              <div><span className="text-slate-400">vCPUs:</span> <strong className="text-white">{form.cpus}</strong></div>
-              <div><span className="text-slate-400">Memória:</span> <strong className="text-white">{requestedRamGb} GB</strong></div>
-              <div><span className="text-slate-400">Disco:</span> <strong className="text-white">{form.disk_size_gb} GB</strong></div>
-              <div><span className="text-slate-400">GPU:</span> <strong className="text-white">{form.gpu_name || "Automático"}</strong></div>
-              <div><span className="text-slate-400">Rede:</span> <strong className="text-white">{form.network_mode} ({form.ip_mode})</strong></div>
-              <div><span className="text-slate-400">Console:</span> <strong className="text-white">{form.remote_access ? form.remote_protocol : "Desativado"}</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewName")}</span> <strong className="text-white">{form.name}</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewMacos")}</span> <strong className="text-white">{form.macos_release}</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewVcpus")}</span> <strong className="text-white">{form.cpus}</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewMemory")}</span> <strong className="text-white">{requestedRamGb} GB</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewDisk")}</span> <strong className="text-white">{form.disk_size_gb} GB</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewGpu")}</span> <strong className="text-white">{form.gpu_name || t("web.create.gpuAutoShort")}</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewNetwork")}</span> <strong className="text-white">{form.network_mode} ({form.ip_mode})</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewConsole")}</span> <strong className="text-white">{form.remote_access ? form.remote_protocol : t("web.create.disabled")}</strong></div>
             </div>
           </div>
         )}
@@ -587,7 +593,7 @@ export function CreateVmPage({
             onClick={() => (step === 1 ? onCancel() : setStep((s) => s - 1))}
           >
             <ChevronLeft className="h-4 w-4" />
-            {step === 1 ? "Cancelar" : "Voltar"}
+            {step === 1 ? t("web.common.cancel") : t("web.common.back")}
           </Button>
 
           {step < 5 ? (
@@ -596,12 +602,12 @@ export function CreateVmPage({
               disabled={(step === 1 && !nameValid) || (step === 2 && (cpuExceeds || ramExceeds || diskExceeds))}
               onClick={() => setStep((s) => s + 1)}
             >
-              Próximo
+              {t("web.create.next")}
               <ChevronRight className="h-4 w-4" />
             </Button>
           ) : (
             <Button variant="primary" loading={submitting} onClick={handleSubmit}>
-              Criar máquina virtual
+              {t("web.create.submit")}
             </Button>
           )}
         </div>

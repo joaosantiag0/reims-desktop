@@ -1,5 +1,6 @@
 import React from "react";
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from "lucide-react";
+import { useI18n } from "@/i18n";
 import type { ToastMessage } from "@/types/vm";
 
 export function Card({
@@ -76,7 +77,7 @@ export function ConfirmModal({
   open,
   title,
   description,
-  confirmLabel = "Confirmar",
+  confirmLabel,
   danger = true,
   loading = false,
   onConfirm,
@@ -91,6 +92,7 @@ export function ConfirmModal({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const { t } = useI18n();
   if (!open) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
@@ -112,14 +114,14 @@ export function ConfirmModal({
         </div>
         <div className="mt-6 flex justify-end gap-2.5">
           <Button variant="ghost" onClick={onCancel} disabled={loading}>
-            Cancelar
+            {t("web.common.cancel")}
           </Button>
           <Button
             variant={danger ? "danger" : "primary"}
             onClick={onConfirm}
             loading={loading}
           >
-            {confirmLabel}
+            {confirmLabel ?? t("web.common.confirm")}
           </Button>
         </div>
       </div>

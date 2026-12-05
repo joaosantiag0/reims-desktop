@@ -35,7 +35,9 @@ listens on **`:8006`** (the same port Proxmox uses by convention).
   disks, update OpenCore and read per-VM logs.
 - **VM Mode:** suspend/restore the LXQt desktop from the browser.
 - **i18n:** translation dictionaries shared with `reims-gui` (pt_BR, en_US,
-  es_ES).
+  es_ES). The SPA follows the browser/OS language (`navigator.languages`),
+  falling back to English; an explicit choice is remembered in `localStorage`
+  and can be changed in Settings.
 
 ## Running in development
 

@@ -12,6 +12,8 @@ import {
   XCircle,
 } from "lucide-react";
 import { Button, Card, ConfirmModal } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
+import type { LangCode } from "@/i18n";
 import * as api from "@/services/api";
 import type {
   DoctorHealth,
@@ -35,6 +37,7 @@ export function SettingsPage({
   onAuthChanged?: (authRequired: boolean) => void;
   onToast?: (kind: ToastMessage["kind"], title: string, description?: string) => void;
 }) {
+  const { t, lang, setLanguage } = useI18n();
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [busyName, setBusyName] = useState<string | null>(null);
 
@@ -86,11 +89,11 @@ export function SettingsPage({
 
   const handleSaveAuth = async () => {
     if (authEnabled && password && password !== passwordConfirm) {
-      onToast?.("error", "As senhas não coincidem.");
+      onToast?.("error", t("web.settings.password_mismatch"));
       return;
     }
     if (authEnabled && !password && !webSec?.auth_enabled) {
-      onToast?.("error", "Informe uma senha para ativar a autenticação.");
+      onToast?.("error", t("web.settings.password_required"));
       return;
     }
     setSavingAuth(true);
@@ -105,10 +108,12 @@ export function SettingsPage({
       await loadWebSecurity();
       onToast?.(
         "success",
-        res.auth_enabled ? "Autenticação web ativada" : "Autenticação web desativada"
+        res.auth_enabled
+          ? t("web.settings.auth_enabled_toast")
+          : t("web.settings.auth_disabled_toast")
       );
     } catch (e) {
-      onToast?.("error", "Erro ao salvar autenticação", String(e));
+      onToast?.("error", t("web.settings.auth_save_error"), String(e));
     } finally {
       setSavingAuth(false);
     }
@@ -121,7 +126,7 @@ export function SettingsPage({
       setTotpSetup(data);
       setTotpCode("");
     } catch (e) {
-      onToast?.("error", "Erro ao iniciar configuração 2FA", String(e));
+      onToast?.("error", t("web.settings.twofa_begin_error"), String(e));
     } finally {
       setBusy2fa(false);
     }
@@ -134,9 +139,9 @@ export function SettingsPage({
       setTotpSetup(null);
       setTotpCode("");
       await loadWebSecurity();
-      onToast?.("success", "2FA (TOTP) ativado com sucesso");
+      onToast?.("success", t("web.settings.twofa_enabled_toast"));
     } catch (e) {
-      onToast?.("error", "Código 2FA inválido", String(e));
+      onToast?.("error", t("web.settings.twofa_invalid_code"), String(e));
     } finally {
       setBusy2fa(false);
     }
@@ -148,9 +153,9 @@ export function SettingsPage({
       await api.disableWeb2fa();
       setTotpSetup(null);
       await loadWebSecurity();
-      onToast?.("success", "2FA desativado");
+      onToast?.("success", t("web.settings.twofa_disabled_toast"));
     } catch (e) {
-      onToast?.("error", "Erro ao desativar 2FA", String(e));
+      onToast?.("error", t("web.settings.twofa_disable_error"), String(e));
     } finally {
       setBusy2fa(false);
     }
@@ -163,12 +168,12 @@ export function SettingsPage({
       setConfirmDisableWeb(false);
       onToast?.(
         "info",
-        "Interface web desativada",
-        "Para reativar, use o Reims Desktop Control ou systemctl enable --now reims-web.service."
+        t("web.settings.web_disabled_toast_title"),
+        t("web.settings.web_disabled_toast_desc")
       );
       await loadWebSecurity();
     } catch (e) {
-      onToast?.("error", "Erro ao desativar interface web", String(e));
+      onToast?.("error", t("web.settings.web_disable_error"), String(e));
     } finally {
       setDisablingWeb(false);
     }
@@ -176,23 +181,38 @@ export function SettingsPage({
 
   const copyText = (text: string, label: string) => {
     navigator.clipboard?.writeText(text);
-    onToast?.("info", `${label} copiado para a área de transferência`);
+    onToast?.("info", t("web.settings.copy_copied", { label }));
   };
 
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-xl font-semibold text-white">Configurações & Diagnóstico</h1>
-        <p className="text-xs text-slate-400">
-          Segurança da interface web, estado dos drivers de virtualização, GPUs detectadas e informações do servidor.
-        </p>
+        <h1 className="text-xl font-semibold text-white">{t("web.settings.title")}</h1>
+        <p className="text-xs text-slate-400">{t("web.settings.subtitle")}</p>
       </div>
+
+      <Card className="p-5 space-y-3">
+        <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          {t("web.settings.language_label")}
+        </div>
+        <select
+          value={lang}
+          onChange={(e) => setLanguage(e.target.value as LangCode)}
+          aria-label={t("web.settings.language_label")}
+          className="rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
+        >
+          <option value="en_US">English</option>
+          <option value="pt_BR">Português (BR)</option>
+          <option value="es_ES">Español</option>
+        </select>
+        <p className="text-xs text-slate-400">{t("web.settings.language_help")}</p>
+      </Card>
 
       <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Lock className="h-4 w-4 text-violet-400" />
-            Segurança & Interface Web
+            {t("web.settings.security_section")}
           </div>
           <Button
             variant="danger"
@@ -201,14 +221,16 @@ export function SettingsPage({
             disabled={webSec?.service.enabled === false}
           >
             <PowerOff className="h-3.5 w-3.5" />
-            {webSec?.service.enabled === false ? "Interface Web Desativada" : "Desativar Interface Web"}
+            {webSec?.service.enabled === false
+              ? t("web.settings.web_disabled")
+              : t("web.settings.disable_web")}
           </Button>
         </div>
 
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <div className="space-y-3 rounded-xl border border-[#292A3A] bg-[#090A10] p-4 text-xs">
             <div className="flex items-center justify-between">
-              <span className="font-medium text-white">Autenticação por Senha</span>
+              <span className="font-medium text-white">{t("web.settings.auth_section")}</span>
               <label className="flex cursor-pointer items-center gap-2 text-slate-300">
                 <input
                   type="checkbox"
@@ -216,33 +238,37 @@ export function SettingsPage({
                   onChange={(e) => setAuthEnabled(e.target.checked)}
                   className="h-4 w-4 accent-violet-500"
                 />
-                {authEnabled ? "Ativada" : "Desativada"}
+                {authEnabled ? t("web.settings.enabled") : t("web.settings.disabled")}
               </label>
             </div>
 
             {authEnabled && (
               <div className="space-y-2.5 pt-1">
                 <div>
-                  <label className="mb-1 block text-slate-400">Nova senha de administrador</label>
+                  <label className="mb-1 block text-slate-400">
+                    {t("web.settings.new_password_label")}
+                  </label>
                   <input
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={
                       webSec?.auth_enabled
-                        ? "Deixe em branco para manter a senha atual"
-                        : "Digite uma senha forte"
+                        ? t("web.settings.password_keep_placeholder")
+                        : t("web.settings.password_placeholder")
                     }
                     className="w-full rounded-lg border border-[#292A3A] bg-[#11121B] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-slate-400">Confirmar senha</label>
+                  <label className="mb-1 block text-slate-400">
+                    {t("web.settings.confirm_password_label")}
+                  </label>
                   <input
                     type="password"
                     value={passwordConfirm}
                     onChange={(e) => setPasswordConfirm(e.target.value)}
-                    placeholder="Repita a senha"
+                    placeholder={t("web.settings.confirm_password_placeholder")}
                     className="w-full rounded-lg border border-[#292A3A] bg-[#11121B] px-3 py-2 text-xs text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
                   />
                 </div>
@@ -251,7 +277,7 @@ export function SettingsPage({
 
             <div className="pt-1">
               <Button variant="primary" size="sm" loading={savingAuth} onClick={handleSaveAuth}>
-                Salvar autenticação
+                {t("web.settings.save_auth")}
               </Button>
             </div>
           </div>
@@ -260,7 +286,7 @@ export function SettingsPage({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-medium text-white">
                 <KeyRound className="h-3.5 w-3.5 text-emerald-400" />
-                Autenticação em Dois Fatores (2FA / TOTP)
+                {t("web.settings.twofa_section")}
               </div>
               <span
                 className={`rounded-md px-2 py-0.5 text-[11px] ${
@@ -269,27 +295,25 @@ export function SettingsPage({
                     : "border border-slate-700 bg-slate-800/60 text-slate-400"
                 }`}
               >
-                {webSec?.totp_enabled ? "Ativo" : "Desativado"}
+                {webSec?.totp_enabled
+                  ? t("web.settings.status_active")
+                  : t("web.settings.status_disabled")}
               </span>
             </div>
 
             {!webSec?.auth_enabled ? (
-              <p className="text-slate-500">
-                Ative e salve a autenticação por senha primeiro para habilitar o 2FA.
-              </p>
+              <p className="text-slate-500">{t("web.settings.twofa_requires_auth")}</p>
             ) : webSec.totp_enabled ? (
               <div className="space-y-2">
-                <p className="text-slate-400">
-                  O login na interface web exige senha e código TOTP de 6 dígitos.
-                </p>
+                <p className="text-slate-400">{t("web.settings.twofa_login_hint")}</p>
                 <Button variant="danger" size="sm" loading={busy2fa} onClick={handleDisable2fa}>
-                  Desativar 2FA
+                  {t("web.settings.disable_2fa")}
                 </Button>
               </div>
             ) : totpSetup ? (
               <div className="space-y-2.5">
                 <div>
-                  <div className="mb-1 text-slate-400">Chave secreta (Base32):</div>
+                  <div className="mb-1 text-slate-400">{t("web.settings.secret_label")}</div>
                   <div className="flex items-center gap-2">
                     <code className="flex-1 truncate rounded-lg border border-[#292A3A] bg-[#11121B] px-2.5 py-1.5 font-mono text-[11px] text-violet-300">
                       {totpSetup.secret}
@@ -297,14 +321,14 @@ export function SettingsPage({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => copyText(totpSetup.secret, "Chave secreta")}
+                      onClick={() => copyText(totpSetup.secret, t("web.settings.secret_copy_label"))}
                     >
                       <Copy className="h-3 w-3" />
                     </Button>
                   </div>
                 </div>
                 <div>
-                  <div className="mb-1 text-slate-400">URI otpauth:// (app autenticador):</div>
+                  <div className="mb-1 text-slate-400">{t("web.settings.otpauth_label")}</div>
                   <div className="flex items-center gap-2">
                     <code className="flex-1 truncate rounded-lg border border-[#292A3A] bg-[#11121B] px-2.5 py-1.5 font-mono text-[11px] text-slate-300">
                       {totpSetup.otpauth_uri}
@@ -312,7 +336,7 @@ export function SettingsPage({
                     <Button
                       variant="secondary"
                       size="sm"
-                      onClick={() => copyText(totpSetup.otpauth_uri, "URI otpauth")}
+                      onClick={() => copyText(totpSetup.otpauth_uri, t("web.settings.otpauth_name"))}
                     >
                       <Copy className="h-3 w-3" />
                     </Button>
@@ -324,21 +348,19 @@ export function SettingsPage({
                     inputMode="numeric"
                     value={totpCode}
                     onChange={(e) => setTotpCode(e.target.value)}
-                    placeholder="Código de 6 dígitos"
+                    placeholder={t("web.settings.code_placeholder")}
                     className="flex-1 rounded-lg border border-[#292A3A] bg-[#11121B] px-3 py-1.5 font-mono text-xs text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
                   />
                   <Button variant="primary" size="sm" loading={busy2fa} onClick={handleConfirm2fa}>
-                    Confirmar e ativar
+                    {t("web.settings.confirm_enable")}
                   </Button>
                 </div>
               </div>
             ) : (
               <div className="space-y-2">
-                <p className="text-slate-400">
-                  Adicione uma camada extra com Google Authenticator, Bitwarden ou Apple Passwords.
-                </p>
+                <p className="text-slate-400">{t("web.settings.twofa_hint")}</p>
                 <Button variant="secondary" size="sm" loading={busy2fa} onClick={handleBegin2fa}>
-                  Configurar 2FA
+                  {t("web.settings.setup_2fa")}
                 </Button>
               </div>
             )}
@@ -350,7 +372,7 @@ export function SettingsPage({
         <Card className="p-5 space-y-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Shield className="h-4 w-4 text-violet-400" />
-            Diagnóstico do Host (`reims-ctl doctor`)
+            {t("web.settings.doctor_section")}
           </div>
           {doctor ? (
             <div className="space-y-2.5 text-xs">
@@ -377,17 +399,17 @@ export function SettingsPage({
               ))}
             </div>
           ) : (
-            <p className="text-xs text-slate-500">Carregando diagnóstico...</p>
+            <p className="text-xs text-slate-500">{t("web.settings.loading_doctor")}</p>
           )}
         </Card>
 
         <Card className="p-5 space-y-3">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <Cpu className="h-4 w-4 text-blue-400" />
-            GPUs Físicas Detectadas
+            {t("web.settings.gpus_section")}
           </div>
           {gpus.length === 0 ? (
-            <p className="text-xs text-slate-500">Nenhuma GPU detectada.</p>
+            <p className="text-xs text-slate-500">{t("web.settings.no_gpus")}</p>
           ) : (
             <div className="space-y-2 text-xs">
               {gpus.map((g) => (
@@ -401,7 +423,7 @@ export function SettingsPage({
                   </div>
                   {g.is_default && (
                     <span className="rounded-md border border-violet-500/30 bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-300">
-                      Padrão
+                      {t("web.settings.default_badge")}
                     </span>
                   )}
                 </div>
@@ -410,9 +432,18 @@ export function SettingsPage({
           )}
 
           <div className="mt-4 rounded-xl border border-[#292A3A] bg-[#090A10] p-3 text-xs text-slate-400">
-            <div><strong className="text-slate-200">Hostname:</strong> {host?.hostname || "—"}</div>
-            <div className="mt-1"><strong className="text-slate-200">Sistema:</strong> {host?.os || "—"}</div>
-            <div className="mt-1"><strong className="text-slate-200">Aviso legal:</strong> Reims Desktop é um projeto comunitário independente, sem afiliação com a Apple Inc. ou steelbrain/reims-vgpu.</div>
+            <div>
+              <strong className="text-slate-200">{t("web.settings.hostname_label")}</strong>{" "}
+              {host?.hostname || "—"}
+            </div>
+            <div className="mt-1">
+              <strong className="text-slate-200">{t("web.settings.os_label")}</strong>{" "}
+              {host?.os || "—"}
+            </div>
+            <div className="mt-1">
+              <strong className="text-slate-200">{t("web.settings.legal_label")}</strong>{" "}
+              {t("web.settings.legal_text")}
+            </div>
           </div>
         </Card>
       </div>
@@ -420,10 +451,10 @@ export function SettingsPage({
       <Card className="p-5 space-y-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
           <Download className="h-4 w-4 text-emerald-400" />
-          Cache de Instaladores macOS (`reims-ctl downloads`)
+          {t("web.settings.downloads_section")}
         </div>
         {downloads.length === 0 ? (
-          <p className="text-xs text-slate-500">Nenhum instalador ou IPSW em cache.</p>
+          <p className="text-xs text-slate-500">{t("web.settings.no_downloads")}</p>
         ) : (
           <div className="space-y-2 text-xs">
             {downloads.map((item) => (
@@ -451,9 +482,9 @@ export function SettingsPage({
 
       <ConfirmModal
         open={confirmDisableWeb}
-        title="Desativar interface web?"
-        description="O serviço reims-web.service será parado e desabilitado na porta 8006. Você poderá reativá-lo pelo Reims Desktop Control ou via terminal."
-        confirmLabel="Desativar"
+        title={t("web.settings.confirm_disable_title")}
+        description={t("web.settings.confirm_disable_desc")}
+        confirmLabel={t("web.settings.confirm_disable_label")}
         loading={disablingWeb}
         onCancel={() => setConfirmDisableWeb(false)}
         onConfirm={handleDisableWeb}
