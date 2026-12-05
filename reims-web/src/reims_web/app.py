@@ -43,7 +43,7 @@ from reims_gui.core.ctl_client import (
 )
 from reims_gui.core.models import DoctorHealth, GpuDevice, NewVmRequest, VmInfo
 from reims_gui.core.system_stats import SystemStatsSampler
-from reims_gui.i18n.translator import Translator
+from reims_gui.i18n.translator import Translator, language_from_accept_header, normalize_language_tag
 
 from reims_web import console as vm_console
 from reims_web import host_info
@@ -292,17 +292,23 @@ def create_app(
         return {"ok": True, "detail": "disabling"}
 
     @app.get("/api/i18n")
-    def i18n(lang: str = Query(default="", pattern=r"^[a-z]{2}(_[A-Z]{2})?$")) -> Dict[str, Any]:
+    def i18n(
+        request: Request,
+        lang: str = Query(default="", pattern=r"^[a-z]{2}(_[A-Z]{2})?$"),
+    ) -> Dict[str, Any]:
         if lang and not re.match(r"^[a-z]{2}(_[A-Z]{2})?$", lang):
             raise HTTPException(status_code=422, detail="invalid_lang")
         translator = Translator.get_instance()
-        if lang and lang in translator._translations:
-            translator.set_language(lang)
+        # The browser's own language (Accept-Language) wins when no explicit
+        # ?lang= is requested, so the web console follows the OS language.
+        requested = lang or language_from_accept_header(request.headers.get("accept-language"))
+        code = normalize_language_tag(requested) or translator.current_language
+        translations = translator._translations.get(code) or translator._translations.get("en_US", {})
+        # Read-only: a request must never flip the language of other clients.
         return {
-            "current": translator.current_language,
-            "translations": translator._translations.get(
-                translator.current_language, translator._translations.get("en_US", {})
-            ),
+            "current": code,
+            "supported": ["en_US", "pt_BR", "es_ES"],
+            "translations": translations,
         }
 
     @app.get("/api/vms", dependencies=[Depends(require_auth)])

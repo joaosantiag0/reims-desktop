@@ -10,18 +10,8 @@ import {
   WifiOff,
 } from "lucide-react";
 import { Button } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import type { DesktopStatus, NavPage } from "@/types/vm";
-
-const BREADCRUMBS: Record<NavPage, string> = {
-  overview: "Overview",
-  vms: "Minhas VMs",
-  create: "Criar Máquina Virtual",
-  monitoring: "Monitoramento & Alertas",
-  remote: "Acesso Remoto",
-  snapshots: "Snapshots e Backups",
-  settings: "Configurações",
-  "vm-detail": "Detalhes da VM",
-};
 
 export function Header({
   activePage,
@@ -44,6 +34,7 @@ export function Header({
   onLogout: () => void;
   onRestoreDesktop?: () => void;
 }) {
+  const { t } = useI18n();
   const [showUser, setShowUser] = useState(false);
   const desktopSuspended = Boolean(desktop?.suspended);
 
@@ -59,7 +50,7 @@ export function Header({
         </button>
         <span className="text-slate-600">/</span>
         <span className="font-medium text-white">
-          {BREADCRUMBS[activePage]}
+          {t(`web.nav.${activePage}`)}
         </span>
         {activePage === "vm-detail" && detailVmName && (
           <>
@@ -79,11 +70,11 @@ export function Header({
             variant="secondary"
             size="sm"
             loading={restoringDesktop}
-            title="A VM terminou, mas o Modo VM deixou o desktop suspenso. Clique para restaurá-lo."
+            title={t("web.header.restore_tooltip")}
             onClick={onRestoreDesktop}
           >
             <MonitorDot className="h-3.5 w-3.5 text-amber-300" />
-            <span>Restaurar desktop</span>
+            <span>{t("web.header.restore_desktop")}</span>
           </Button>
         )}
 
@@ -96,7 +87,7 @@ export function Header({
           }`}
         >
           {wsConnected ? <Wifi className="h-3.5 w-3.5" /> : <WifiOff className="h-3.5 w-3.5" />}
-          <span>{wsConnected ? "Tempo real ativo" : "Modo polling"}</span>
+          <span>{wsConnected ? t("web.header.realtime") : t("web.header.polling")}</span>
         </div>
 
         {/* User menu */}
@@ -106,13 +97,15 @@ export function Header({
             className="flex items-center gap-2 rounded-lg border border-[#292A3A] bg-[#141520] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#1C1E2C]"
           >
             <User className="h-3.5 w-3.5 text-violet-400" />
-            <span className="hidden md:inline">Admin</span>
+            <span className="hidden md:inline">{t("web.header.admin")}</span>
           </button>
           {showUser && (
             <div className="absolute right-0 mt-2 w-56 rounded-xl border border-[#292A3A] bg-[#141520] p-2 shadow-2xl">
               <div className="flex items-center gap-2 px-2.5 py-2 text-xs text-slate-300">
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                <span>{authRequired ? "Sessão autenticada" : "Modo aberto (LAN/dev)"}</span>
+                <span>
+                  {authRequired ? t("web.header.authenticated") : t("web.header.open_mode")}
+                </span>
               </div>
               <button
                 onClick={() => {
@@ -122,7 +115,7 @@ export function Header({
                 className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-slate-200 hover:bg-[#1C1E2C]"
               >
                 <KeyRound className="h-3.5 w-3.5 text-violet-400" />
-                <span>Configurar senha e 2FA</span>
+                <span>{t("web.header.configure_security")}</span>
               </button>
               {authRequired && (
                 <button
@@ -130,7 +123,7 @@ export function Header({
                   className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-rose-300 hover:bg-rose-500/10"
                 >
                   <LogOut className="h-3.5 w-3.5" />
-                  Sair da sessão
+                  {t("web.header.logout")}
                 </button>
               )}
             </div>
@@ -140,7 +133,7 @@ export function Header({
         {/* Quick Create VM */}
         <Button variant="primary" size="sm" onClick={() => onNavigate("create")}>
           <Plus className="h-3.5 w-3.5" />
-          <span>Criar VM</span>
+          <span>{t("web.header.create_vm")}</span>
         </Button>
       </div>
     </header>

@@ -75,3 +75,28 @@ def test_settings_dialog_services_list_includes_ai_workers() -> None:
         assert any("ssh.service" in txt for txt in labels)
     finally:
         dlg.close()
+
+
+def test_language_selection_is_persisted(tmp_path, monkeypatch) -> None:
+    _get_app()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    from reims_gui.core import prefs
+    from reims_gui.i18n.translator import Translator
+
+    translator = Translator.get_instance()
+    original = translator.current_language
+    dlg = SettingsDialog(mock=True)
+    try:
+        index = dlg.cmb_lang.findData("en_US")
+        assert index >= 0
+        # The mock Qt backend returns dummy objects from itemData(); feed the
+        # handler a real language code so persistence is testable here.
+        dlg.cmb_lang.itemData = lambda _index: "en_US"
+        dlg._handle_language_selection(0)
+        assert translator.current_language == "en_US"
+        # The explicit choice survives a restart instead of being replaced by
+        # the OS-detected language.
+        assert prefs.get_language() == "en_US"
+    finally:
+        translator.set_language(original)
+        dlg.close()

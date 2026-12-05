@@ -489,12 +489,12 @@ export function getAlertRules(): AlertRule[] {
     // ignore
   }
   return [
-    { id: "cpu-high", metric: "cpu", label: "CPU acima do limite", threshold: 85, unit: "%", enabled: true },
-    { id: "ram-high", metric: "ram", label: "Memória RAM crítica", threshold: 90, unit: "%", enabled: true },
-    { id: "disk-high", metric: "storage", label: "Armazenamento crítico", threshold: 85, unit: "%", enabled: true },
-    { id: "temp-high", metric: "temp", label: "Temperatura elevada", threshold: 88, unit: "°C", enabled: false },
-    { id: "vm-down", metric: "vm_down", label: "VM indisponível", threshold: 1, unit: "evt", enabled: true },
-    { id: "vm-fail", metric: "vm_start_fail", label: "Falha ao iniciar VM", threshold: 1, unit: "evt", enabled: true },
+    { id: "cpu-high", metric: "cpu", label: "CPU above the limit", threshold: 85, unit: "%", enabled: true },
+    { id: "ram-high", metric: "ram", label: "Critical RAM usage", threshold: 90, unit: "%", enabled: true },
+    { id: "disk-high", metric: "storage", label: "Critical storage", threshold: 85, unit: "%", enabled: true },
+    { id: "temp-high", metric: "temp", label: "High temperature", threshold: 88, unit: "°C", enabled: false },
+    { id: "vm-down", metric: "vm_down", label: "VM unavailable", threshold: 1, unit: "evt", enabled: true },
+    { id: "vm-fail", metric: "vm_start_fail", label: "VM failed to start", threshold: 1, unit: "evt", enabled: true },
   ];
 }
 

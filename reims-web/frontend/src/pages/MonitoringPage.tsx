@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { Card } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
 import type { AlertRule, HostOverview, StatsSample, VmInfo } from "@/types/vm";
 import { formatBytes } from "@/utils/format";
@@ -25,7 +26,16 @@ export function MonitoringPage({
   statsHistory: StatsSample[];
   onToast: (kind: "success" | "error" | "info", title: string, desc?: string) => void;
 }) {
+  const { t, locale } = useI18n();
   const [rules, setRules] = useState<AlertRule[]>(() => api.getAlertRules());
+
+  // Rule labels are persisted in localStorage with their original wording;
+  // translate by rule id so stored rules follow the UI language too.
+  const ruleLabel = (rule: AlertRule): string => {
+    const key = `web.monitoring.rule.${rule.id}`;
+    const translated = t(key);
+    return translated === key ? rule.label : translated;
+  };
 
   const latest = statsHistory[statsHistory.length - 1];
   const runningCount = vms.filter((v) => v.status === "running").length;
@@ -40,7 +50,7 @@ export function MonitoringPage({
     const next = rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r));
     setRules(next);
     api.saveAlertRules(next);
-    onToast("success", "Regra de alerta atualizada");
+    onToast("success", t("web.monitoring.rule_updated"));
   };
 
   const updateThreshold = (id: string, threshold: number) => {
@@ -52,7 +62,7 @@ export function MonitoringPage({
   const liveCpuTemp = latest?.cpu_temp_celsius ?? host?.cpu.temp_celsius ?? null;
 
   const chartData = statsHistory.map((s) => ({
-    time: new Date(s.timestamp).toLocaleTimeString("pt-BR", {
+    time: new Date(s.timestamp).toLocaleTimeString(locale, {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
@@ -67,32 +77,51 @@ export function MonitoringPage({
   for (const r of rules) {
     if (!r.enabled) continue;
     if (r.metric === "cpu" && latest && latest.cpu_percent >= r.threshold) {
-      activeAlerts.push(`CPU em ${latest.cpu_percent.toFixed(0)}% (limite ${r.threshold}%)`);
+      activeAlerts.push(
+        t("web.monitoring.alert_cpu", {
+          percent: latest.cpu_percent.toFixed(0),
+          limit: r.threshold,
+        })
+      );
     }
     if (r.metric === "ram" && latest && latest.ram_percent >= r.threshold) {
-      activeAlerts.push(`RAM em ${latest.ram_percent.toFixed(0)}% (limite ${r.threshold}%)`);
+      activeAlerts.push(
+        t("web.monitoring.alert_ram", {
+          percent: latest.ram_percent.toFixed(0),
+          limit: r.threshold,
+        })
+      );
     }
     if (r.metric === "storage" && diskPct >= r.threshold) {
-      activeAlerts.push(`Armazenamento em ${diskPct}% (limite ${r.threshold}%)`);
+      activeAlerts.push(
+        t("web.monitoring.alert_storage", { percent: diskPct, limit: r.threshold })
+      );
     }
     if (r.metric === "temp" && liveCpuTemp !== null && liveCpuTemp >= r.threshold) {
-      activeAlerts.push(`Temperatura CPU em ${liveCpuTemp.toFixed(1)} °C (limite ${r.threshold} °C)`);
+      activeAlerts.push(
+        t("web.monitoring.alert_temp", {
+          temp: liveCpuTemp.toFixed(1),
+          limit: r.threshold,
+        })
+      );
     }
   }
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-white">Monitoramento & Alertas</h1>
+        <h1 className="text-xl font-semibold text-white">
+          {t("web.monitoring.title")}
+        </h1>
         <p className="text-xs text-slate-400">
-          Visão global de hardware do servidor e regras de alerta configuráveis.
+          {t("web.monitoring.subtitle")}
         </p>
       </div>
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>CPU Global</span>
+            <span>{t("web.monitoring.cpu_global")}</span>
             <Cpu className="h-4 w-4 text-violet-400" />
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
@@ -101,7 +130,7 @@ export function MonitoringPage({
         </Card>
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Temperatura CPU</span>
+            <span>{t("web.monitoring.cpu_temperature")}</span>
             <Thermometer className="h-4 w-4 text-amber-400" />
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
@@ -110,7 +139,7 @@ export function MonitoringPage({
         </Card>
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Memória Global</span>
+            <span>{t("web.monitoring.memory_global")}</span>
             <MemoryStick className="h-4 w-4 text-blue-400" />
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
@@ -119,21 +148,21 @@ export function MonitoringPage({
         </Card>
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Armazenamento</span>
+            <span>{t("web.monitoring.storage")}</span>
             <HardDrive className="h-4 w-4 text-emerald-400" />
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
-            {diskPct}% <span className="text-xs font-normal text-slate-400">({formatBytes(host?.storage.available_bytes)} livres)</span>
+            {diskPct}% <span className="text-xs font-normal text-slate-400">({t("web.monitoring.free_suffix", { size: formatBytes(host?.storage.available_bytes, 1, t("web.common.unavailable")) })})</span>
           </div>
         </Card>
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Frota de VMs</span>
+            <span>{t("web.monitoring.vm_fleet")}</span>
             <Server className="h-4 w-4 text-fuchsia-400" />
           </div>
           <div className="mt-2 text-2xl font-bold text-white">
-            {runningCount} <span className="text-xs font-normal text-emerald-400">ativas</span> / {stoppedCount}{" "}
-            <span className="text-xs font-normal text-slate-400">paradas</span>
+            {runningCount} <span className="text-xs font-normal text-emerald-400">{t("web.monitoring.active")}</span> / {stoppedCount}{" "}
+            <span className="text-xs font-normal text-slate-400">{t("web.monitoring.stopped")}</span>
           </div>
         </Card>
       </div>
@@ -142,7 +171,7 @@ export function MonitoringPage({
         <Card className="border-amber-500/40 bg-amber-500/10 p-4">
           <div className="flex items-center gap-2 text-sm font-semibold text-amber-300">
             <AlertTriangle className="h-4 w-4" />
-            Alertas Ativos ({activeAlerts.length})
+            {t("web.monitoring.active_alerts", { count: activeAlerts.length })}
           </div>
           <ul className="mt-2 space-y-1 text-xs text-amber-200">
             {activeAlerts.map((a, i) => (
@@ -155,7 +184,9 @@ export function MonitoringPage({
       <Card className="p-5">
         <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-white">
           <Activity className="h-4 w-4 text-violet-400" />
-          {hasTempSeries ? "Histórico CPU, RAM & Temperatura" : "Histórico CPU & RAM"}
+          {hasTempSeries
+            ? t("web.monitoring.history_with_temp")
+            : t("web.monitoring.history")}
         </div>
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
@@ -185,9 +216,9 @@ export function MonitoringPage({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
             <BellRing className="h-4 w-4 text-fuchsia-400" />
-            Configuração de Limites de Alerta
+            {t("web.monitoring.thresholds_title")}
           </div>
-          <span className="text-[11px] text-slate-400">Persistência local no navegador</span>
+          <span className="text-[11px] text-slate-400">{t("web.monitoring.local_persistence")}</span>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -203,7 +234,7 @@ export function MonitoringPage({
                   onChange={() => toggleRule(r.id)}
                   className="h-4 w-4 accent-violet-500"
                 />
-                <span className="font-medium text-slate-200">{r.label}</span>
+                <span className="font-medium text-slate-200">{ruleLabel(r)}</span>
               </label>
 
               {r.unit !== "evt" && (

@@ -9,6 +9,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { Button, Card } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
 import type { ConsoleInfo, VmInfo } from "@/types/vm";
 import { computeNormalizedImageCoords } from "@/utils/consoleCoords";
@@ -22,6 +23,7 @@ export function RemoteConsolePage({
   initialVmName?: string | null;
   onToast: (kind: "success" | "error" | "info", title: string, desc?: string) => void;
 }) {
+  const { t } = useI18n();
   const [selectedVm, setSelectedVm] = useState<string>(
     initialVmName || vms[0]?.name || ""
   );
@@ -58,7 +60,7 @@ export function RemoteConsolePage({
       setInfo(res);
       if (!res.available) {
         setConnected(false);
-        onToast("error", "Console indisponível", res.reason || "Display X11 não encontrado");
+        onToast("error", t("web.remote.unavailable_title"), res.reason || t("web.remote.unavailable_reason"));
         return;
       }
       setConnected(true);
@@ -66,7 +68,7 @@ export function RemoteConsolePage({
       window.setTimeout(() => imgRef.current?.focus(), 100);
     } catch (e) {
       setConnected(false);
-      onToast("error", "Falha ao conectar ao console", String(e));
+      onToast("error", t("web.remote.connect_failed"), String(e));
     }
   };
 
@@ -132,9 +134,9 @@ export function RemoteConsolePage({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-white">Acesso Remoto</h1>
+          <h1 className="text-xl font-semibold text-white">{t("web.remote.title")}</h1>
           <p className="text-xs text-slate-400">
-            Streaming de tela ao vivo e envio de mouse/teclado para o display da VM.
+            {t("web.remote.subtitle")}
           </p>
         </div>
 
@@ -144,7 +146,7 @@ export function RemoteConsolePage({
             onChange={(e) => setSelectedVm(e.target.value)}
             className="rounded-lg border border-[#292A3A] bg-[#141520] px-3 py-1.5 text-xs text-white"
           >
-            {vms.length === 0 && <option value="">Nenhuma VM</option>}
+            {vms.length === 0 && <option value="">{t("web.remote.no_vm")}</option>}
             {vms.map((v) => (
               <option key={v.name} value={v.name}>
                 {v.name} ({v.status})
@@ -157,25 +159,25 @@ export function RemoteConsolePage({
             onChange={(e) => setQuality(e.target.value as typeof quality)}
             className="rounded-lg border border-[#292A3A] bg-[#141520] px-3 py-1.5 text-xs text-white"
           >
-            <option value="high">Qualidade: Alta</option>
-            <option value="balanced">Qualidade: Balanceada</option>
-            <option value="low">Qualidade: Baixa</option>
+            <option value="high">{t("web.remote.quality_high")}</option>
+            <option value="balanced">{t("web.remote.quality_balanced")}</option>
+            <option value="low">{t("web.remote.quality_low")}</option>
           </select>
 
           {!connected ? (
             <Button variant="primary" size="sm" onClick={() => connect()} disabled={!selectedVm}>
               <Plug className="h-3.5 w-3.5" />
-              Conectar
+              {t("web.remote.connect")}
             </Button>
           ) : (
             <>
               <Button variant="secondary" size="sm" onClick={() => connect()}>
                 <RefreshCw className="h-3.5 w-3.5" />
-                Reconectar
+                {t("web.remote.reconnect")}
               </Button>
               <Button variant="danger" size="sm" onClick={disconnect}>
                 <Unplug className="h-3.5 w-3.5" />
-                Desconectar
+                {t("web.remote.disconnect")}
               </Button>
             </>
           )}
@@ -194,7 +196,7 @@ export function RemoteConsolePage({
               }`}
             >
               <Wifi className="h-3 w-3" />
-              {connected ? "Conectado" : "Desconectado"}
+              {connected ? t("web.remote.connected") : t("web.remote.disconnected")}
             </span>
             {info?.width && info?.height && (
               <span className="text-slate-400 font-mono">
@@ -202,7 +204,7 @@ export function RemoteConsolePage({
               </span>
             )}
             {latencyMs !== null && (
-              <span className="text-slate-400">Latência API: {latencyMs} ms</span>
+              <span className="text-slate-400">{t("web.remote.latency", { ms: latencyMs })}</span>
             )}
           </div>
 
@@ -212,18 +214,18 @@ export function RemoteConsolePage({
                 type="text"
                 value={textInput}
                 onChange={(e) => setTextInput(e.target.value)}
-                placeholder="Enviar texto para a VM..."
+                placeholder={t("web.remote.send_placeholder")}
                 disabled={!connected}
                 className="w-48 rounded-lg border border-[#292A3A] bg-[#090A10] px-2.5 py-1 text-xs text-white placeholder-slate-500"
               />
               <Button type="submit" variant="secondary" size="sm" disabled={!connected}>
                 <Send className="h-3 w-3" />
-                Enviar
+                {t("web.remote.send")}
               </Button>
             </form>
             <Button variant="secondary" size="sm" onClick={toggleFullscreen} disabled={!connected}>
               <Maximize2 className="h-3.5 w-3.5" />
-              Tela cheia
+              {t("web.remote.fullscreen")}
             </Button>
           </div>
         </div>
@@ -237,7 +239,7 @@ export function RemoteConsolePage({
               key={streamKey}
               ref={imgRef}
               src={api.buildStreamUrl(info.stream_url)}
-              alt={`Console ${selectedVm}`}
+              alt={t("web.remote.console_alt", { name: selectedVm })}
               tabIndex={0}
               draggable={false}
               onContextMenu={(e) => e.preventDefault()}
@@ -287,10 +289,10 @@ export function RemoteConsolePage({
             <div className="p-8 text-center">
               <Monitor className="mx-auto h-12 w-12 text-slate-600" />
               <h3 className="mt-3 text-sm font-medium text-white">
-                Console desconectado
+                {t("web.remote.empty_title")}
               </h3>
               <p className="mt-1 max-w-md text-xs text-slate-400">
-                Selecione uma VM e clique em Conectar para iniciar o stream de vídeo e controle remoto.
+                {t("web.remote.empty_desc")}
               </p>
             </div>
           )}

@@ -1,9 +1,11 @@
 import React, { useState } from "react";
 import { KeyRound, Lock } from "lucide-react";
 import { Button } from "@/components/ui/Primitives";
+import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
 
 export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
+  const { t } = useI18n();
   const [password, setPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [needs2fa, setNeeds2fa] = useState(false);
@@ -23,9 +25,9 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
       onSuccess();
     } catch (err) {
       if (err instanceof api.ApiError && err.message === "invalid_totp") {
-        setError("Código 2FA inválido. Verifique seu aplicativo autenticador.");
+        setError(t("web.login.invalid_totp"));
       } else {
-        setError("Senha inválida. Verifique as credenciais do servidor.");
+        setError(t("web.login.invalid_password"));
       }
     } finally {
       setLoading(false);
@@ -52,7 +54,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
             Reims Cloud Console
           </h1>
           <p className="mt-1 text-sm text-slate-400">
-            Plataforma de virtualização macOS acelerada
+            {t("web.login.subtitle")}
           </p>
         </div>
 
@@ -60,7 +62,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
           {!needs2fa ? (
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Senha do administrador
+                {t("web.login.password")}
               </label>
               <div className="relative">
                 <Lock className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -77,7 +79,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
           ) : (
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                Código 2FA (TOTP)
+                {t("web.login.totp_label")}
               </label>
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-500" />
@@ -101,7 +103,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
                 }}
                 className="mt-2 text-xs text-slate-400 hover:text-slate-200"
               >
-                Voltar para senha
+                {t("web.login.back_to_password")}
               </button>
             </div>
           )}
@@ -113,7 +115,7 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
           )}
 
           <Button type="submit" variant="primary" className="w-full" loading={loading}>
-            {needs2fa ? "Verificar código 2FA" : "Entrar no painel"}
+            {needs2fa ? t("web.login.verify_totp") : t("web.login.submit")}
           </Button>
         </form>
       </div>

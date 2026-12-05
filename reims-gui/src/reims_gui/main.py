@@ -8,8 +8,9 @@ import sys
 from reims_gui.qt_compat import Qt, QtWidgets
 QApplication = QtWidgets.QApplication
 
+from reims_gui.core import prefs
 from reims_gui.core.ctl_client import ReimsCtlClient
-from reims_gui.i18n.translator import Translator
+from reims_gui.i18n.translator import Translator, normalize_language_tag
 from reims_gui.ui.main_window import MainWindow
 from reims_gui.ui.theme import DARK_THEME_QSS
 
@@ -48,9 +49,12 @@ def main():
     app.setOrganizationName("Reims Desktop")
     app.setStyleSheet(DARK_THEME_QSS)
 
-    # Initialize translator
-    if args.lang:
-        Translator.get_instance().set_language(args.lang)
+    # Initialize translator: an explicit --lang wins, then the language the
+    # user picked in Settings, and finally the OS language (Translator default).
+    preferred = args.lang or prefs.get_language()
+    normalized = normalize_language_tag(preferred) if preferred else None
+    if normalized:
+        Translator.get_instance().set_language(normalized)
 
     client = ReimsCtlClient(binary_path=args.binary, mock=args.mock)
     window = MainWindow(client=client, open_last_vm=args.open_last_vm)
