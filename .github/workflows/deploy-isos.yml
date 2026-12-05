@@ -3,7 +3,7 @@ name: Publish ISO downloads
 # Publica as ISOs mais recentes em https://reims-desktop.stageapps.com.br
 # (nginx na VPS + rota do Traefik registrada no nameserver).
 #
-# - roda depois de cada build de ISO (workflow_run) e manualmente;
+# - roda depois de cada build do ISO remasterizado (workflow_run) e manualmente;
 # - a VPS baixa as ISOs direto do GitHub Releases (não passam pelo runner);
 # - mantém as 5 mais recentes, com .sha256 e manifest.json para o flasher.
 on:
@@ -15,7 +15,6 @@ on:
         default: "5"
   workflow_run:
     workflows:
-      - "Build Reims Desktop ISO"
       - "Build Reims Desktop ISO (Lubuntu remaster)"
     types: [completed]
 

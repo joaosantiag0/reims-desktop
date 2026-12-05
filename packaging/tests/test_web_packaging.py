@@ -142,6 +142,10 @@ class TestReimsWebSystemdUnit(unittest.TestCase):
         self.assertEqual(fields.get("NoNewPrivileges"), "true")
         self.assertEqual(fields.get("ProtectHome"), "read-only")
 
+    def test_exec_start_pre_sets_up_qemu_links(self):
+        fields = _unit_fields()
+        self.assertEqual(fields.get("ExecStartPre"), "-/usr/bin/reims-ctl-env-setup")
+
 
 class TestReimsWebPostinst(unittest.TestCase):
     """postinst must create the dirs the unit requires before ExecStart."""

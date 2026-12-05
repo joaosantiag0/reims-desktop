@@ -116,6 +116,10 @@ class TestIsoRemastering(unittest.TestCase):
         self.assertIn("Reims Desktop", content)
         self.assertIn("+ boot_menu", content)
         self.assertIn('selected_item_pixmap_style = "select_*.png"', content)
+        # O menu de boot deve ser em inglês por padrão.
+        self.assertIn("Starting in %d seconds...", content)
+        self.assertNotIn("Iniciando", content)
+        self.assertNotIn("Pressione Enter", content)
 
         cfg = grub_dir / "50_reims_theme.cfg"
         self.assertTrue(cfg.exists(), "50_reims_theme.cfg not found")
@@ -144,7 +148,82 @@ class TestIsoRemastering(unittest.TestCase):
         self.assertIn("themes/reims", content)
         self.assertIn("50_reims_theme.cfg", content)
         self.assertIn("update-grub", content)
-        self.assertIn("Experimentar ou Instalar o Reims Desktop", content)
+        self.assertIn("Try or Install Reims Desktop", content)
+
+    def test_plymouth_frames_stay_small(self):
+        """O logo 1024x1024 não pode ir para cada frame do Plymouth.
+
+        Fazer isso gravava ~460 PNGs de ~1 MB no initrd (~485 MB no total), o
+        que estoura a RAM de VMs simples e trava o boot na splash (visto no
+        Hyper-V). Os frames devem vir do tema spinner, que tem 32x32 (~1 KB).
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${anim}"', content)
+        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${throb}"', content)
+        self.assertIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
+        self.assertIn('spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"', content)
+
+    def test_slim_iso_rejects_oversized_initrd(self):
+        """O slim deve falhar antes de publicar um ISO com initrd gigante."""
+        content = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("MAX_INITRD_BYTES", content)
+        self.assertIn('"${TREE}/casper/initrd"', content)
+        self.assertIn("initrd_size", content)
+
+    def test_calamares_commands_have_no_undefined_variables(self):
+        """O Calamares (CommandList) recusa `$var` em comandos do shellprocess.
+
+        Era a causa de "The commands use variables that are not defined.
+        Missing variables are: g,g,3,3,1,g,u." durante a instalação.
+        """
+        conf = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "modules"
+            / "shellprocess_post_install.conf"
+        )
+        content = conf.read_text(encoding="utf-8")
+        commands = [line.strip()[1:].strip() for line in content.splitlines() if line.strip().startswith("- ")]
+        self.assertTrue(commands, "shellprocess_post_install.conf sem comandos")
+        for command in commands:
+            self.assertNotIn("$", command, f"comando com variável não declarada: {command}")
+        self.assertIn("/usr/local/sbin/reims-post-install", content)
+
+    def test_post_install_hook_script_is_shipped(self):
+        hook = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "scripts"
+            / "reims-post-install.sh"
+        )
+        self.assertTrue(hook.exists(), "reims-post-install.sh não encontrado")
+        text = hook.read_text(encoding="utf-8")
+        self.assertIn("set -euo pipefail", text)
+        self.assertIn("usermod -aG", text)
+        self.assertIn("reims-boot-theme-apply", text)
+
+        remaster = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("calamares/scripts", remaster)
+        self.assertIn("/usr/local/sbin", remaster)
+        slim = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("SCRIPTS_DIR", slim)
+
+    def test_post_install_hook_script_is_valid_bash(self):
+        hook = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "scripts"
+            / "reims-post-install.sh"
+        )
+        res = subprocess.run(["bash", "-n", str(hook)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 
 if __name__ == "__main__":
