@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Fri, 04 Dec 2026 21:27:03 UTC
+Date: Sat, 05 Dec 2026 22:27:36 UTC
 MD5Sum:
- 8ec392ed1f5cc045351d983b52919e60 2324 main/binary-amd64/Packages
- 8237d1f947d29a2ed42cc268747e0012 1075 main/binary-amd64/Packages.gz
- 8ec392ed1f5cc045351d983b52919e60 2324 main/binary-all/Packages
- 8237d1f947d29a2ed42cc268747e0012 1075 main/binary-all/Packages.gz
+ da33586a924d50f4b0cdd31d4cd3f9fe 2324 main/binary-amd64/Packages
+ fbf758cc70d5a138d69b870ae9df0a19 1074 main/binary-amd64/Packages.gz
+ da33586a924d50f4b0cdd31d4cd3f9fe 2324 main/binary-all/Packages
+ fbf758cc70d5a138d69b870ae9df0a19 1074 main/binary-all/Packages.gz
 SHA256:
- 229c2cf897d6d323cbe1b24310864dc299387d7c99adef5d268555a42b4b5fa7 2324 main/binary-amd64/Packages
- 945d9f2d6a46d376346736a309e47c40cb41de8da2416e557415c14668e9c99d 1075 main/binary-amd64/Packages.gz
- 229c2cf897d6d323cbe1b24310864dc299387d7c99adef5d268555a42b4b5fa7 2324 main/binary-all/Packages
- 945d9f2d6a46d376346736a309e47c40cb41de8da2416e557415c14668e9c99d 1075 main/binary-all/Packages.gz
+ a33363d0630b797d3ccd95130fd83e531331e070401430d8ff2aff729fe449ce 2324 main/binary-amd64/Packages
+ 983d62d3b080940abc025ebb60975590d831d39f1f1fc30d053818132f51194a 1074 main/binary-amd64/Packages.gz
+ a33363d0630b797d3ccd95130fd83e531331e070401430d8ff2aff729fe449ce 2324 main/binary-all/Packages
+ 983d62d3b080940abc025ebb60975590d831d39f1f1fc30d053818132f51194a 1074 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsTMCcACgkQ3iA/ySEd
-mNWK1w//e976V4nOGadP7xaHSrOb54WXcEDo900I0edz6VeNN3RXTC71cVclF7uH
-huES5l31eBtQ162jOxEiFKow+rFoXJdRue19ILbtXn++usQVW85MIOgBSPkxABQH
-zGylUgXPcgKTDW5QEqSNm+XywR3Xmh6m9MUyyPcZh/6CBNd7WbD4tbhUKN+e7OTh
-AKKXAy8jTmjrjgxqRXCfc42DsNVaTIA/sTCIyqWmo3UtKouhxM/e5JKUNK2GR8XE
-SPQvhkfpqWFPNJ05MbhFdFsoYpFj+wmhCO1U5uuHqur9Pm9iqYIGTEl/7xoYw7bS
-4WBgrbi5Knk/Cxyi/BsWOdrYCx+l/1pv2FUvYULFYxN4+yqCFm+KnnDasocDoQmp
-ovrMBQjq7YK3bUYN5XXpGS5pZp9IYfkTf0bonaE6eNvT1gquakFDvG1JvbtToUU2
-eTCOQFwbHrKxdP3W0hW+GM8yiidCcjWsRmbjy/ckakoEDVw3piJHtqr46/KUeRWK
-bEyZtroFBIkQDZBvEQ6IfZNw3z29gplfOJpSujnXc4pLayQfc2r1lEOOXMwRx8kz
-gAkvFNJ0dH20zWerUYeKluKc8FhCvCvQ0PTiwjTKOQtBHEpizCLIlBOy7mJUNOUc
-l89JXDc4cXwQe93jj+qgvnaeiYpcERS2IAbJVr/zWwDhl16/dH8=
-=omQa
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsUj9kACgkQ3iA/ySEd
+mNV/BQ//WREOmPoomh9h8EPdL8CF83BUKW/G6YV5xCJht8c4w68RsqvlKEfUHz0V
+Ol0Y3y/A876gkBRdHy8aGEgXFvQFz8y7DbDne2IS0kWg+6SzX1MRJYRMHVgn59op
+eLK42dCUbFrwTIMGyUO/WmmjYl2dfLQFyKFkK5683vbm82oKzz25wnovCXciqBoq
+hjgrXtMsQ37nSfMLzidIGaZvQ1aSf0Ot7u8Ra4nc7cNWSjzScokTvFj5++XdgB2c
+Joz7onyuxece9C58Yn7x3fgr1v/C20kiJlADT1oSA8QrJPt9Z1acKm44n+uCi7PY
+XFaeSW4kRtsAcca4vMFz4GxThZ1Rj+AcUDH/yXQtw05C/EurFUG6C2tEUUo/GcVS
+Puwk5vFQg9N6Ujxl9YIkeZPxquuvaxq/UsoNoo7mIDSJibjxM+fV7JXDooqwatsf
+W4IObC3Sn1uBuIcgMoKTNogHJ5/MvnL1gusCZjZi9hrn8KR/pkOlqEMMpbi0pETG
+knGHwolJxtMWs34hy+kvhHWV+SrkRR2W+ZgWN+/xtZUYq2KuKOaP4Cv+MWM2xaTc
+8M0EsRKlPfr4oPZ4T/eczk5WsP1Il8/Xkrhf8RsJsO7humy0ZV4DbjS2UmqIMftx
+tc9Ie6aNP0uHFgnHdM76RDgUbTNul70LThWR/hbhC0lQSG127QI=
+=a8Lc
 -----END PGP SIGNATURE-----
