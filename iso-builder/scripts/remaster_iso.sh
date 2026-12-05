@@ -511,9 +511,19 @@ if [ -f /tmp/reims-logo.png ]; then
     cp -vf /tmp/reims-logo.png /usr/lib/python3/dist-packages/reims_gui/assets/reims-logo.png 2>/dev/null || true
 fi
 
-# 5. Atualiza initramfs com os novos icones e splash do Plymouth
+# 5. Kernel >= 7.2: o reims-vgpu exige Linux 7.2+ (abaixo disso o udmabuf
+# sobre large pages é malformado e a VM nem inicia). O Ubuntu 24.04 só traz
+# 6.14/7.0 no apt, então reims-install-kernel cai para o mainline. Roda ANTES
+# do initramfs para gerar o initrd do kernel novo.
+echo "==> Garantindo kernel >= 7.2 (requisito do reims-vgpu)..."
+REIMS_KERNEL_WORK_DIR=/var/cache/reims-kernel /usr/bin/reims-install-kernel || {
+    echo "AVISO: kernel >= 7.2 não instalado; VMs com reims-vgpu ficarão bloqueadas"
+    echo "       até um kernel novo (use vmware-svga como alternativa)." >&2
+}
+
+# 5b. Atualiza initramfs com os novos icones e splash do Plymouth
 echo "==> Atualizando initramfs com a identidade visual do Reims Desktop..."
-KERNEL_VER=$(ls /lib/modules 2>/dev/null | tail -n 1 || uname -r)
+KERNEL_VER=$(ls -1 /lib/modules 2>/dev/null | sort -V | tail -n 1 || uname -r)
 rm -f /boot/initrd.img*
 update-initramfs -c -k "${KERNEL_VER}" || update-initramfs -u || true
 

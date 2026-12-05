@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# reims-desktop-trust: marca os atalhos do Reims Desktop na área de trabalho
+# como confiáveis para o gerenciador de arquivos.
+#
+# Por que: o PCManFM-Qt, ao abrir um .desktop do Desktop, pergunta
+#   "This file 'Reims Desktop Control' seems to be an executable file.
+#    What do you want to do with it?"  [Open] [Execute]
+# quando o arquivo não está marcado como confiável (metadata::trusted). Isso
+# obriga o usuário a clicar em "Execute" toda vez que abre o Control pelo
+# ícone. Marcando o metadado, o atalho abre direto.
+#
+# Roda como o USUÁRIO (não como root): o metadado mora em
+# ~/.local/share/gvfs-metadata, por usuário. Idempotente e best-effort.
+# ==============================================================================
+set -euo pipefail
+
+command -v gio >/dev/null 2>&1 || exit 0
+
+for dir in "${XDG_DESKTOP_DIR:-}" "${HOME}/Desktop" "${HOME}/Área de Trabalho"; do
+    [[ -n "${dir}" && -d "${dir}" ]] || continue
+    for f in "${dir}"/*reims*.desktop; do
+        [[ -e "${f}" ]] || continue
+        gio set "${f}" metadata::trusted true 2>/dev/null || true
+    done
+done

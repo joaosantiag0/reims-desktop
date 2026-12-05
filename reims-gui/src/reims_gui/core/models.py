@@ -59,10 +59,18 @@ class DoctorHealth:
     vulkan_details: str = "Driver Vulkan 1.3 detectado"
     qemu_ok: bool = True
     qemu_details: str = "Binário qemu-reims-vgpu instalado e funcional"
+    kernel_ok: bool = True
+    kernel_details: str = ""
     all_ok: bool = True
 
     def evaluate(self) -> bool:
-        self.all_ok = self.kvm_ok and self.udmabuf_ok and self.vulkan_ok and self.qemu_ok
+        self.all_ok = (
+            self.kvm_ok
+            and self.udmabuf_ok
+            and self.vulkan_ok
+            and self.qemu_ok
+            and self.kernel_ok
+        )
         return self.all_ok
 
 
@@ -74,7 +82,9 @@ class VmSettings:
     gpu_name: Optional[str] = None
     displays: int = 1
     resolution: str = "1920x1080"
-    borderless: bool = False
+    # A VM roda sempre em tela cheia (janela sem bordas); a opção de janela
+    # foi removida a pedido.
+    borderless: bool = True
     capture: bool = True
     audio_enabled: bool = True
     audio_backend: str = "auto"

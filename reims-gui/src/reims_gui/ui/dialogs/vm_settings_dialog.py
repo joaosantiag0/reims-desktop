@@ -133,10 +133,12 @@ class VmSettingsDialog(QDialog):
         self.txt_resolution.setPlaceholderText("1920x1080")
         form.addRow(t("vm_settings.resolution"), self.txt_resolution)
 
-        # Borderless & Capture
+        # A VM roda SEMPRE em tela cheia (janela sem bordas cobrindo o monitor):
+        # a opção de janela foi removida a pedido — o Modo VM esconde o desktop
+        # e o único app da tela é o guest. Não há checkbox; o valor é fixo.
         self.chk_borderless = QCheckBox(t("vm_settings.borderless"))
-        self.chk_borderless.setChecked(self.settings.borderless)
-        form.addRow("", self.chk_borderless)
+        self.chk_borderless.setChecked(True)
+        self.chk_borderless.setVisible(False)
 
         self.chk_capture = QCheckBox(t("vm_settings.capture"))
         self.chk_capture.setChecked(self.settings.capture)
@@ -323,7 +325,7 @@ class VmSettingsDialog(QDialog):
             gpu_name=str(gpu_data) if gpu_data else None,
             displays=int(self.spin_displays.value()),
             resolution=(self.txt_resolution.text() or "1920x1080").strip(),
-            borderless=bool(self.chk_borderless.isChecked()),
+            borderless=True,  # sempre tela cheia
             capture=bool(self.chk_capture.isChecked()),
             audio_enabled=bool(self.chk_audio.isChecked()),
             audio_backend=str(ab_data or "auto"),

@@ -1,0 +1,209 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# reims-install-kernel: instala um kernel >= 7.2 (exigido pelo reims-vgpu).
+#
+# Por que: antes do Linux 7.2 o udmabuf sobre large pages gera um buffer
+# malformado e o reims-vgpu recusa iniciar a VM ("this host runs Linux 6.14,
+# and a VM on reims-vgpu's GPU needs Linux 7.2 or later"). O Ubuntu 24.04 LTS
+# só oferece 6.14/7.0 no apt, então usamos o mainline do próprio kernel.ubuntu.com.
+#
+# Dois problemas do mainline em cima do 24.04, tratados aqui:
+#   1. preinst/postinst chamam `run-parts ... DIR1 DIR2`, mas o run-parts do
+#      24.04 (debianutils 5.17) aceita UM diretório -> "missing operand" e o
+#      dpkg aborta. Um wrapper temporário roda cada diretório separadamente.
+#   2. linux-headers-*-generic depende de libssl4, ausente no 24.04 (é libssl3).
+#      Headers não são necessários para rodar o kernel nem o reims-vgpu.
+#
+# Uso:
+#   reims-install-kernel                # instala e mantém a versão configurada
+#   REIMS_KERNEL_VERSION=7.3.7 reims-install-kernel
+#   REIMS_KERNEL_DRY_RUN=1 reims-install-kernel   # só baixa, não instala
+#
+# Idempotente: se a versão já está instalada e é o kernel em execução, sai 0.
+# ==============================================================================
+set -euo pipefail
+
+MIN_MAJOR=7
+MIN_MINOR=2
+DEFAULT_KERNEL="7.3.7"
+MAINLINE_BASE="https://kernel.ubuntu.com/mainline"
+WORK_DIR="${REIMS_KERNEL_WORK_DIR:-/var/cache/reims-kernel}"
+RUN_PARTS_REAL="/usr/bin/run-parts.reims-real"
+
+log()  { echo "[reims-kernel] $*"; }
+die()  { echo "[reims-kernel] ERRO: $*" >&2; exit 1; }
+
+kernel_ok() {
+    # Aceita "7.3.7-070307-generic" ou "7.3.7".
+    local rel="${1%%-*}"
+    local major="${rel%%.*}"
+    local rest="${rel#*.}"
+    local minor="${rest%%.*}"
+    [[ "${major}" =~ ^[0-9]+$ && "${minor}" =~ ^[0-9]+$ ]] || return 1
+    (( major > MIN_MAJOR )) || { (( major == MIN_MAJOR && minor >= MIN_MINOR )); }
+}
+
+if [[ "${REIMS_KERNEL_DRY_RUN:-0}" != "1" ]]; then
+    [[ "$(id -u)" -eq 0 ]] || die "precisa rodar como root"
+fi
+
+TARGET="${REIMS_KERNEL_VERSION:-${DEFAULT_KERNEL}}"
+
+# Já instalado e rodando? Nada a fazer.
+if uname -r | grep -q "^${TARGET}"; then
+    log "kernel ${TARGET} já instalado e em execução; nada a fazer."
+    exit 0
+fi
+
+# O apt tem versão nova o bastante? Nesse caso preferimos ele (assinado, com
+# updates automáticos) em vez do mainline.
+if command -v apt-get >/dev/null 2>&1 && ! command -v dpkg-deb >/dev/null 2>&1; then
+    log "sem dpkg-deb; nada a instalar."
+    exit 0
+fi
+
+if command -v apt-cache >/dev/null 2>&1; then
+    APT_BEST="$(apt-cache search --names-only '^linux-image-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-generic$' 2>/dev/null \
+        | awk '{print $1}' | sed 's/^linux-image-//' | sort -V | tail -n 1 || true)"
+    if [[ -n "${APT_BEST}" ]] && kernel_ok "${APT_BEST}"; then
+        log "o apt já oferece ${APT_BEST} (>= ${MIN_MAJOR}.${MIN_MINOR}); usando o pacote assinado."
+        apt-get install -y "linux-image-${APT_BEST}" "linux-modules-${APT_BEST}" "linux-modules-extra-${APT_BEST}" \
+            || apt-get install -y "linux-image-${APT_BEST}" "linux-modules-${APT_BEST}"
+        update-initramfs -u -k "${APT_BEST}" 2>/dev/null || true
+        command -v update-grub >/dev/null 2>&1 && update-grub || true
+        log "kernel ${APT_BEST} instalado via apt."
+        exit 0
+    fi
+fi
+
+log "o apt não tem kernel >= ${MIN_MAJOR}.${MIN_MINOR}; instalando mainline ${TARGET}."
+
+# Descobre o nome completo do pacote (sufixo -070307 e data de build) pela
+# listagem do diretório, em vez de fixar a data.
+BASE_URL="${MAINLINE_BASE}/v${TARGET}/amd64"
+INDEX="${WORK_DIR}/index.html"
+# Em dry-run roda sem root; usa um diretório temporário gravável.
+if [[ "${REIMS_KERNEL_DRY_RUN:-0}" == "1" && ! -w "$(dirname "${WORK_DIR}")" ]]; then
+    WORK_DIR="${TMPDIR:-/tmp}/reims-kernel-dryrun"
+    INDEX="${WORK_DIR}/index.html"
+fi
+mkdir -p "${WORK_DIR}"
+
+# O mainline não publica todo patch: existe "v7.2" e "v7.2.15", mas não
+# "v7.2.0". Tenta a versão pedida, depois a série (7.2) e por fim a série mais
+# nova >= 7.2, em vez de falhar no primeiro 404.
+resolve_mainline_dir() {
+    local candidates=()
+    candidates+=("${TARGET}")
+    local series="${TARGET%.*}"          # 7.2.0 -> 7.2
+    [[ "${series}" != "${TARGET}" ]] && candidates+=("${series}")
+
+    local listed=""
+    for c in "${candidates[@]}"; do
+        if curl -fsSL --retry 2 --max-time 45 "${MAINLINE_BASE}/v${c}/amd64/" -o "${INDEX}" 2>/dev/null; then
+            echo "${c}"
+            return 0
+        fi
+    done
+
+    # Último recurso: a série >= 7.2 mais recente publicada.
+    listed="$(curl -fsSL --retry 2 --max-time 45 "${MAINLINE_BASE}/" 2>/dev/null \
+        | grep -oE "v[0-9]+\.[0-9]+/" | tr -d 'v/' | sort -V | while read -r s; do
+            kernel_ok "${s}.0" && echo "${s}"
+        done | tail -n 1 || true)"
+    [[ -n "${listed}" ]] || return 1
+    curl -fsSL --retry 2 --max-time 45 "${MAINLINE_BASE}/v${listed}/amd64/" -o "${INDEX}" \
+        || return 1
+    echo "${listed}"
+}
+
+RESOLVED="$(resolve_mainline_dir)" \
+    || die "nenhum kernel mainline >= ${MIN_MAJOR}.${MIN_MINOR} encontrado em ${MAINLINE_BASE}"
+BASE_URL="${MAINLINE_BASE}/v${RESOLVED}/amd64"
+if [[ "${RESOLVED}" != "${TARGET}" ]]; then
+    log "mainline v${TARGET} indisponível; usando v${RESOLVED}."
+fi
+
+pick() {
+    # $1 = regex do arquivo (ex.: linux-modules-.*-generic)
+    grep -oE "href=\"[^\"]*${1}[^\"]*_amd64\.deb\"" "${INDEX}" \
+        | sed -e 's/^href="//' -e 's/"$//' | head -n 1
+}
+
+MODULES="$(pick 'linux-modules-')"
+IMAGE="$(pick 'linux-image-unsigned-')"
+[[ -n "${MODULES}" && -n "${IMAGE}" ]] \
+    || die "pacotes de kernel não encontrados em ${BASE_URL}"
+
+# Sufixo completo a partir do nome do pacote: 7.3.7-070307
+VER_SUFFIX="$(echo "${MODULES}" | sed -E 's/^linux-modules-([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-generic.*/\1/')"
+FULL_REL="${VER_SUFFIX}-generic"
+log "pacotes: ${MODULES} / ${IMAGE} (kernel ${FULL_REL})"
+
+if [[ "${REIMS_KERNEL_DRY_RUN:-0}" == "1" ]]; then
+    log "[dry-run] baixaria e instalaria ${FULL_REL}; nada foi alterado."
+    exit 0
+fi
+
+for pkg in "${MODULES}" "${IMAGE}"; do
+    if [[ ! -f "${WORK_DIR}/${pkg}" ]]; then
+        log "baixando ${pkg}"
+        curl -fL --retry 3 --max-time 1800 -o "${WORK_DIR}/${pkg}" "${BASE_URL}/${pkg}"
+    fi
+done
+
+# --- Workaround 1: run-parts com múltiplos diretórios ------------------------
+restore_run_parts() {
+    if [[ -f "${RUN_PARTS_REAL}" ]]; then
+        mv -f "${RUN_PARTS_REAL}" /usr/bin/run-parts
+    fi
+}
+if ! /usr/bin/run-parts --test /etc/kernel/preinst.d /etc/kernel/postinst.d >/dev/null 2>&1; then
+    cp /usr/bin/run-parts "${RUN_PARTS_REAL}"
+    cat > /usr/bin/run-parts <<'WRAPPER'
+#!/bin/sh
+# Wrapper temporário: o run-parts do Ubuntu 24.04 aceita 1 diretório, mas os
+# scripts do kernel mainline passam 2. Delega cada diretório ao binário real.
+args=""
+dirs=""
+for a in "$@"; do
+    case "$a" in
+        /*) dirs="$dirs $a" ;;
+        *)  args="$args $a" ;;
+    esac
+done
+rc=0
+for d in $dirs; do
+    [ -d "$d" ] || continue
+    /usr/bin/run-parts.reims-real $args "$d" || rc=$?
+done
+exit $rc
+WRAPPER
+    chmod 755 /usr/bin/run-parts
+    trap restore_run_parts EXIT
+fi
+
+log "instalando modules"
+dpkg -i "${WORK_DIR}/${MODULES}"
+log "instalando image"
+dpkg -i "${WORK_DIR}/${IMAGE}"
+
+# --- Workaround 2: headers exigem libssl4 (ausente no 24.04) ----------------
+HEADERS="$(pick 'linux-headers-')"
+if [[ -n "${HEADERS}" ]]; then
+    for h in $(grep -oE "href=\"[^\"]*linux-headers-[^\"]*_amd64\.deb\"" "${INDEX}" \
+                 | sed -e 's/^href="//' -e 's/"$//'); do
+        if [[ ! -f "${WORK_DIR}/${h}" ]]; then
+            curl -fL --retry 2 --max-time 900 -o "${WORK_DIR}/${h}" "${BASE_URL}/${h}" || continue
+        fi
+        dpkg -i "${WORK_DIR}/${h}" 2>/dev/null \
+            || log "AVISO: headers ${h} não instalados (libssl4 ausente); não bloqueia o kernel"
+    done
+fi
+
+log "gerando initramfs e GRUB"
+update-initramfs -c -k "${FULL_REL}" 2>/dev/null || update-initramfs -u -k "${FULL_REL}" || true
+command -v update-grub >/dev/null 2>&1 && update-grub || true
+
+kernel_ok "${FULL_REL}" || die "kernel instalado (${FULL_REL}) ainda é mais antigo que ${MIN_MAJOR}.${MIN_MINOR}"
+log "kernel ${FULL_REL} instalado; reinicie para ativá-lo."
