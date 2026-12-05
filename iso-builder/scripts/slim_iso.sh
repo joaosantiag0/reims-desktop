@@ -19,6 +19,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 MODULES_DIR="${REPO_ROOT}/iso-builder/config/calamares/modules"
+SCRIPTS_DIR="${REPO_ROOT}/iso-builder/config/calamares/scripts"
 BRANDING_DIR="${REPO_ROOT}/iso-builder/config/calamares/branding/reims"
 WORK="${WORK:-/var/tmp/reims-slim}"
 
@@ -78,6 +79,15 @@ mkdir -p "${ROOTFS}/etc/calamares/modules"
 for conf in bootloader.conf before_bootloader_context.conf before_bootloader_mkdirs_context.conf reims_live_cleanup.conf; do
     [[ -f "${MODULES_DIR}/${conf}" ]] && cp -f "${MODULES_DIR}/${conf}" "${ROOTFS}/etc/calamares/modules/${conf}"
 done
+# Scripts chamados pelos módulos do Calamares (o shellprocess não aceita `$`).
+if [[ -d "${SCRIPTS_DIR}" ]]; then
+    mkdir -p "${ROOTFS}/usr/local/sbin"
+    for hook in "${SCRIPTS_DIR}/"*.sh; do
+        [[ -f "${hook}" ]] || continue
+        cp -f "${hook}" "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+        chmod 0755 "${ROOTFS}/usr/local/sbin/$(basename "${hook}" .sh)"
+    done
+fi
 for branding in "${ROOTFS}/etc/calamares/branding/reims" "${ROOTFS}/etc/calamares/branding/lubuntu"; do
     [[ -d "${branding}" ]] || continue
     [[ -f "${branding}/show.qml" ]] || cp -f "${BRANDING_DIR}/show.qml" "${branding}/show.qml"
