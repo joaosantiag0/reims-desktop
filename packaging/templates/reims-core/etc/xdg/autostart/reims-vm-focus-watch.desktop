@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Reims Desktop VM Focus Watch
+Name[pt_BR]=Reims Desktop: foco ao sair da VM
+Name[es_ES]=Reims Desktop: foco al salir de la VM
+Comment=Bring the Control back when the guest releases the keyboard (Ctrl+Alt+Super)
+Comment[pt_BR]=Traz o Control de volta quando a VM solta o teclado (Ctrl+Alt+Super)
+Comment[es_ES]=Trae el Control de vuelta cuando la VM suelta el teclado (Ctrl+Alt+Super)
+Exec=/usr/bin/reims-vm-focus-watch
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=LXQt;

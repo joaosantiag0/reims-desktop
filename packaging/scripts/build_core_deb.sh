@@ -77,6 +77,12 @@ chmod 644 "${STAGE_DIR}/usr/share/X11/xorg.conf.d/90-touchpad.conf" \
           "${STAGE_DIR}/etc/X11/xorg.conf.d/90-touchpad.conf" \
           "${STAGE_DIR}/etc/xdg/autostart/reims-touchpad.desktop" \
           "${STAGE_DIR}/etc/xdg/lxqt/lxqt.conf"
+# Autostart que marca os atalhos do Desktop como confiáveis (evita o diálogo
+# "Execute file" do PCManFM-Qt ao abrir o Control pelo ícone).
+chmod 644 "${STAGE_DIR}/etc/xdg/autostart/reims-desktop-trust.desktop" 2>/dev/null || true
+# Traz o Control de volta quando a VM solta o teclado (Ctrl+Alt+Super).
+chmod 644 "${STAGE_DIR}/etc/xdg/autostart/reims-vm-focus-watch.desktop" 2>/dev/null || true
+
 chmod -R 644 "${STAGE_DIR}/usr/share/calamares/branding/reims/"*
 
 # Aplica a versão no control e gera o pacote
