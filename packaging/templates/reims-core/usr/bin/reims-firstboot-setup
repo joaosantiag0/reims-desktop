@@ -14,7 +14,9 @@ TMP_DEB="/tmp/reims-vgpu-amd64.deb"
 
 log() { echo "[reims-firstboot] $*"; }
 
-if [[ -e "${FLAG_FILE}" ]]; then
+# REIMS_FORCE=1 roda de novo mesmo depois do primeiro boot, para o botão
+# "Consertar" do Diagnóstico do Host (o guard de flag é só para o boot).
+if [[ -e "${FLAG_FILE}" && "${REIMS_FORCE:-0}" != "1" ]]; then
     log "Primeiro boot já concluído; nada a fazer."
     exit 0
 fi
@@ -64,6 +66,20 @@ if ! net_connected; then
     exit 0
 fi
 log "Rede conectada."
+
+# 1b. Kernel >= 7.2: o reims-vgpu recusa iniciar VMs em kernels anteriores
+# (udmabuf sobre large pages é malformado antes do 7.2). Sem isso o usuário
+# cai no erro "this host runs Linux X, ... needs Linux 7.2 or later".
+# Best-effort: uma falha aqui não pode impedir o resto do setup.
+if [ -x /usr/bin/reims-install-kernel ]; then
+    log "Verificando requisito de kernel (>= 7.2) para o reims-vgpu ..."
+    if /usr/bin/reims-install-kernel; then
+        log "Kernel compatível verificado."
+    else
+        log "AVISO: kernel >= 7.2 não pôde ser instalado; VMs com reims-vgpu"
+        log "       ficarão bloqueadas até atualizar o kernel (use vmware-svga)."
+    fi
+fi
 
 # 2. Download do deb upstream (Release 'latest', asset de nome fixo)
 log "Baixando reims-vgpu (upstream) de ${ASSET_URL} ..."

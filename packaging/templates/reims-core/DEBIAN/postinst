@@ -64,6 +64,24 @@ if [ -x /usr/bin/reims-ctl-env-setup ] && [ -d /var/lib/reims-ctl ]; then
     HOME=/var/lib/reims-ctl /usr/bin/reims-ctl-env-setup || true
 fi
 
+# Cria os links qemu-* em cada home humano já na instalação, para o reims-ctl
+# upstream achar qemu-system-x86_64 E qemu-img (não só o emulador). Sem isso o
+# primeiro uso do GUI falha com "qemu-img is missing" e o usuário precisa rodar
+# o setup manualmente. Roda COMO o usuário (nunca como root no home dele).
+if [ -x /usr/bin/reims-ctl-env-setup ] && command -v runuser >/dev/null 2>&1; then
+    while IFS=: read -r u _ uid _ _ uhome _; do
+        if [ "${uid}" -ge 1000 ] && [ "${uid}" -lt 65534 ] && [ -d "${uhome}" ]; then
+            runuser -u "${u}" -- /usr/bin/env HOME="${uhome}" /usr/bin/reims-ctl-env-setup </dev/null || true
+        fi
+    done < /etc/passwd
+fi
+
+# Alt+Esc sai da VM (solta teclado/ponteiro do guest e traz o Control), em vez
+# de só abaixar a janela. Grava o keybind no rc do openbox do sistema.
+if [ -x /usr/bin/reims-openbox-keys ]; then
+    /usr/bin/reims-openbox-keys || true
+fi
+
 # QEMU empacotado em /usr/lib/reims/ procura firmwares/ROMs em ../share/qemu
 # (/usr/lib/share/qemu). Expõe os arquivos de /usr/share/qemu e /usr/lib/ipxe/qemu
 # para que kvmvapic.bin, efi-virtio.rom e keymaps sejam encontrados.
