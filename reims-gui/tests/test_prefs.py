@@ -36,7 +36,8 @@ class TestPrefs(PrefsEnvTestCase):
     def test_load_missing_file_returns_empty(self):
         self.assertEqual(prefs.load_prefs(), {})
         self.assertIsNone(prefs.get_last_vm())
-        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ASK)
+        # Default is "never": opening Control must not start a VM on its own.
+        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_NEVER)
 
     def test_save_and_load_roundtrip(self):
         prefs.set_last_vm("macOS-Tahoe")
@@ -53,11 +54,13 @@ class TestPrefs(PrefsEnvTestCase):
         # Corrupt the file with an unknown policy value
         with open(prefs.config_file(), "w", encoding="utf-8") as f:
             json.dump({prefs.KEY_LAST_VM_POLICY: "sometimes"}, f)
-        # Loading sanitizes it back to the default "ask"
+        # Loading sanitizes the stored value back to the legacy "ask" key...
         self.assertEqual(prefs.load_prefs()[prefs.KEY_LAST_VM_POLICY], prefs.POLICY_ASK)
+        # ...which the accessor resolves to "never" (the dialog is gone).
+        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_NEVER)
         # And setting an invalid policy is refused
         prefs.set_last_vm_policy("sometimes")
-        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ASK)
+        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_NEVER)
 
     def test_language_preference_roundtrip(self):
         self.assertIsNone(prefs.get_language())

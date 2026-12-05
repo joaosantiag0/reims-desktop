@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import List, Optional
 
 from reims_gui.qt_compat import QtGui, Qt, QTimer, QtWidgets
-QCheckBox = QtWidgets.QCheckBox
 QComboBox = QtWidgets.QComboBox
 QFrame = QtWidgets.QFrame
 QGridLayout = QtWidgets.QGridLayout
@@ -31,6 +30,7 @@ from reims_gui.core.models import DoctorHealth, GpuDevice, VmInfo, VmStatus
 from reims_gui.core.updater import SystemUpdater
 from reims_gui.i18n.translator import Translator, t
 from reims_gui.qt_compat import QT_BACKEND, QtCore, QtGui, Qt, QTimer, QtWidgets, Signal
+from reims_gui.ui.dialogs.doctor_repair_dialog import DoctorRepairDialog
 from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
 from reims_gui.ui.dialogs.settings_dialog import SettingsDialog
 from reims_gui.ui.dialogs.vm_creation_dialog import VmCreationDialog
@@ -76,6 +76,9 @@ class MainWindow(QMainWindow):
         self._start_worker: Optional["VmStartWorker"] = None
         self._last_health: Optional[DoctorHealth] = None
         self._warned_doctor_issues: Optional[tuple] = None
+        # While True, refresh_data must not schedule another doctor dialog
+        # (used right after a successful repair to avoid an immediate re-pop).
+        self._suppress_doctor_warning = False
         # Background desktop-restore guard: avoids stacking restore threads.
         self._desktop_check_running = False
         # Whether the "restore desktop" button should be showing (plain bool).
@@ -340,6 +343,7 @@ class MainWindow(QMainWindow):
             ("udmabuf", health.udmabuf_ok, health.udmabuf_details),
             ("vulkan", health.vulkan_ok, health.vulkan_details),
             ("qemu", health.qemu_ok, health.qemu_details),
+            ("kernel", health.kernel_ok, health.kernel_details),
         ]
         return [(key, detail) for key, ok, detail in checks if not ok]
 
@@ -357,18 +361,34 @@ class MainWindow(QMainWindow):
         return t("doctor.warning_body", items="\n\n".join(lines))
 
     def _show_doctor_warning(self, health: DoctorHealth) -> None:
-        """Display a warning dialog explaining that failing ticks must be fixed."""
+        """Display a warning dialog explaining failing ticks, with a
+        "Consertar" button that runs the repair instead of telling the user to
+        run the shell command themselves."""
         if QT_BACKEND == "MockQt":
             return
-        QMessageBox.warning(
-            self,
-            t("doctor.warning_title"),
-            self._format_doctor_warning(health),
-        )
+        dialog = DoctorRepairDialog(health, parent=self)
+        dialog.exec()
+        if not getattr(dialog, "repaired", False):
+            return
+        # Re-check the host and refresh the banner right away. Suppress the
+        # "new failing set" popup during this refresh: anything the script
+        # could not fix (for example Vulkan drivers) must not reopen the dialog
+        # the user just dismissed.
+        self._suppress_doctor_warning = True
+        try:
+            self.refresh_data()
+        finally:
+            self._suppress_doctor_warning = False
+        if self._last_health is not None:
+            self._warned_doctor_issues = tuple(
+                key for key, _ in self._failing_doctor_items(self._last_health)
+            )
 
     def _maybe_warn_doctor_health(self, health: DoctorHealth) -> None:
         """Warn once whenever the set of failing host diagnostic items changes."""
         failing = tuple(key for key, _ in self._failing_doctor_items(health))
+        if self._suppress_doctor_warning:
+            return
         if not failing:
             self._warned_doctor_issues = None
             return
@@ -487,16 +507,21 @@ class MainWindow(QMainWindow):
 
         Behavior depends on the persisted `last_vm_policy`:
           - "always": start it right away, without asking;
-          - "ask":    show a prompt with a "remember my choice" checkbox;
           - "never":  do nothing.
         The `--open-last-vm` CLI flag forces the automatic behavior.
+
+        There used to be a third, "ask", which opened a modal dialog every time
+        Control started from the desktop. That dialog was removed: launching the
+        Control must not block on a question, and a modal on every launch is
+        noise. An "ask" saved by an older version, or no value at all, now
+        behaves as "never" (never start anything behind the user's back).
         """
         try:
             last_name = prefs.get_last_vm()
             if not last_name:
                 return
             policy = prefs.POLICY_ALWAYS if self.open_last_vm_flag else prefs.get_last_vm_policy()
-            if policy == prefs.POLICY_NEVER:
+            if policy != prefs.POLICY_ALWAYS:
                 return
 
             if vms is None:
@@ -509,48 +534,11 @@ class MainWindow(QMainWindow):
                 logger.info(f"Last VM '{last_name}' is already running")
                 return
 
-            if policy == prefs.POLICY_ALWAYS:
-                logger.info(f"Auto-opening last VM: {last_name}")
-                self._handle_start_vm(last_name)
-                return
-
-            # policy == "ask"
-            choice = self._prompt_open_last_vm(last_name)
-            if choice == "always":
-                prefs.set_last_vm_policy(prefs.POLICY_ALWAYS)
-                self._handle_start_vm(last_name)
-            elif choice == "open":
-                self._handle_start_vm(last_name)
-            elif choice == "never":
-                prefs.set_last_vm_policy(prefs.POLICY_NEVER)
+            logger.info(f"Auto-opening last VM: {last_name}")
+            self._handle_start_vm(last_name)
         except Exception as e:
             # Never block the desktop just because the auto-open check failed.
             logger.warning(f"Failed to check last VM: {e}")
-
-    def _prompt_open_last_vm(self, name: str) -> str:
-        """Ask the user whether to open the last VM.
-
-        Returns one of: "open", "always", "never", "skip".
-        """
-        box = QMessageBox(self)
-        box.setWindowTitle(t("vm.last.title"))
-        box.setText(t("vm.last.question", name=name))
-        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-        box.setDefaultButton(QMessageBox.StandardButton.Yes)
-        btn_open = box.button(QMessageBox.StandardButton.Yes)
-        if btn_open is not None and hasattr(btn_open, "setText"):
-            btn_open.setText(t("vm.last.btn_open"))
-        btn_later = box.button(QMessageBox.StandardButton.No)
-        if btn_later is not None and hasattr(btn_later, "setText"):
-            btn_later.setText(t("vm.last.btn_later"))
-        checkbox = QCheckBox(t("vm.last.remember"))
-        box.setCheckBox(checkbox)
-        result = box.exec()
-        said_yes = result == QMessageBox.StandardButton.Yes
-        remember = bool(checkbox.isChecked())
-        if said_yes:
-            return "always" if remember else "open"
-        return "never" if remember else "skip"
 
     def _handle_new_vm(self):
         gpus = self.client.list_gpus()

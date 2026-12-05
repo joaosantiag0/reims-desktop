@@ -10,9 +10,12 @@ QApplication = QtWidgets.QApplication
 
 from reims_gui.core import prefs
 from reims_gui.core.ctl_client import ReimsCtlClient
+from reims_gui.core.single_instance import SingleInstance, activate_existing_window
 from reims_gui.i18n.translator import Translator, normalize_language_tag
 from reims_gui.ui.main_window import MainWindow
 from reims_gui.ui.theme import DARK_THEME_QSS
+
+logger = logging.getLogger(__name__)
 
 
 def main():
@@ -57,10 +60,30 @@ def main():
         Translator.get_instance().set_language(normalized)
 
     client = ReimsCtlClient(binary_path=args.binary, mock=args.mock)
+
+    # Exactly one Control window: a second launch (desktop icon clicked twice,
+    # or run from a terminal while it is open) brings the existing window to
+    # the front and exits instead of duplicating it.
+    instance = SingleInstance()
+    if not instance.acquire():
+        logger.info("Reims Desktop Control já está aberto; ativando a janela existente.")
+        activated = activate_existing_window()
+        if not activated:
+            # Sem wmctrl/xdotool não há como trazer a janela à frente; avisa
+            # em vez de sair em silêncio (parece que "nada abriu").
+            print(
+                "Reims Desktop Control já está em execução.",
+                file=sys.stderr,
+            )
+        return 0
+
     window = MainWindow(client=client, open_last_vm=args.open_last_vm)
     window.show()
 
-    sys.exit(app.exec())
+    try:
+        return app.exec()
+    finally:
+        instance.release()
 
 
 if __name__ == "__main__":

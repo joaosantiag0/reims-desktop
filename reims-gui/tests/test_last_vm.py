@@ -138,38 +138,37 @@ class TestOpenLastVm(PrefsEnvTestCase):
         window._maybe_open_last_vm()
         self.assertEqual(started, [])
 
-    def test_ask_policy_open_choice_starts_and_keeps_ask(self):
-        prefs.set_last_vm("macOS-Sequoia-Test")
-        prefs.set_last_vm_policy(prefs.POLICY_ASK)
-        window = self._window()
-        window._prompt_open_last_vm = lambda name: "open"
-        window._maybe_open_last_vm()
-        self._wait_start_finished(window)
-        vms = {vm.name: vm for vm in self.client.list_vms()}
-        self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.RUNNING)
-        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ASK)
+    def test_ask_policy_no_longer_prompts_nor_starts(self):
+        """O diálogo "Abrir última VM" foi removido.
 
-    def test_ask_policy_remember_no_persists_never(self):
+        Control não pode abrir um modal nem iniciar VM sozinho ao ser aberto
+        pelo desktop. Um "ask" antigo passa a se comportar como "never".
+        """
         prefs.set_last_vm("macOS-Sequoia-Test")
         prefs.set_last_vm_policy(prefs.POLICY_ASK)
         window = self._window()
-        window._prompt_open_last_vm = lambda name: "never"
         window._maybe_open_last_vm()
-        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_NEVER)
         vms = {vm.name: vm for vm in self.client.list_vms()}
         self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.STOPPED)
+        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_NEVER)
 
-    def test_ask_policy_remember_yes_persists_always(self):
-        prefs.set_last_vm("macOS-Sequoia-Test")
-        prefs.set_last_vm_policy(prefs.POLICY_ASK)
+    def test_no_prompt_method_is_left(self):
+        """Garante que o diálogo não voltou (nem por engano)."""
         window = self._window()
-        window._prompt_open_last_vm = lambda name: "always"
-        window._maybe_open_last_vm()
-        self._wait_start_finished(window)
-        self.assertEqual(prefs.get_last_vm_policy(), prefs.POLICY_ALWAYS)
-        vms = {vm.name: vm for vm in self.client.list_vms()}
-        self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.RUNNING)
+        self.assertFalse(
+            hasattr(window, "_prompt_open_last_vm"),
+            "o prompt de última VM foi removido de propósito",
+        )
 
+    def test_default_policy_does_not_start_anything(self):
+        """Sem política salva, abrir Control não inicia VM nenhuma."""
+        prefs.set_last_vm("macOS-Sequoia-Test")
+        policy = prefs.load_prefs().pop(prefs.KEY_LAST_VM_POLICY, None)
+        prefs.save_prefs(prefs.load_prefs())  # sem a chave = default
+        window = self._window()
+        window._maybe_open_last_vm()
+        vms = {vm.name: vm for vm in self.client.list_vms()}
+        self.assertEqual(vms["macOS-Sequoia-Test"].status, VmStatus.STOPPED)
 
 if __name__ == "__main__":
     unittest.main()
