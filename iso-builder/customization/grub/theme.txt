@@ -63,7 +63,7 @@ desktop-color: "#0b0f19"
     width = 100%
     align = "center"
     id = "__timeout__"
-    text = "Iniciando em %d segundos..."
+    text = "Starting in %d seconds..."
     color = "#94a3b8"
     font = "Unifont Regular 14"
 }
@@ -86,7 +86,7 @@ desktop-color: "#0b0f19"
     top = 93%
     width = 100%
     align = "center"
-    text = "Use as teclas ↑ e ↓ para selecionar  •  Pressione Enter para iniciar  •  'e' para editar opções"
+    text = "Use ↑ and ↓ to select  •  Press Enter to boot  •  'e' to edit options"
     color = "#475569"
     font = "Unifont Regular 12"
 }
