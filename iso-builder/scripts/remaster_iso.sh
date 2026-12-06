@@ -279,6 +279,33 @@ if [[ -d "${ROOTFS}/etc/calamares/branding/lubuntu" ]]; then
     sed -i 's/bootloaderEntryName: .*/bootloaderEntryName: Reims Desktop/' "${ROOTFS}/etc/calamares/branding/lubuntu/branding.desc" || true
 fi
 
+# Modo NÃO ASSISTIDO (só CI/QA). Instala o script, os settings paralelos e o
+# unit. Nada é habilitado para o usuário final: a instalação normal (prompt +
+# Calamares assistido) não é afetada, e o script só age quando o kernel traz
+# `reims.autoinstall=1` ou o hypervisor passa `opt/reims/autoinstall` por fw_cfg.
+echo "==> Instalando o modo não assistido (smoke test de instalação)..."
+AI_DIR="${REPO_ROOT}/iso-builder/live/autoinstall"
+if [[ -d "${AI_DIR}" ]]; then
+    install -d "${ROOTFS}/etc/calamares/auto" "${ROOTFS}/usr/local/sbin"
+    for f in settings-auto.conf partition-auto.conf; do
+        [[ -f "${AI_DIR}/${f}" ]] || { echo "ERRO: ${AI_DIR}/${f} ausente" >&2; exit 1; }
+        install -m 0644 "${AI_DIR}/${f}" "${ROOTFS}/etc/calamares/auto/${f}"
+    done
+    install -m 0755 "${AI_DIR}/reims-autoinstall.sh" "${ROOTFS}/usr/local/sbin/reims-autoinstall"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/usr/local/sbin/reims-install-verify"
+    # O autoinstall lê estes dois para copiar no sistema alvo.
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/etc/calamares/auto/reims-install-verify"
+    install -m 0644 "${AI_DIR}/reims-install-verify.service" \
+        "${ROOTFS}/etc/calamares/auto/reims-install-verify.service"
+    install -m 0644 "${AI_DIR}/reims-autoinstall.service" \
+        "${ROOTFS}/etc/systemd/system/reims-autoinstall.service"
+    ln -sf /etc/systemd/system/reims-autoinstall.service \
+        "${ROOTFS}/etc/systemd/system/multi-user.target.wants/reims-autoinstall.service"
+else
+    echo "ERRO: ${AI_DIR} ausente (modo não assistido não injetado)" >&2
+    exit 1
+fi
+
 # Configura atalho do instalador do Reims Desktop (substituindo o lubuntu-calamares.desktop para evitar duplicatas)
 mkdir -p "${ROOTFS}/usr/share/applications"
 cat << 'EOF' > "${ROOTFS}/usr/share/applications/lubuntu-calamares.desktop"
@@ -598,16 +625,21 @@ if [[ ! -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
                 cp -a "${host_path}" "${ROOTFS}/usr/sbin/${host_bin}"
             done
             echo "    GRUB EFI copiado do host de build"
-        else
-            echo "AVISO: /usr/lib/grub/x86_64-efi ausente no rootfs; o instalador vai exigir rede." >&2
-            echo "       Instale grub-efi-amd64-bin no host de build (o workflow já faz)." >&2
         fi
     fi
 fi
 if [[ -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
     echo "    ok: /usr/lib/grub/x86_64-efi presente no rootfs do ISO"
 else
-    echo "AVISO: instalação offline de UEFI vai falhar (módulos do GRUB ausentes)." >&2
+    # Fatal, não aviso: publicar assim é o bug do 0.4.0. Sem os módulos o
+    # grub-install do Calamares falha offline e a instalação só termina com
+    # internet (foi o que quebrou um notebook sem rede). O fail-fast aqui evita
+    # queimar a publicação inteira; o smoke test de instalação pega o caso em
+    # que os módulos existem mas o boot ainda falha.
+    echo "ERRO: /usr/lib/grub/x86_64-efi ausente no rootfs do ISO." >&2
+    echo "      A instalação offline de UEFI vai falhar. Instale" >&2
+    echo "      grub-efi-amd64-bin no host de build (o workflow já faz)." >&2
+    exit 1
 fi
 
 # Restaura resolv.conf original
