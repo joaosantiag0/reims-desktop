@@ -531,11 +531,11 @@ update-initramfs -c -k "${KERNEL_VER}" || update-initramfs -u || true
 echo "==> Atualizando configurações do GRUB no chroot..."
 command -v update-grub &>/dev/null && update-grub || true
 
-# 6b. GRUB EFI no rootfs: o instalador do Ubuntu baixava estes pacotes do pool do
-# CD, que o ISO remasterizado não tem; sem eles `grub-install --target=x86_64-efi`
-# falha com código 1 ("/usr/lib/grub/x86_64-efi/modinfo.sh" inexistente).
-echo "==> Instalando GRUB EFI e efibootmgr no rootfs (necessários ao instalador)..."
-apt-get install -y grub-efi-amd64-bin efibootmgr 2>/dev/null || true
+# 6b. GRUB EFI no rootfs: ver o bloco pós-chroot (logo após este heredoc). Um
+# `apt-get install` aqui não é suficiente porque o step 5 instala um kernel
+# mainline cujos headers dependem de libssl4 (inexistente no 24.04) e deixam o
+# dpkg quebrado, então o ISO saía sem /usr/lib/grub/x86_64-efi e a instalação
+# só terminava com internet.
 
 # 7. Configura servidor OpenSSH com suporte a senha e firewall UFW liberado
 echo "==> Configurando servidor SSH e liberação de LAN..."
@@ -564,6 +564,51 @@ EOF
 
 chmod +x "${ROOTFS}/tmp/customize.sh"
 chroot "${ROOTFS}" /bin/bash /tmp/customize.sh
+
+# 6c. GRUB EFI para o instalador. O Calamares roda `grub-install
+# --target=x86_64-efi` no sistema alvo, que precisa de /usr/lib/grub/x86_64-efi;
+# o Lubuntu instala isso do pool do CD, que este ISO remasterizado não tem.
+#
+# O `apt-get install` feito dentro do chroot não é confiável: o kernel mainline
+# do step 5 puxa headers que dependem de libssl4 (inexistente no 24.04) e deixam
+# o dpkg com dependências quebradas, então o apt aborta sem instalar nada. O ISO
+# era publicado sem os módulos e a instalação só terminava com internet.
+# Ordem: tentar o apt (consertando o dpkg antes), depois copiar do host de build
+# (o workflow instala grub-efi-amd64-bin nele justamente para isso).
+echo "==> Garantindo GRUB EFI no rootfs (instalação sem internet)..."
+if [[ ! -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
+    if chroot "${ROOTFS}" /bin/bash -c '
+        dpkg --configure -a >/dev/null 2>&1
+        apt-get -f install -y >/dev/null 2>&1
+        apt-get install -y --no-install-recommends grub-efi-amd64-bin efibootmgr >/dev/null 2>&1
+        [[ -d /usr/lib/grub/x86_64-efi ]]
+    '; then
+        echo "    GRUB EFI instalado via apt dentro do rootfs"
+    else
+        # Copia do host de build (o workflow instala grub-efi-amd64-bin nele).
+        # Mesma versão do grub2 do Ubuntu 24.04 usada pela base Lubuntu.
+        if [[ -d /usr/lib/grub/x86_64-efi ]]; then
+            mkdir -p "${ROOTFS}/usr/lib/grub"
+            rm -rf "${ROOTFS}/usr/lib/grub/x86_64-efi"
+            cp -a /usr/lib/grub/x86_64-efi "${ROOTFS}/usr/lib/grub/x86_64-efi"
+            for host_bin in grub-install grub-mkconfig efibootmgr; do
+                host_path="$(command -v "${host_bin}" 2>/dev/null || true)"
+                [[ -n "${host_path}" ]] || continue
+                mkdir -p "${ROOTFS}/usr/sbin"
+                cp -a "${host_path}" "${ROOTFS}/usr/sbin/${host_bin}"
+            done
+            echo "    GRUB EFI copiado do host de build"
+        else
+            echo "AVISO: /usr/lib/grub/x86_64-efi ausente no rootfs; o instalador vai exigir rede." >&2
+            echo "       Instale grub-efi-amd64-bin no host de build (o workflow já faz)." >&2
+        fi
+    fi
+fi
+if [[ -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
+    echo "    ok: /usr/lib/grub/x86_64-efi presente no rootfs do ISO"
+else
+    echo "AVISO: instalação offline de UEFI vai falhar (módulos do GRUB ausentes)." >&2
+fi
 
 # Restaura resolv.conf original
 if [[ -f "${ROOTFS}/etc/resolv.conf.bak" ]]; then
