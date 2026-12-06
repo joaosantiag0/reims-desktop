@@ -1,0 +1,98 @@
+name: Promote nightly -> main
+
+# Trava de promoção: main só recebe commits que já foram validados no nightly.
+#
+# Dispara em PR de nightly para main, ou manualmente (antes de abrir/mergear o
+# PR). Bloqueia a promoção com mensagem explícita quando:
+#   - o HEAD da nightly não tem run bem-sucedido e recente do workflow nightly;
+#   - a ISO buildada do nightly não passou no install smoke test;
+#   - o nightly não tem nada novo em relação à main (apenas aviso).
+#
+# A verificação de caminho de uma tag v* está em release.yml; esta é a etapa
+# anterior (nightly -> main). Juntas, elas fecham
+# feature/* -> development -> nightly -> main -> tag v* -> release.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit da nightly a promover (padrão: HEAD remoto da nightly)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: promote-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-promotion:
+    name: verify-promotion
+    # O job roda sempre em PR para main: um job "skipped" não bloqueia merge,
+    # e PR vindo de feature/* precisa FALHAR (não sumir) para a proteção da
+    # branch valer.
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Reject PRs that bypass nightly
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.ref != 'nightly'
+        run: |
+          echo "::error::PRs para main só são aceitos a partir da branch 'nightly'."
+          echo "Caminho: feature/* -> development -> nightly -> main -> tag v* -> release" >&2
+          exit 1
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve the nightly commit to verify
+        id: target
+        env:
+          INPUT_COMMIT: ${{ inputs.commit }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_COMMIT}" ]]; then
+            commit="${INPUT_COMMIT}"
+          elif [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            commit="${PR_HEAD_SHA}"
+          else
+            git fetch --no-tags origin nightly
+            commit="$(git rev-parse FETCH_HEAD)"
+          fi
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
+          echo "Verificando ${commit}"
+
+      - name: Verify nightly and install smoke test
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/promotion_gate.py promotion \
+            --commit "${{ steps.target.outputs.commit }}"
+
+      - name: Explain how to fix a blocked promotion
+        if: failure()
+        run: |
+          echo "::error::Promoção bloqueada: a nightly (ou a ISO dela) não está validada."
+          cat <<'EOF' >&2
+          Para liberar a promoção:
+            1. Garanta que os commits estão na branch nightly.
+            2. Aguarde/rode o workflow "Reims Desktop Nightly" em nightly (sucesso).
+            3. Aguarde/rode o "Install smoke test (ISO)" para o mesmo commit.
+            4. Reabra este PR (ou rode este workflow de novo).
+          Caminho exigido: feature/* -> development -> nightly -> main -> tag v* -> release
+          EOF
