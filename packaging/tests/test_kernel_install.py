@@ -175,5 +175,35 @@ class TestKernelWiredIntoFirstbootAndIso(unittest.TestCase):
         self.assertIn("AVISO: kernel >= 7.2", remaster)
 
 
+class TestHeadersMustNotBreakDpkg(unittest.TestCase):
+    """Headers mainline não podem deixar o dpkg quebrado no rootfs do ISO.
+
+    `linux-headers-7.3.7-070307-generic` depende de `linux-headers-7.3.7-070307`
+    e de `libssl4` (ausente no 24.04). Instalar os headers sem satisfazer isso
+    deixava o apt do rootfs inutilizável ("You might want to run 'apt
+    --fix-broken install'"), e era por isso que `apt-get install
+    grub-efi-amd64-bin` falhava e o ISO era publicado sem os módulos do GRUB —
+    a instalação só terminava com internet.
+    """
+
+    def test_headers_are_skipped_without_libssl4(self) -> None:
+        text = _read()
+        self.assertIn("libssl4 ausente", text)
+        # A instalação dos headers precisa estar atrás de uma checagem.
+        self.assertIn("/usr/lib/x86_64-linux-gnu/libssl.so.4", text)
+
+    def test_leftover_broken_headers_are_purged(self) -> None:
+        text = _read()
+        self.assertIn("dpkg --purge --force-depends", text)
+        self.assertIn("dpkg --configure -a", text)
+
+    def test_headers_are_not_installed_unconditionally(self) -> None:
+        text = _read()
+        # Garante que o loop de headers não fica solto fora do `if`.
+        idx_check = text.index("libssl.so.4")
+        idx_loop = text.index('grep -oE "href=\\"[^\\"]*linux-headers-')
+        self.assertLess(idx_check, idx_loop, "o loop de headers deve vir depois da checagem de libssl4")
+
+
 if __name__ == "__main__":
     unittest.main()

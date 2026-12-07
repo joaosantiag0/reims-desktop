@@ -189,16 +189,38 @@ log "instalando image"
 dpkg -i "${WORK_DIR}/${IMAGE}"
 
 # --- Workaround 2: headers exigem libssl4 (ausente no 24.04) ----------------
-HEADERS="$(pick 'linux-headers-')"
-if [[ -n "${HEADERS}" ]]; then
+# Headers não são necessários para rodar o kernel nem o reims-vgpu. Instalá-los
+# aqui deixava o dpkg com dependências quebradas (`linux-headers-<ver>-generic`
+# depende de `linux-headers-<ver>` e de libssl4), e TODO `apt-get install`
+# posterior no rootfs passava a falhar com "You might want to run 'apt
+# --fix-broken install'". Era assim que o ISO era publicado sem
+# /usr/lib/grub/x86_64-efi e a instalação exigia internet.
+#
+# Só tenta headers quando a base consegue satisfazê-los (libssl4 existe). Caso
+# contrário, limpa qualquer resto quebrado para não contaminar o apt.
+if [[ -f /usr/lib/x86_64-linux-gnu/libssl.so.4 ]]; then
     for h in $(grep -oE "href=\"[^\"]*linux-headers-[^\"]*_amd64\.deb\"" "${INDEX}" \
                  | sed -e 's/^href="//' -e 's/"$//'); do
         if [[ ! -f "${WORK_DIR}/${h}" ]]; then
             curl -fL --retry 2 --max-time 900 -o "${WORK_DIR}/${h}" "${BASE_URL}/${h}" || continue
         fi
         dpkg -i "${WORK_DIR}/${h}" 2>/dev/null \
-            || log "AVISO: headers ${h} não instalados (libssl4 ausente); não bloqueia o kernel"
+            || log "AVISO: headers ${h} não instalados; não bloqueia o kernel"
     done
+else
+    log "libssl4 ausente (esperado no 24.04): headers mainline não são instalados"
+    # Remove headers mainline meio-instalados por versões anteriores deste script,
+    # que deixavam o dpkg quebrado e o apt inutilizável.
+    broken="$(
+        dpkg -l 'linux-headers-*' 2>/dev/null \
+            | awk '/^.[hi]/{print $2}' | grep -E 'linux-headers-[0-9]' || true
+    )"
+    if [[ -n "${broken}" ]]; then
+        log "limpando headers mainline quebrados: ${broken//$'\n'/ }"
+        # shellcheck disable=SC2086
+        dpkg --purge --force-depends ${broken} >/dev/null 2>&1 || true
+    fi
+    dpkg --configure -a >/dev/null 2>&1 || true
 fi
 
 log "gerando initramfs e GRUB"

@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Reims Desktop: instalação não assistida (CI / QA)
+#
+# Executado na sessão live do ISO SOMENTE quando o hypervisor passa
+# `opt/reims/autoinstall=1` por QEMU fw_cfg. Sem esse canal nada roda e a
+# instalação normal (prompt gráfico + Calamares assistido) fica como era.
+#
+# Não existe gatilho por linha de comando do kernel: `reims.autoinstall=1`
+# podia ser digitado por qualquer usuário no GRUB (tecla `e`) e transformar
+# uma ISO de produção num wipe automático. fw_cfg só existe em QEMU.
+#
+# Parâmetros (todos por fw_cfg, `opt/reims/<nome>`):
+#   autoinstall=1        liga o modo não assistido (obrigatório)
+#   disk=/dev/vda        disco alvo; precisa ser o ÚNICO disco e estar vazio
+#   user=reims           usuário criado no sistema instalado
+#   password=<senha>     senha desse usuário (obrigatória, >= 8, não padrão)
+#   hostname=reims-smoke hostname do sistema instalado
+#
+# Por que existe: nenhum pipeline testava uma instalação real. O bug de
+# instalação offline (apt no passo do bootloader, corrigido em 4c7cd7d) só
+# apareceu num notebook sem rede. O smoke test de CI precisa reproduzir esse
+# cenário — Calamares de verdade, disco vazio, SEM rede.
+#
+# Por que é seguro apesar de apagar um disco:
+#   - só ativa por fw_cfg (impossível numa máquina real, sem QEMU);
+#   - exige senha não padrão (nunca há usuário de CI com senha conhecida);
+#   - exige exatamente um disco, que seja o informado, e que esteja vazio —
+#     o Calamares não tem allowlist de dispositivo, então essa é a única forma
+#     de garantir que `erase` não apaga outro disco.
+#
+# Como o Calamares avança sem ninguém clicar:
+#   o Lubuntu 24.04 embarca Calamares 3.3.5, que NÃO tem `autoProceed`
+#   (chegou na 3.3.6). O que existe é a pré-seleção de partição
+#   (`initialPartitioningChoice: erase`), aplicada sozinha ao construir a
+#   página. Falta apenas um "Next". Em vez de X/xdotool, o Calamares roda com
+#   o plugin de plataforma VNC do Qt (headless, sem X) e o harness envia uma
+#   tecla Enter pelo protocolo RFB. `disable-cancel: true` impede que Enter
+#   cancele a instalação e `quit-at-end: true` faz o processo terminar com 0.
+#
+# O que este script garante no sistema instalado (só no modo de teste):
+#   - usuário/senha do smoke test;
+#   - console serial ligado no GRUB, para o verificador falar com o harness;
+#   - o unit `reims-install-verify`, que roda no PRIMEIRO boot do disco
+#     instalado (sem a ISO) e reporta GRUB/EFI/kernel/pacotes/binário Qt
+#     pelo console serial.
+# ==============================================================================
+set -euo pipefail
+
+RUN_DIR="/run/reims-autoinstall"
+MARKER_OK="REIMS-AUTOINSTALL-OK"
+MARKER_FAIL="REIMS-AUTOINSTALL-FAIL"
+CONSOLE="/dev/console"
+VNC_PORT="5901"
+
+mkdir -p "${RUN_DIR}"
+
+log() {
+    printf '[reims-autoinstall] %s\n' "$*" | tee -a "${RUN_DIR}/autoinstall.log" "${CONSOLE}" 2>/dev/null \
+        || printf '[reims-autoinstall] %s\n' "$*"
+}
+
+die() {
+    log "FALHA: $*"
+    printf '%s: %s\n' "${MARKER_FAIL}" "$*" | tee -a "${CONSOLE}" 2>/dev/null || true
+    sync
+    poweroff -f || true
+    exit 1
+}
+
+
+# --------------------------------------------------------------------------- #
+# Gatilho: SOMENTE fw_cfg (QEMU).
+# --------------------------------------------------------------------------- #
+# O modo apaga um disco inteiro sem confirmação. Aceitar também
+# `reims.autoinstall=1` na linha de comando do kernel deixava um usuário no
+# GRUB (tecla `e`) transformar uma ISO de produção num wipe automático, com
+# usuário/senha padrão. fw_cfg só existe em QEMU, então uma máquina real não
+# tem como ativá-lo.
+#
+# `reims.verify*` continua vindo da linha de comando do kernel instalado — mas
+# esse parâmetro só é escrito pelo próprio autoinstall, no sistema alvo, e o
+# verificador é read-only.
+fw_cfg_param() {
+    local node="/sys/firmware/qemu_fw_cfg/by_name/opt/reims/$1/raw"
+    [[ -r "${node}" ]] || return 0
+    tr -d '\0' < "${node}"
+}
+
+if [[ "$(fw_cfg_param autoinstall)" != "1" ]]; then
+    log "sem fw_cfg opt/reims/autoinstall=1 (não é a VM de CI); saindo sem instalar."
+    exit 0
+fi
+
+DISK="$(fw_cfg_param disk)"; DISK="${DISK:-/dev/vda}"
+USER_NAME="$(fw_cfg_param user)"; USER_NAME="${USER_NAME:-reims}"
+USER_PASS="$(fw_cfg_param password)"
+TARGET_HOSTNAME="$(fw_cfg_param hostname)"; TARGET_HOSTNAME="${TARGET_HOSTNAME:-reims-smoke}"
+
+log "instalação não assistida: disco=${DISK} usuário=${USER_NAME} host=${TARGET_HOSTNAME}"
+
+# --------------------------------------------------------------------------- #
+# Guardas de segurança (o particionamento é `erase`, sem confirmação)
+# --------------------------------------------------------------------------- #
+[[ -b "${DISK}" ]] || die "disco alvo ${DISK} não existe (devices: $(lsblk -dnpo NAME | tr '\n' ' '))"
+
+# 1. Senha obrigatória e nunca a padrão. Um disco de CI não tem valor, mas um
+#    notebook apagado por engano sim; e uma conta com sudo e senha conhecida é
+#    pior do que não instalar.
+[[ -n "${USER_PASS}" ]] || die "fw_cfg opt/reims/password ausente (senha obrigatória)"
+if [[ "${#USER_PASS}" -lt 8 ]]; then
+    die "senha do modo não assistido tem menos de 8 caracteres"
+fi
+# Comparação por substring e sem diferenciar maiúsculas: um `case` contra o
+# valor inteiro deixaria "PASSWORD" ou "reims-2024" passarem.
+if printf '%s' "${USER_PASS}" \
+        | grep -qiE 'reims|password|changeme|ubuntu|admin|1234|qwerty|letmein'; then
+    die "senha padrão ou derivada do produto recusada: use uma senha própria"
+fi
+
+# 2. Allowlist de dispositivos. O Calamares não aceita "use este disco": o
+#    seletor é preenchido com TODOS os discos e a opção `erase` apaga o que
+#    estiver selecionado. A única forma de garantir o alvo é exigir que exista
+#    exatamente um disco — e que seja o DISK informado.
+mapfile -t DISKS < <(lsblk -dnpo NAME,TYPE 2>/dev/null | awk '$2 == "disk" { print $1 }')
+[[ "${#DISKS[@]}" -eq 1 ]] \
+    || die "esperado exatamente 1 disco, encontrado(s) ${#DISKS[@]}: ${DISKS[*]:-nenhum}. Recusando apagar um disco arbitrário."
+[[ "${DISKS[0]}" == "${DISK}" ]] \
+    || die "o único disco é ${DISKS[0]}, mas opt/reims/disk pediu ${DISK}"
+
+# 3. Só apaga disco vazio. Protege contra rodar num computador com sistema
+#    instalado (que também tem exatamente um disco).
+# shellcheck disable=SC2013
+if findmnt -rno SOURCE,TARGET | awk '{print $1}' | grep -q "^${DISK}"; then
+    die "${DISK} tem partições montadas; recusando apagar"
+fi
+if lsblk -lnpo NAME,FSTYPE "${DISK}" 2>/dev/null | awk 'NR > 1 && $2 != "" { found=1 } END { exit !found }'; then
+    die "${DISK} já contém sistemas de arquivos; recusando apagar"
+fi
+
+[[ -f /etc/calamares/auto/settings-auto.conf ]] \
+    || die "/etc/calamares/auto/settings-auto.conf ausente no ISO"
+[[ -f /etc/calamares/auto/partition-auto.conf ]] \
+    || die "/etc/calamares/auto/partition-auto.conf ausente no ISO"
+
+# `calamares -c DIR` exige um diretório completo (settings + branding + modules).
+cp -a /etc/calamares/. "${RUN_DIR}/calamares/"
+cp -f "${RUN_DIR}/calamares/auto/settings-auto.conf" "${RUN_DIR}/calamares/settings.conf"
+cp -f "${RUN_DIR}/calamares/auto/partition-auto.conf" "${RUN_DIR}/calamares/modules/partition.conf"
+rm -rf "${RUN_DIR}/calamares/auto"
+
+# Headless: plugin VNC do Qt5 (já vem com o libqt5gui5), sem X nem WM. O
+# harness conecta em :5901 e manda Enter. Não mexer em
+# QT_QPA_PLATFORM_PLUGIN_PATH: o plugin está no caminho padrão do Qt e uma
+# variável vazia pode ser interpretada como "procure no diretório atual".
+export QT_QPA_PLATFORM="vnc:port=${VNC_PORT}"
+export DEBIAN_FRONTEND=noninteractive
+export LC_ALL=C.UTF-8
+
+collect_calamares_log() {
+    local src
+    for src in /root/.cache/calamares/session.log /home/*/.cache/calamares/session.log; do
+        [[ -f "${src}" ]] || continue
+        cp -f "${src}" "${RUN_DIR}/calamares-session.log" 2>/dev/null || true
+        log "---- últimas 60 linhas de ${src} ----"
+        { tail -n 60 "${src}" | tee -a "${CONSOLE}"; } 2>/dev/null || tail -n 60 "${src}"
+        return 0
+    done
+    log "nenhum session.log do Calamares encontrado"
+}
+
+log "iniciando Calamares (VNC :${VNC_PORT}, -c ${RUN_DIR}/calamares)"
+set +e
+calamares -d -c "${RUN_DIR}/calamares" >>"${RUN_DIR}/calamares-stdout.log" 2>&1
+CALAMARES_RC=$?
+set -e
+log "Calamares terminou com código ${CALAMARES_RC}"
+if [[ "${CALAMARES_RC}" -ne 0 ]]; then
+    collect_calamares_log
+    die "Calamares retornou ${CALAMARES_RC} (instalação não concluída)"
+fi
+
+# A raiz instalada é a maior partição ext4 do disco alvo.
+TARGET_ROOT="$(lsblk -lnpo NAME,FSTYPE,SIZE "${DISK}" 2>/dev/null \
+    | awk '$2 == "ext4" { print $3, $1 }' | sort -h | tail -n 1 | awk '{ print $2 }')"
+[[ -n "${TARGET_ROOT}" ]] || die "nenhuma partição ext4 encontrada em ${DISK} após a instalação"
+log "sistema instalado em ${TARGET_ROOT}"
+
+TARGET_MNT="$(mktemp -d)"
+cleanup_target() {
+    umount -R "${TARGET_MNT}" 2>/dev/null || true
+    rmdir "${TARGET_MNT}" 2>/dev/null || true
+}
+trap cleanup_target EXIT
+
+mount "${TARGET_ROOT}" "${TARGET_MNT}" || die "não foi possível montar ${TARGET_ROOT}"
+[[ -f "${TARGET_MNT}/etc/os-release" ]] || die "${TARGET_ROOT} não parece um sistema instalado"
+
+# O ESP é necessário para o verificador conferir grubx64.efi/BOOTX64.EFI.
+EFI_PART="$(lsblk -lnpo NAME,FSTYPE "${DISK}" 2>/dev/null | awk '$2 == "vfat" { print $1; exit }')"
+if [[ -n "${EFI_PART}" ]]; then
+    mkdir -p "${TARGET_MNT}/boot/efi"
+    mount "${EFI_PART}" "${TARGET_MNT}/boot/efi" || log "aviso: não foi possível montar ${EFI_PART}"
+fi
+
+for pseudo in dev dev/pts proc sys run; do
+    mkdir -p "${TARGET_MNT}/${pseudo}"
+    mount --bind "/${pseudo}" "${TARGET_MNT}/${pseudo}" 2>/dev/null || true
+done
+
+if ! chroot "${TARGET_MNT}" id "${USER_NAME}" >/dev/null 2>&1; then
+    chroot "${TARGET_MNT}" useradd -m -U -s /bin/bash \
+        -G sudo,adm,users "${USER_NAME}" || die "useradd falhou"
+fi
+printf '%s:%s\n' "${USER_NAME}" "${USER_PASS}" | chroot "${TARGET_MNT}" chpasswd \
+    || die "chpasswd falhou"
+printf '%s\n' "${TARGET_HOSTNAME}" > "${TARGET_MNT}/etc/hostname"
+sed -i "s/127\.0\.1\.1.*/127.0.1.1\t${TARGET_HOSTNAME}/" "${TARGET_MNT}/etc/hosts" 2>/dev/null || true
+
+# Console serial no GRUB do sistema instalado: sem isso o verificador não tem
+# como devolver o resultado para o harness (não há rede na VM).
+# Cada token é garantido separadamente: se o base já tiver console=ttyS0 (por
+# exemplo numa futura ISO), `reims.verify=1` ainda precisa ser adicionado.
+if [[ -f "${TARGET_MNT}/etc/default/grub" ]]; then
+    GRUB_DEFAULT_FILE="${TARGET_MNT}/etc/default/grub"
+    need_console=0
+    grep -q "console=ttyS0" "${GRUB_DEFAULT_FILE}" || need_console=1
+    grep -q "reims.verify=1" "${GRUB_DEFAULT_FILE}" || need_console=1
+    if [[ "${need_console}" -eq 1 ]]; then
+        extra=" console=ttyS0,115200 systemd.show_status=1"
+        grep -q "console=ttyS0" "${GRUB_DEFAULT_FILE}" && extra=" systemd.show_status=1"
+        grep -q "reims.verify=1" "${GRUB_DEFAULT_FILE}" || extra="${extra} reims.verify=1"
+        sed -i "s/^GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\1${extra}\"/" \
+            "${GRUB_DEFAULT_FILE}" || log "aviso: não foi possível editar GRUB_CMDLINE_LINUX_DEFAULT"
+    fi
+    chroot "${TARGET_MNT}" update-grub >/dev/null 2>&1 || log "aviso: update-grub falhou"
+fi
+
+# Instala e habilita o verificador do primeiro boot.
+install -D -m 0755 /etc/calamares/auto/reims-install-verify \
+    "${TARGET_MNT}/usr/local/sbin/reims-install-verify" 2>/dev/null \
+    || { cp -f /etc/calamares/auto/reims-install-verify "${TARGET_MNT}/usr/local/sbin/reims-install-verify"
+         chmod 0755 "${TARGET_MNT}/usr/local/sbin/reims-install-verify"; }
+cp -f /etc/calamares/auto/reims-install-verify.service \
+    "${TARGET_MNT}/etc/systemd/system/reims-install-verify.service"
+chroot "${TARGET_MNT}" systemctl enable reims-install-verify.service >/dev/null 2>&1 \
+    || ln -sf /etc/systemd/system/reims-install-verify.service \
+        "${TARGET_MNT}/etc/systemd/system/multi-user.target.wants/reims-install-verify.service"
+
+# Prova de instalação offline, usada pelo verificador. Só existe se o
+# unpackfs rodou de fato.
+printf 'REIMS_AUTOINSTALL=1\nREIMS_AUTOINSTALL_OFFLINE=1\n' > "${TARGET_MNT}/etc/reims-autoinstall"
+
+umount -R "${TARGET_MNT}" 2>/dev/null || true
+trap - EXIT
+rmdir "${TARGET_MNT}" 2>/dev/null || true
+
+log "instalação concluída"
+printf '%s\n' "${MARKER_OK}" | tee -a "${CONSOLE}" 2>/dev/null || true
+sync
+poweroff -f || true

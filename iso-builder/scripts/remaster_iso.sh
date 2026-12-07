@@ -279,6 +279,34 @@ if [[ -d "${ROOTFS}/etc/calamares/branding/lubuntu" ]]; then
     sed -i 's/bootloaderEntryName: .*/bootloaderEntryName: Reims Desktop/' "${ROOTFS}/etc/calamares/branding/lubuntu/branding.desc" || true
 fi
 
+# Modo NÃO ASSISTIDO (só CI/QA). Copia os arquivos e habilita o unit, mas o
+# script só age quando o hypervisor passa `opt/reims/autoinstall=1` por fw_cfg
+# (que só existe em QEMU) e quando as guardas passam: senha obrigatória não
+# padrão, exatamente um disco e disco vazio. Não há gatilho por parâmetro de
+# kernel, então uma máquina real não consegue ativar o modo pelo GRUB.
+echo "==> Instalando o modo não assistido (smoke test de instalação)..."
+AI_DIR="${REPO_ROOT}/iso-builder/live/autoinstall"
+if [[ -d "${AI_DIR}" ]]; then
+    install -d "${ROOTFS}/etc/calamares/auto" "${ROOTFS}/usr/local/sbin"
+    for f in settings-auto.conf partition-auto.conf; do
+        [[ -f "${AI_DIR}/${f}" ]] || { echo "ERRO: ${AI_DIR}/${f} ausente" >&2; exit 1; }
+        install -m 0644 "${AI_DIR}/${f}" "${ROOTFS}/etc/calamares/auto/${f}"
+    done
+    install -m 0755 "${AI_DIR}/reims-autoinstall.sh" "${ROOTFS}/usr/local/sbin/reims-autoinstall"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/usr/local/sbin/reims-install-verify"
+    # O autoinstall lê estes dois para copiar no sistema alvo.
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/etc/calamares/auto/reims-install-verify"
+    install -m 0644 "${AI_DIR}/reims-install-verify.service" \
+        "${ROOTFS}/etc/calamares/auto/reims-install-verify.service"
+    install -m 0644 "${AI_DIR}/reims-autoinstall.service" \
+        "${ROOTFS}/etc/systemd/system/reims-autoinstall.service"
+    ln -sf /etc/systemd/system/reims-autoinstall.service \
+        "${ROOTFS}/etc/systemd/system/multi-user.target.wants/reims-autoinstall.service"
+else
+    echo "ERRO: ${AI_DIR} ausente (modo não assistido não injetado)" >&2
+    exit 1
+fi
+
 # Configura atalho do instalador do Reims Desktop (substituindo o lubuntu-calamares.desktop para evitar duplicatas)
 mkdir -p "${ROOTFS}/usr/share/applications"
 cat << 'EOF' > "${ROOTFS}/usr/share/applications/lubuntu-calamares.desktop"
@@ -531,11 +559,11 @@ update-initramfs -c -k "${KERNEL_VER}" || update-initramfs -u || true
 echo "==> Atualizando configurações do GRUB no chroot..."
 command -v update-grub &>/dev/null && update-grub || true
 
-# 6b. GRUB EFI no rootfs: o instalador do Ubuntu baixava estes pacotes do pool do
-# CD, que o ISO remasterizado não tem; sem eles `grub-install --target=x86_64-efi`
-# falha com código 1 ("/usr/lib/grub/x86_64-efi/modinfo.sh" inexistente).
-echo "==> Instalando GRUB EFI e efibootmgr no rootfs (necessários ao instalador)..."
-apt-get install -y grub-efi-amd64-bin efibootmgr 2>/dev/null || true
+# 6b. GRUB EFI no rootfs: ver o bloco pós-chroot (logo após este heredoc). Um
+# `apt-get install` aqui não é suficiente porque o step 5 instala um kernel
+# mainline cujos headers dependem de libssl4 (inexistente no 24.04) e deixam o
+# dpkg quebrado, então o ISO saía sem /usr/lib/grub/x86_64-efi e a instalação
+# só terminava com internet.
 
 # 7. Configura servidor OpenSSH com suporte a senha e firewall UFW liberado
 echo "==> Configurando servidor SSH e liberação de LAN..."
@@ -564,6 +592,56 @@ EOF
 
 chmod +x "${ROOTFS}/tmp/customize.sh"
 chroot "${ROOTFS}" /bin/bash /tmp/customize.sh
+
+# 6c. GRUB EFI para o instalador. O Calamares roda `grub-install
+# --target=x86_64-efi` no sistema alvo, que precisa de /usr/lib/grub/x86_64-efi;
+# o Lubuntu instala isso do pool do CD, que este ISO remasterizado não tem.
+#
+# O `apt-get install` feito dentro do chroot não é confiável: o kernel mainline
+# do step 5 puxa headers que dependem de libssl4 (inexistente no 24.04) e deixam
+# o dpkg com dependências quebradas, então o apt aborta sem instalar nada. O ISO
+# era publicado sem os módulos e a instalação só terminava com internet.
+# Ordem: tentar o apt (consertando o dpkg antes), depois copiar do host de build
+# (o workflow instala grub-efi-amd64-bin nele justamente para isso).
+echo "==> Garantindo GRUB EFI no rootfs (instalação sem internet)..."
+if [[ ! -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
+    if chroot "${ROOTFS}" /bin/bash -c '
+        dpkg --configure -a >/dev/null 2>&1
+        apt-get -f install -y >/dev/null 2>&1
+        apt-get install -y --no-install-recommends grub-efi-amd64-bin efibootmgr >/dev/null 2>&1
+        [[ -d /usr/lib/grub/x86_64-efi ]]
+    '; then
+        echo "    GRUB EFI instalado via apt dentro do rootfs"
+    else
+        # Copia do host de build (o workflow instala grub-efi-amd64-bin nele).
+        # Mesma versão do grub2 do Ubuntu 24.04 usada pela base Lubuntu.
+        if [[ -d /usr/lib/grub/x86_64-efi ]]; then
+            mkdir -p "${ROOTFS}/usr/lib/grub"
+            rm -rf "${ROOTFS}/usr/lib/grub/x86_64-efi"
+            cp -a /usr/lib/grub/x86_64-efi "${ROOTFS}/usr/lib/grub/x86_64-efi"
+            for host_bin in grub-install grub-mkconfig efibootmgr; do
+                host_path="$(command -v "${host_bin}" 2>/dev/null || true)"
+                [[ -n "${host_path}" ]] || continue
+                mkdir -p "${ROOTFS}/usr/sbin"
+                cp -a "${host_path}" "${ROOTFS}/usr/sbin/${host_bin}"
+            done
+            echo "    GRUB EFI copiado do host de build"
+        fi
+    fi
+fi
+if [[ -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
+    echo "    ok: /usr/lib/grub/x86_64-efi presente no rootfs do ISO"
+else
+    # Fatal, não aviso: publicar assim é o bug do 0.4.0. Sem os módulos o
+    # grub-install do Calamares falha offline e a instalação só termina com
+    # internet (foi o que quebrou um notebook sem rede). O fail-fast aqui evita
+    # queimar a publicação inteira; o smoke test de instalação pega o caso em
+    # que os módulos existem mas o boot ainda falha.
+    echo "ERRO: /usr/lib/grub/x86_64-efi ausente no rootfs do ISO." >&2
+    echo "      A instalação offline de UEFI vai falhar. Instale" >&2
+    echo "      grub-efi-amd64-bin no host de build (o workflow já faz)." >&2
+    exit 1
+fi
 
 # Restaura resolv.conf original
 if [[ -f "${ROOTFS}/etc/resolv.conf.bak" ]]; then

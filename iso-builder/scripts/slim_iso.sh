@@ -93,6 +93,30 @@ for branding in "${ROOTFS}/etc/calamares/branding/reims" "${ROOTFS}/etc/calamare
     [[ -f "${branding}/show.qml" ]] || cp -f "${BRANDING_DIR}/show.qml" "${branding}/show.qml"
 done
 
+# Modo não assistido (CI/QA): re-garante os arquivos na ISO final. O remaster
+# já os injeta, mas o slim é quem remonta a imagem publicada — repetir aqui
+# custa ~10 KB e elimina a chance de a ISO publicada perder o smoke test.
+echo "==> Garantindo o modo não assistido (smoke test) na ISO final..."
+AI_DIR="${REPO_ROOT}/iso-builder/live/autoinstall"
+if [[ -d "${AI_DIR}" ]]; then
+    install -d "${ROOTFS}/etc/calamares/auto" "${ROOTFS}/usr/local/sbin"
+    for f in settings-auto.conf partition-auto.conf; do
+        [[ -f "${AI_DIR}/${f}" ]] || die "modo não assistido incompleto: ${AI_DIR}/${f} ausente"
+        install -m 0644 "${AI_DIR}/${f}" "${ROOTFS}/etc/calamares/auto/${f}"
+    done
+    install -m 0755 "${AI_DIR}/reims-autoinstall.sh" "${ROOTFS}/usr/local/sbin/reims-autoinstall"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/usr/local/sbin/reims-install-verify"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/etc/calamares/auto/reims-install-verify"
+    install -m 0644 "${AI_DIR}/reims-install-verify.service" \
+        "${ROOTFS}/etc/calamares/auto/reims-install-verify.service"
+    install -m 0644 "${AI_DIR}/reims-autoinstall.service" \
+        "${ROOTFS}/etc/systemd/system/reims-autoinstall.service"
+    ln -sf /etc/systemd/system/reims-autoinstall.service \
+        "${ROOTFS}/etc/systemd/system/multi-user.target.wants/reims-autoinstall.service"
+else
+    die "modo não assistido ausente: ${AI_DIR}"
+fi
+
 echo "==> Garantindo o kernel em /boot..."
 KERNEL_VER="$(ls -1 "${ROOTFS}/lib/modules" 2>/dev/null | sort -V | tail -n 1 || true)"
 if [[ -n "${KERNEL_VER}" && ! -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" && -f "${TREE}/casper/vmlinuz" ]]; then

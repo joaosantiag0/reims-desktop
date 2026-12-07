@@ -145,12 +145,34 @@ class TestNightlyChannelIsolation(unittest.TestCase):
 
 class TestStableReleaseGuard(unittest.TestCase):
 
-    def test_release_only_from_main_or_tags(self):
-        doc = _workflow("release.yml")
-        condition = doc["jobs"]["build-and-release"]["if"]
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = _workflow("release.yml")
+        cls.release_text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+
+    def test_release_is_gated_on_main_or_tags(self):
+        """A release só existe para main/tags; a checagem fica no job de gate.
+
+        O `if` saiu do job de build: o primeiro job agora é o gate de caminho
+        (verify-release-path), que carrega a condição. O contrato continua o
+        mesmo — nightly nunca publica estável.
+        """
+        condition = self.doc["jobs"]["verify-release-path"]["if"]
         self.assertIn("refs/heads/main", condition)
         self.assertIn("refs/tags/v", condition)
         self.assertNotIn("nightly", condition)
+
+    def test_build_job_depends_on_the_path_gate(self):
+        self.assertEqual(
+            self.doc["jobs"]["build-and-release"]["needs"], "verify-release-path"
+        )
+
+    def test_release_rejects_tags_outside_the_promotion_path(self):
+        """development -> nightly -> main -> tag, checado antes de artefatos."""
+        gate_job = self.doc["jobs"]["verify-release-path"]
+        runs = "\n".join(step.get("run", "") for step in gate_job["steps"])
+        self.assertIn("promotion_gate.py release", runs)
+        self.assertIn("smoke_validated_on_nightly", runs)
 
     def test_release_workflow_has_no_branch_push_trigger(self):
         push = _triggers(_workflow("release.yml")).get("push") or {}
@@ -169,8 +191,12 @@ class TestReadmeMatchesBranchModel(unittest.TestCase):
         self.assertIn("**`main`**", self.text)
         self.assertIn("**`nightly`**", self.text)
 
-    def test_readme_says_master_and_development_retired(self):
-        self.assertIn("`master` and `development` were retired", self.text)
+    def test_readme_says_master_retired_and_development_is_staging(self):
+        # `development` NÃO está aposentado: é o estágio de integração do fluxo
+        # feature/* -> development -> nightly -> main. Só `master` foi retirado.
+        self.assertIn("`master` is retired", self.text)
+        self.assertIn("`development` is a staging branch", self.text)
+        self.assertNotIn("`master` and `development` were retired", self.text)
 
     def test_readme_no_longer_tells_users_to_use_development(self):
         self.assertNotIn("--branch development", self.text)
