@@ -481,6 +481,36 @@ class SerialTail:
         return needle in self.text()
 
 
+def _tail(path: Path, lines: int = 25) -> str:
+    """Últimas linhas de um log, ou um aviso legível se ele não existir."""
+    if not path.exists():
+        return f"(sem log em {path})\n"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"(não foi possível ler {path}: {exc})\n"
+    # Descarta as sequências ANSI de limpar tela do OVMF, que dominam as
+    # primeiras linhas e escondem o conteúdo útil.
+    cleaned = _ANSI_RE.sub("", text)
+    tail = "\n".join(cleaned.splitlines()[-lines:]).strip()
+    return (tail + "\n") if tail else "(log vazio)\n"
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;=]*[A-Za-z]")
+
+
+def _fail_reason(path: Path) -> str:
+    """Extract the reason recorded right after the failure marker."""
+    if not path.exists():
+        return ""
+    text = _ANSI_RE.sub("", path.read_text(encoding="utf-8", errors="replace"))
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(MARKER_FAIL):
+            return stripped[len(MARKER_FAIL):].lstrip(": ").strip()
+    return ""
+
+
 def run_install_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
                       disk: Path, serial: Path) -> PhaseResult:
     cmd = build_install_cmd(opts, accel, code, nvars, disk, serial,
@@ -496,47 +526,66 @@ def run_install_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
 
     # O QEMU escreve o serial direto no arquivo (`-serial file:...`): não abrir
     # o mesmo caminho aqui, senão o modo "w" trunca o log do guest.
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT)
+    #
+    # stderr vai para um arquivo no workdir (antes era DEVNULL): um crash do
+    # QEMU — falha de KVM, OVMF corrompido, argumento inválido — só aparece lá,
+    # e sem isso o diagnóstico de um QEMU que morre cedo fica impossível.
+    qemu_stderr = serial.with_name("qemu-install-stderr.log")
+    with qemu_stderr.open("w", encoding="utf-8") as err_fh:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_fh)
 
-    try:
-        enters = 0
-        # O Calamares 3.3.5 não tem autoProceed: com locale/keyboard/partition
-        # no show sobram ~3 "Next" (mais o prompt de confirmação, se algum dia
-        # o prompt-install voltar a ser true). Enter no exec é ignorado e
-        # `disable-cancel` impede que ele cancele, então apertar demais é seguro.
-        max_enters = 12
-        next_enter = started + 120  # give the live session time to start.
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if tail.contains(MARKER_OK) or tail.contains(MARKER_FAIL):
-                break
-            now = time.monotonic()
-            if enters < max_enters and now >= next_enter:
-                if _press_return_with_retry(min(now + 60, deadline), log):
-                    enters += 1
-                    print(f"[smoke] Enter enviado ao Calamares ({enters}/{max_enters})",
-                          file=log, flush=True)
-                next_enter = now + 90
-            time.sleep(5)
-    finally:
-        _terminate(proc)
+        try:
+            enters = 0
+            # O Calamares 3.3.5 não tem autoProceed: com locale/keyboard/partition
+            # no show sobram ~3 "Next" (mais o prompt de confirmação, se algum dia
+            # o prompt-install voltar a ser true). Enter no exec é ignorado e
+            # `disable-cancel` impede que ele cancele, então apertar demais é seguro.
+            max_enters = 12
+            next_enter = started + 120  # give the live session time to start.
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if tail.contains(MARKER_OK) or tail.contains(MARKER_FAIL):
+                    break
+                now = time.monotonic()
+                if enters < max_enters and now >= next_enter:
+                    if _press_return_with_retry(min(now + 60, deadline), log):
+                        enters += 1
+                        print(f"[smoke] Enter enviado ao Calamares ({enters}/{max_enters})",
+                              file=log, flush=True)
+                    next_enter = now + 90
+                time.sleep(5)
+        finally:
+            _terminate(proc)
 
     elapsed = time.monotonic() - started
+    returncode = proc.returncode
 
     # Checagem final relê o arquivo inteiro: o marcador pode ter sido escrito e
     # o QEMU já ter desligado antes da última leitura incremental.
     if _serial_contains(serial, MARKER_FAIL):
+        reason = _fail_reason(serial) or "motivo não registrado"
         raise SmokeTestError(
-            f"a instalação falhou ({MARKER_FAIL}). Veja {serial}"
+            f"a instalação falhou: {reason} (veja {serial})"
         )
-    if not _serial_contains(serial, MARKER_OK):
+    if _serial_contains(serial, MARKER_OK):
+        return PhaseResult("install", returncode or 0, serial, elapsed)
+
+    # Sem marcador. A mensagem precisa dizer o que realmente aconteceu: um QEMU
+    # que sai sozinho em segundos não é "não terminou no prazo de 5400s" — foi
+    # exatamente essa confusão que atrasou o diagnóstico da segunda build
+    # nightly (a VM morreu aos 67s e o log dizia timeout de 5400s).
+    if elapsed < opts.install_timeout_s or returncode not in (0, None):
         raise SmokeTestError(
-            f"a instalação não terminou em {opts.install_timeout_s}s ({MARKER_OK} "
-            f"ausente). Veja {serial}"
+            f"o QEMU saiu cedo após {elapsed:.0f}s (código {returncode}), "
+            f"sem {MARKER_OK} nem {MARKER_FAIL} no serial. "
+            f"Últimas linhas do serial:\n{_tail(serial)}"
+            f"\nDiagnóstico extra: {serial}, {qemu_stderr}"
         )
-    return PhaseResult("install", proc.returncode or 0, serial, elapsed)
+    raise SmokeTestError(
+        f"a instalação não terminou em {opts.install_timeout_s}s ({MARKER_OK} "
+        f"ausente). Veja {serial}"
+    )
 
 
 def run_verify_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
@@ -549,20 +598,23 @@ def run_verify_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
     started = time.monotonic()
     deadline = started + opts.verify_timeout_s
     tail = SerialTail(serial)
-    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.STDOUT)
-    try:
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if tail.contains(VERIFY_SUMMARY_OK) or tail.contains(VERIFY_SUMMARY_FAIL):
-                break
-            time.sleep(5)
-    finally:
-        _terminate(proc)
+    qemu_stderr = serial.with_name("qemu-verify-stderr.log")
+    with qemu_stderr.open("w", encoding="utf-8") as err_fh:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_fh)
+        try:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                if tail.contains(VERIFY_SUMMARY_OK) or tail.contains(VERIFY_SUMMARY_FAIL):
+                    break
+                time.sleep(5)
+        finally:
+            _terminate(proc)
 
     elapsed = time.monotonic() - started
-    text = serial.read_text(encoding="utf-8", errors="replace") if serial.exists() else ""
+    text = _ANSI_RE.sub(
+        "", serial.read_text(encoding="utf-8", errors="replace")
+    ) if serial.exists() else ""
 
     if VERIFY_SUMMARY_FAIL in text:
         failures = [ln.strip() for ln in text.splitlines() if "REIMS-VERIFY FAIL" in ln]
@@ -572,10 +624,11 @@ def run_verify_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
             + f"\n(log completo: {serial})"
         )
     if VERIFY_SUMMARY_OK not in text:
-        tail = "\n".join(text.splitlines()[-40:])
         raise SmokeTestError(
             "o disco instalado não inicializou/verificou a tempo "
-            f"({opts.verify_timeout_s}s). Últimas linhas do serial:\n{tail}"
+            f"({opts.verify_timeout_s}s). Últimas linhas do serial:\n"
+            f"{_tail(serial, 40)}"
+            f"Diagnóstico extra: {serial}, {qemu_stderr}"
         )
     return PhaseResult("verify", proc.returncode or 0, serial, elapsed)
 
