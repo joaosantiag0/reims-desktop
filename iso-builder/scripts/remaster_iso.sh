@@ -279,10 +279,11 @@ if [[ -d "${ROOTFS}/etc/calamares/branding/lubuntu" ]]; then
     sed -i 's/bootloaderEntryName: .*/bootloaderEntryName: Reims Desktop/' "${ROOTFS}/etc/calamares/branding/lubuntu/branding.desc" || true
 fi
 
-# Modo NÃO ASSISTIDO (só CI/QA). Instala o script, os settings paralelos e o
-# unit. Nada é habilitado para o usuário final: a instalação normal (prompt +
-# Calamares assistido) não é afetada, e o script só age quando o kernel traz
-# `reims.autoinstall=1` ou o hypervisor passa `opt/reims/autoinstall` por fw_cfg.
+# Modo NÃO ASSISTIDO (só CI/QA). Copia os arquivos e habilita o unit, mas o
+# script só age quando o hypervisor passa `opt/reims/autoinstall=1` por fw_cfg
+# (que só existe em QEMU) e quando as guardas passam: senha obrigatória não
+# padrão, exatamente um disco e disco vazio. Não há gatilho por parâmetro de
+# kernel, então uma máquina real não consegue ativar o modo pelo GRUB.
 echo "==> Instalando o modo não assistido (smoke test de instalação)..."
 AI_DIR="${REPO_ROOT}/iso-builder/live/autoinstall"
 if [[ -d "${AI_DIR}" ]]; then

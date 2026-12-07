@@ -186,7 +186,7 @@ feature/*  ->  development  ->  nightly  ->  main  ->  tag v*  ->  release
 | `development` → `nightly` | `ci.yml` + `nightly.yml` | same, plus the nightly build (packages + pre-release) |
 | `nightly` → `main` | `promote.yml` | a recent successful **nightly** run **and** a recent successful **install smoke test** for the nightly HEAD |
 | tag `v*` | `release.yml` + `build-iso-lubuntu.yml` | the tag is an ancestor of `main`, its commit went through a successful nightly, and that nightly's ISO installed offline |
-| publish | `build-iso-lubuntu.yml` | `install-smoke` must pass before the ISO goes to the site or the Release |
+| publish | `build-iso-lubuntu.yml` | `install-smoke / install-smoke` must pass before the ISO goes to the site or the Release |
 
 PRs into `main` are only accepted from `nightly`; `promote.yml` fails any other
 source branch instead of silently skipping, so a skipped check can never be used

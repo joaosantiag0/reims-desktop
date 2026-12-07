@@ -181,6 +181,34 @@ class TestQemuCommandLines(unittest.TestCase):
         return smoke.build_boot_cmd(opts, "kvm", self.code, self.nvars,
                                     Path("/w/disk.qcow2"), Path("/w/s.log"))
 
+    def test_install_sends_the_generated_password_by_fw_cfg(self):
+        """Sem senha o guest recusa instalar (não há default)."""
+        opts = smoke.SmokeOptions(iso=Path("/iso.iso"), workdir=Path("/w"))
+        cmd = smoke.build_install_cmd(opts, "kvm", self.code, self.nvars,
+                                      Path("/w/disk.qcow2"), Path("/w/s.log"),
+                                      password="Sm0ke-abcdefghijk")
+        cfg = " ".join(cmd)
+        self.assertIn("name=opt/reims/password,string=Sm0ke-abcdefghijk", cfg)
+
+    def test_no_password_flag_when_none_is_given(self):
+        cmd = self._install()
+        self.assertNotIn("opt/reims/password", " ".join(cmd))
+
+    def test_generated_password_is_unique_and_not_product_prefixed(self):
+        import os as _os
+        a = smoke.smoke_password()
+        b = smoke.smoke_password()
+        self.assertNotEqual(a, b)
+        self.assertGreaterEqual(len(a), 8)
+        # O guarda do guest recusa qualquer senha contendo "reims".
+        self.assertNotIn("reims", a.lower())
+
+    def test_password_can_be_pinned_for_reproduction(self):
+        import os as _os
+        from unittest import mock as _mock
+        with _mock.patch.dict(_os.environ, {smoke.SMOKE_PASSWORD_ENV: "pinned-Secret-1"}):
+            self.assertEqual(smoke.smoke_password(), "pinned-Secret-1")
+
     def test_install_turns_on_the_unattended_mode_via_fw_cfg(self):
         """A ISO inicia pelo GRUB: não há como passar parâmetro de kernel."""
         cmd = self._install()

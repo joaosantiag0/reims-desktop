@@ -38,6 +38,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import struct
@@ -72,6 +73,11 @@ DEFAULT_SMP = 4
 VNC_HOST_PORT = 5901
 
 XK_RETURN = 0xFF0D
+
+# Senha do usuário de teste criado no sistema instalado. É gerada por execução
+# (não é um valor fixo no repositório) e enviada ao guest por fw_cfg: o script
+# de instalação recusa senha vazia ou padrão.
+SMOKE_PASSWORD_ENV = "REIMS_SMOKE_PASSWORD"
 
 
 class SmokeTestError(RuntimeError):
@@ -234,8 +240,25 @@ def _machine_args(accel: str) -> list[str]:
     return ["-machine", "q35,accel=tcg", "-cpu", "max", "-accel", "tcg,thread=multi"]
 
 
+def smoke_password() -> str:
+    """Password for the test account, generated per run.
+
+    The installer refuses an empty or well-known password and also rejects
+    anything containing product-derived words (including "reims"), so this must
+    never fall back to a constant and must not carry such a prefix. Set
+    ``REIMS_SMOKE_PASSWORD`` to reproduce a run with a fixed value.
+    """
+    explicit = os.environ.get(SMOKE_PASSWORD_ENV, "").strip()
+    if explicit:
+        return explicit
+    return "Sm0ke-" + secrets.token_urlsafe(18)
+
+
 def build_install_cmd(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
-                      disk: Path, serial: Path) -> list[str]:
+                      disk: Path, serial: Path, password: str = "") -> list[str]:
+    password_args: list[str] = []
+    if password:
+        password_args = ["-fw_cfg", f"name=opt/reims/password,string={password}"]
     return [
         opts.qemu,
         *_machine_args(accel),
@@ -243,13 +266,17 @@ def build_install_cmd(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
         "-smp", str(opts.smp),
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
         "-drive", f"if=pflash,format=raw,file={nvars}",
+        # Um único disco, para o modo não assistido poder exigir que o alvo do
+        # particionamento `erase` seja exatamente este.
         "-drive", f"file={disk},if=virtio,format=qcow2,cache=writeback",
         "-cdrom", str(opts.iso),
         # Liga o modo não assistido sem tocar no caminho de boot: a ISO inicia
         # pelo próprio GRUB, então não dá para acrescentar parâmetros de kernel
-        # pela linha do QEMU. O guest lê este fw_cfg.
+        # pela linha do QEMU. O guest lê estes valores de fw_cfg — e SOMENTE
+        # deles: não existe gatilho por parâmetro de kernel.
         "-fw_cfg", "name=opt/reims/autoinstall,string=1",
         "-fw_cfg", "name=opt/reims/disk,string=/dev/vda",
+        *password_args,
         # restrict=on: no outbound network at all. hostfwd still works, so the
         # harness can talk to the installer's VNC server over loopback.
         "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{VNC_HOST_PORT}-:{VNC_HOST_PORT}",
@@ -444,7 +471,8 @@ class SerialTail:
 
 def run_install_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
                       disk: Path, serial: Path) -> PhaseResult:
-    cmd = build_install_cmd(opts, accel, code, nvars, disk, serial)
+    cmd = build_install_cmd(opts, accel, code, nvars, disk, serial,
+                            password=smoke_password())
     if opts.dry_run:
         print(" ".join(cmd))
         return PhaseResult("install", 0, serial, 0.0)

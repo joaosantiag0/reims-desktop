@@ -2,21 +2,32 @@
 # ==============================================================================
 # Reims Desktop: instalação não assistida (CI / QA)
 #
-# Executado na sessão live do ISO quando o kernel recebe
-# `reims.autoinstall=1`. Sem esse parâmetro nada roda e a instalação normal
-# (prompt gráfico + Calamares assistido) fica exatamente como antes.
+# Executado na sessão live do ISO SOMENTE quando o hypervisor passa
+# `opt/reims/autoinstall=1` por QEMU fw_cfg. Sem esse canal nada roda e a
+# instalação normal (prompt gráfico + Calamares assistido) fica como era.
 #
-# Parâmetros do kernel:
-#   reims.autoinstall=1                     liga o modo não assistido
-#   reims.autoinstall.disk=/dev/vda         disco alvo (padrão: /dev/vda)
-#   reims.autoinstall.user=reims            usuário criado no sistema instalado
-#   reims.autoinstall.password=reims        senha desse usuário
-#   reims.autoinstall.hostname=reims-smoke  hostname do sistema instalado
+# Não existe gatilho por linha de comando do kernel: `reims.autoinstall=1`
+# podia ser digitado por qualquer usuário no GRUB (tecla `e`) e transformar
+# uma ISO de produção num wipe automático. fw_cfg só existe em QEMU.
+#
+# Parâmetros (todos por fw_cfg, `opt/reims/<nome>`):
+#   autoinstall=1        liga o modo não assistido (obrigatório)
+#   disk=/dev/vda        disco alvo; precisa ser o ÚNICO disco e estar vazio
+#   user=reims           usuário criado no sistema instalado
+#   password=<senha>     senha desse usuário (obrigatória, >= 8, não padrão)
+#   hostname=reims-smoke hostname do sistema instalado
 #
 # Por que existe: nenhum pipeline testava uma instalação real. O bug de
 # instalação offline (apt no passo do bootloader, corrigido em 4c7cd7d) só
 # apareceu num notebook sem rede. O smoke test de CI precisa reproduzir esse
 # cenário — Calamares de verdade, disco vazio, SEM rede.
+#
+# Por que é seguro apesar de apagar um disco:
+#   - só ativa por fw_cfg (impossível numa máquina real, sem QEMU);
+#   - exige senha não padrão (nunca há usuário de CI com senha conhecida);
+#   - exige exatamente um disco, que seja o informado, e que esteja vazio —
+#     o Calamares não tem allowlist de dispositivo, então essa é a única forma
+#     de garantir que `erase` não apaga outro disco.
 #
 # Como o Calamares avança sem ninguém clicar:
 #   o Lubuntu 24.04 embarca Calamares 3.3.5, que NÃO tem `autoProceed`
@@ -57,40 +68,76 @@ die() {
     exit 1
 }
 
-kernel_param() {
-    # Com sufixo vazio o padrão seria `reims.autoinstall.=` (ponto antes do `=`),
-    # que nunca casa com `reims.autoinstall=1`. Monta a chave à parte.
-    local key="reims.autoinstall"
-    [[ -n "${1:-}" ]] && key="${key}.$1"
-    tr ' ' '\n' < /proc/cmdline | sed -n "s/^${key}=//p" | tail -n 1
-}
 
-# Dois canais para ligar o modo de teste:
-#   1. `reims.autoinstall=1` no kernel (útil para depurar na mão);
-#   2. QEMU fw_cfg `opt/reims/autoinstall` (usado pelo smoke test de CI, porque
-#      a ISO inicia pelo próprio GRUB e não recebe parâmetros do hypervisor).
-# Uma máquina real não tem nenhum dos dois, então nada roda por acidente.
+# --------------------------------------------------------------------------- #
+# Gatilho: SOMENTE fw_cfg (QEMU).
+# --------------------------------------------------------------------------- #
+# O modo apaga um disco inteiro sem confirmação. Aceitar também
+# `reims.autoinstall=1` na linha de comando do kernel deixava um usuário no
+# GRUB (tecla `e`) transformar uma ISO de produção num wipe automático, com
+# usuário/senha padrão. fw_cfg só existe em QEMU, então uma máquina real não
+# tem como ativá-lo.
+#
+# `reims.verify*` continua vindo da linha de comando do kernel instalado — mas
+# esse parâmetro só é escrito pelo próprio autoinstall, no sistema alvo, e o
+# verificador é read-only.
 fw_cfg_param() {
     local node="/sys/firmware/qemu_fw_cfg/by_name/opt/reims/$1/raw"
     [[ -r "${node}" ]] || return 0
     tr -d '\0' < "${node}"
 }
 
-requested="$(kernel_param "")"
-[[ -n "${requested}" ]] || requested="$(fw_cfg_param autoinstall)"
-if [[ "${requested}" != "1" ]]; then
-    log "sem reims.autoinstall=1 (kernel ou fw_cfg); saindo sem instalar."
+if [[ "$(fw_cfg_param autoinstall)" != "1" ]]; then
+    log "sem fw_cfg opt/reims/autoinstall=1 (não é a VM de CI); saindo sem instalar."
     exit 0
 fi
 
-DISK="$(kernel_param disk)"; DISK="${DISK:-$(fw_cfg_param disk)}"; DISK="${DISK:-/dev/vda}"
-USER_NAME="$(kernel_param user)"; USER_NAME="${USER_NAME:-$(fw_cfg_param user)}"; USER_NAME="${USER_NAME:-reims}"
-USER_PASS="$(kernel_param password)"; USER_PASS="${USER_PASS:-$(fw_cfg_param password)}"; USER_PASS="${USER_PASS:-reims}"
-TARGET_HOSTNAME="$(kernel_param hostname)"; TARGET_HOSTNAME="${TARGET_HOSTNAME:-$(fw_cfg_param hostname)}"
-TARGET_HOSTNAME="${TARGET_HOSTNAME:-reims-smoke}"
+DISK="$(fw_cfg_param disk)"; DISK="${DISK:-/dev/vda}"
+USER_NAME="$(fw_cfg_param user)"; USER_NAME="${USER_NAME:-reims}"
+USER_PASS="$(fw_cfg_param password)"
+TARGET_HOSTNAME="$(fw_cfg_param hostname)"; TARGET_HOSTNAME="${TARGET_HOSTNAME:-reims-smoke}"
 
 log "instalação não assistida: disco=${DISK} usuário=${USER_NAME} host=${TARGET_HOSTNAME}"
+
+# --------------------------------------------------------------------------- #
+# Guardas de segurança (o particionamento é `erase`, sem confirmação)
+# --------------------------------------------------------------------------- #
 [[ -b "${DISK}" ]] || die "disco alvo ${DISK} não existe (devices: $(lsblk -dnpo NAME | tr '\n' ' '))"
+
+# 1. Senha obrigatória e nunca a padrão. Um disco de CI não tem valor, mas um
+#    notebook apagado por engano sim; e uma conta com sudo e senha conhecida é
+#    pior do que não instalar.
+[[ -n "${USER_PASS}" ]] || die "fw_cfg opt/reims/password ausente (senha obrigatória)"
+if [[ "${#USER_PASS}" -lt 8 ]]; then
+    die "senha do modo não assistido tem menos de 8 caracteres"
+fi
+# Comparação por substring e sem diferenciar maiúsculas: um `case` contra o
+# valor inteiro deixaria "PASSWORD" ou "reims-2024" passarem.
+if printf '%s' "${USER_PASS}" \
+        | grep -qiE 'reims|password|changeme|ubuntu|admin|1234|qwerty|letmein'; then
+    die "senha padrão ou derivada do produto recusada: use uma senha própria"
+fi
+
+# 2. Allowlist de dispositivos. O Calamares não aceita "use este disco": o
+#    seletor é preenchido com TODOS os discos e a opção `erase` apaga o que
+#    estiver selecionado. A única forma de garantir o alvo é exigir que exista
+#    exatamente um disco — e que seja o DISK informado.
+mapfile -t DISKS < <(lsblk -dnpo NAME,TYPE 2>/dev/null | awk '$2 == "disk" { print $1 }')
+[[ "${#DISKS[@]}" -eq 1 ]] \
+    || die "esperado exatamente 1 disco, encontrado(s) ${#DISKS[@]}: ${DISKS[*]:-nenhum}. Recusando apagar um disco arbitrário."
+[[ "${DISKS[0]}" == "${DISK}" ]] \
+    || die "o único disco é ${DISKS[0]}, mas opt/reims/disk pediu ${DISK}"
+
+# 3. Só apaga disco vazio. Protege contra rodar num computador com sistema
+#    instalado (que também tem exatamente um disco).
+# shellcheck disable=SC2013
+if findmnt -rno SOURCE,TARGET | awk '{print $1}' | grep -q "^${DISK}"; then
+    die "${DISK} tem partições montadas; recusando apagar"
+fi
+if lsblk -lnpo NAME,FSTYPE "${DISK}" 2>/dev/null | awk 'NR > 1 && $2 != "" { found=1 } END { exit !found }'; then
+    die "${DISK} já contém sistemas de arquivos; recusando apagar"
+fi
+
 [[ -f /etc/calamares/auto/settings-auto.conf ]] \
     || die "/etc/calamares/auto/settings-auto.conf ausente no ISO"
 [[ -f /etc/calamares/auto/partition-auto.conf ]] \

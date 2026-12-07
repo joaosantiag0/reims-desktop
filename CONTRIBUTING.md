@@ -86,7 +86,11 @@ test drives it with:
   on the first boot of the installed disk, prints `REIMS-VERIFY ...` lines on the
   serial console and powers the VM off.
 
-Nothing in that path is copied into `reims-*.deb` or enabled in production.
+Nothing in that path is shipped in `reims-*.deb`, and it is **not activated in a
+normal installation**: the unit exists in the live ISO but the script exits in
+under a second unless QEMU passes `opt/reims/autoinstall=1` through `fw_cfg`,
+which a real machine cannot do. The files are present on the ISO (they have to
+be, that is how the test installs it) — "present" is not "enabled".
 
 ## Local checks before pushing
 
@@ -115,10 +119,12 @@ These settings are repository state, not files. They must be configured in
 
 1. **Branch ruleset for `main`**
    - Require a pull request before merging; **block direct pushes**.
-   - Required approvals: at least 1 (or 0 for solo maintenance).
+   - Required approvals: **0** (solo maintainer; the gates below are automated).
    - Required status checks: `test-and-package`, `verify-promotion`,
-     `verify-release-path` (the last one only matters for tag pushes, but
-     listing it is harmless).
+     `install-smoke`.
+     Do **not** require `verify-release-path` here: it only runs on a `v*` tag
+     push or a manual dispatch, so requiring it on `main` would make every PR
+     wait for a check that never runs there.
    - Require branches to be up to date before merging.
    - Restrict *who can push* (bypass list) to the release maintainer.
 2. **Branch ruleset for `nightly`**
@@ -128,9 +134,14 @@ These settings are repository state, not files. They must be configured in
 3. **Tag ruleset for `v*`**
    - Restrict tag creation and deletion to maintainers. This is what stops a tag
      from being cut outside `main` even if `release.yml` is edited later.
-4. **Required workflow / check for the rulesets**
-   - Add `install-smoke` and `verify-promotion` as required checks on `main` once
-     they have run at least once (GitHub only offers checks it has seen).
+4. **Required check names are prefixed when the job lives in a reusable workflow**
+   - `install-smoke` is a job inside `test-install.yml`, which is called with
+     `uses:` from `build-iso-lubuntu.yml`. GitHub reports such a job as
+     `<caller job> / <called job>` — for the required check that means entering
+     **`install-smoke / install-smoke`**. Adding the bare `install-smoke` will
+     leave the requirement pending forever.
+   - Checks only appear in the picker after they have run at least once, so
+     trigger one ISO build before adding them.
 5. **Actions permissions**
    - Settings → Actions → General: allow GitHub Actions to create and approve
      pull requests is **not** required; keep the default `GITHUB_TOKEN` read-only

@@ -54,17 +54,59 @@ class TestAutoinstallOnlyRunsWhenAsked(unittest.TestCase):
         cls.script = _read("reims-autoinstall.sh")
         cls.unit = _read("reims-autoinstall.service")
 
-    def test_script_requires_an_explicit_opt_in(self):
-        # Dois canais: kernel (debug manual) e fw_cfg (CI). Sem nenhum, sai.
-        self.assertIn('kernel_param "")', self.script)
-        self.assertIn("fw_cfg_param autoinstall", self.script)
-        self.assertIn('!= "1"', self.script)
+    def test_trigger_is_fw_cfg_only(self):
+        """Sem gatilho por parâmetro de kernel.
 
-    def test_script_exits_early_without_the_parameter(self):
-        guard = self.script.split('if [[ "${requested}" != "1" ]]; then', 1)
-        self.assertEqual(len(guard), 2, "guarda do parâmetro ausente")
+        `reims.autoinstall=1` na linha de comando podia ser digitado por
+        qualquer usuário no GRUB (tecla `e`), transformando uma ISO de produção
+        num wipe automático com senha padrão. fw_cfg só existe em QEMU.
+        """
+        self.assertIn("fw_cfg_param autoinstall", self.script)
+        self.assertNotIn("/proc/cmdline", self.script)
+        self.assertNotIn("kernel_param", self.script)
+
+    def test_script_exits_when_fw_cfg_is_absent(self):
+        guard = self.script.split('if [[ "$(fw_cfg_param autoinstall)" != "1" ]]; then', 1)
+        self.assertEqual(len(guard), 2, "guarda do gatilho ausente")
         early_exit = guard[1].split("exit 0", 1)[0]
-        self.assertIn("sem reims.autoinstall=1", early_exit)
+        self.assertIn("saindo sem instalar", early_exit)
+
+    def test_password_is_mandatory_and_never_defaulted(self):
+        self.assertIn('USER_PASS="$(fw_cfg_param password)"', self.script)
+        # Sem fallback para uma senha conhecida.
+        self.assertNotIn("USER_PASS:-reims", self.script)
+        self.assertIn("senha obrigatória", self.script)
+        self.assertIn("menos de 8 caracteres", self.script)
+        self.assertIn("senha padrão ou derivada do produto", self.script)
+
+    def test_refuses_to_pick_an_arbitrary_disk(self):
+        """`erase` apaga o disco selecionado e o Calamares não tem allowlist.
+
+        A única garantia possível é exigir exatamente um disco, que seja o
+        informado, e que esteja vazio.
+        """
+        self.assertIn('[[ "${#DISKS[@]}" -eq 1 ]]', self.script)
+        self.assertIn('"${DISKS[0]}" == "${DISK}"', self.script)
+
+    def test_refuses_a_disk_that_already_has_data(self):
+        self.assertIn("tem partições montadas", self.script)
+        self.assertIn("já contém sistemas de arquivos", self.script)
+
+    def test_unit_is_enabled_but_self_gating(self):
+        # O unit é habilitado, mas o gate real é o script (fw_cfg + guardas).
+        self.assertIn("WantedBy=multi-user.target", self.unit)
+        directives = [
+            ln for ln in self.unit.splitlines()
+            if ln.strip() and not ln.lstrip().startswith(("#", ";"))
+        ]
+        self.assertFalse(
+            any(ln.startswith("ConditionKernelCommandLine") for ln in directives),
+            "o gate precisa ser o script: o CI liga por fw_cfg, não pelo kernel",
+        )
+
+    def test_disk_defaults_to_the_virtio_device(self):
+        self.assertIn('/dev/vda', self.script)
+
 
     def test_units_do_not_create_ordering_cycles(self):
         """`After=multi-user.target` + `WantedBy=multi-user.target` é um ciclo.
@@ -88,22 +130,6 @@ class TestAutoinstallOnlyRunsWhenAsked(unittest.TestCase):
         unit = _read("reims-install-verify.service")
         self.assertIn("Before=multi-user.target", unit)
         self.assertIn("ConditionKernelCommandLine=reims.verify=1", unit)
-
-    def test_autoinstall_unit_is_enabled_but_self_gating(self):
-        # Não há ConditionKernelCommandLine porque o CI liga por fw_cfg; o gate
-        # é o script (sai em <1s). O unit só é habilitado no live CD.
-        self.assertIn("WantedBy=multi-user.target", self.unit)
-        directives = [
-            ln for ln in self.unit.splitlines()
-            if ln.strip() and not ln.lstrip().startswith(("#", ";"))
-        ]
-        self.assertFalse(
-            any(ln.startswith("ConditionKernelCommandLine") for ln in directives),
-            "o gate precisa ser o script: o CI liga por fw_cfg, não pelo kernel",
-        )
-
-    def test_disk_defaults_to_the_virtio_device(self):
-        self.assertIn('/dev/vda', self.script)
 
 
 class TestCalamaresAutoSettings(unittest.TestCase):

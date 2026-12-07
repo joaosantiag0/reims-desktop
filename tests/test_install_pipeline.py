@@ -186,6 +186,39 @@ class TestPromotionWorkflow(unittest.TestCase):
         self.assertIn("feature/* -> development -> nightly -> main", runs)
 
 
+class TestContributingManualSteps(unittest.TestCase):
+    """A lista de passos manuais precisa continuar correta.
+
+    Duas armadilhas já apareceram aqui e ambas quebrariam a proteção da branch
+    sem sintoma visível: exigir `verify-release-path` em PRs (ele só roda em
+    tag) e exigir `install-smoke` sem o prefixo do workflow reutilizável.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
+
+    def test_lists_the_three_required_checks(self):
+        for check in ("test-and-package", "verify-promotion", "install-smoke"):
+            self.assertIn(check, self.text)
+
+    def test_does_not_require_the_tag_only_gate_on_main(self):
+        self.assertIn("Do **not** require `verify-release-path` here", self.text)
+
+    def test_documents_the_reusable_workflow_check_prefix(self):
+        self.assertIn("install-smoke / install-smoke", self.text)
+        self.assertIn("<caller job> / <called job>", self.text)
+
+    def test_approvals_are_zero_for_a_solo_maintainer(self):
+        self.assertIn("Required approvals: **0**", self.text)
+
+    def test_describes_the_iso_files_as_present_but_not_activated(self):
+        # A frase antiga dizia "not enabled in production", que é falsa para a
+        # ISO: os arquivos vão para a imagem. O que vale é "not activated".
+        self.assertNotIn("Nothing in that path is copied into", self.text)
+        self.assertIn("not activated in a\nnormal installation", self.text)
+
+
 class TestReleaseGateWiring(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
