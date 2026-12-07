@@ -194,11 +194,40 @@ fi
 [[ -f /etc/calamares/auto/partition-auto.conf ]] \
     || die "/etc/calamares/auto/partition-auto.conf ausente no ISO"
 
-# `calamares -c DIR` exige um diretório completo (settings + branding + modules).
+# `calamares -c DIR` lê settings/branding/modules de DIR (não de /etc/calamares):
+# copia a árvore inteira e troca o settings.conf e o partition.conf pelos do
+# modo não assistido.
 cp -a /etc/calamares/. "${RUN_DIR}/calamares/"
 cp -f "${RUN_DIR}/calamares/auto/settings-auto.conf" "${RUN_DIR}/calamares/settings.conf"
 cp -f "${RUN_DIR}/calamares/auto/partition-auto.conf" "${RUN_DIR}/calamares/modules/partition.conf"
 rm -rf "${RUN_DIR}/calamares/auto"
+
+# `calamares -c DIR` substitui o app-data dir inteiro (Calamares::setAppDataDir),
+# então settings, branding, modules E qml passam a ser procurados em DIR. O QML
+# NÃO está em /etc/calamares (é conteúdo do pacote, /usr/share/calamares/qml):
+# sem ele o Calamares 3.3.5 sai com EXIT_FAILURE em initQmlModulesDir()
+# ("Cowardly refusing to continue startup without a QML directory.") — foi
+# exatamente o `Calamares terminou com código 1` em ~1s da build de 2026-12-07.
+QML_DIR=""
+QML_CANDIDATES="${REIMS_QML_CANDIDATES:-/usr/share/calamares/qml /usr/lib/x86_64-linux-gnu/calamares/qml /usr/lib/calamares/qml}"
+# `$QML_CANDIDATES` fica sem aspas de propósito: é uma lista separada por espaço.
+# shellcheck disable=SC2086
+for candidate in ${QML_CANDIDATES}; do
+    if [[ -d "${candidate}" ]]; then
+        QML_DIR="${candidate}"
+        break
+    fi
+done
+[[ -n "${QML_DIR}" ]] \
+    || die "diretório QML do Calamares ausente (esperado /usr/share/calamares/qml): a ISO não consegue iniciar o instalador"
+mkdir -p "${RUN_DIR}/calamares"
+ln -sfn "${QML_DIR}" "${RUN_DIR}/calamares/qml"
+# branding também é obrigatório (initBranding() sai com EXIT_FAILURE também) e o
+# settings auto usa `branding: reims`: falhe aqui, com motivo, em vez de deixar
+# o Calamares morrer com um "código 1" sem contexto.
+[[ -f "${RUN_DIR}/calamares/branding/reims/branding.desc" ]] \
+    || die "branding 'reims' ausente em /etc/calamares/branding/reims (settings auto aponta para ele)"
+log "calamares: settings + branding + modules de /etc/calamares, QML de ${QML_DIR}"
 
 # Headless: plugin VNC do Qt5 (já vem com o libqt5gui5), sem X nem WM. O
 # harness conecta em :5901 e manda Enter. Não mexer em
@@ -207,16 +236,34 @@ rm -rf "${RUN_DIR}/calamares/auto"
 export QT_QPA_PLATFORM="vnc:port=${VNC_PORT}"
 export DEBIAN_FRONTEND=noninteractive
 export LC_ALL=C.UTF-8
+# O Calamares grava o session.log em QStandardPaths::CacheLocation. Como unit de
+# sistema, nem HOME nem XDG_CACHE_HOME existem, e o arquivo ia para um caminho
+# imprevisível: a coleta de falha dizia "nenhum session.log encontrado" e o
+# motivo real se perdia. Fixar os dois deixa o log em /root/.cache/calamares/.
+export HOME=/root
+export XDG_CACHE_HOME=/root/.cache
+mkdir -p "${XDG_CACHE_HOME}"
+
+emit_tail() {
+    local path="$1" label="$2" lines="${3:-60}"
+    [[ -f "${path}" ]] || return 0
+    log "---- últimas ${lines} linhas de ${label} ----"
+    while IFS= read -r calamares_line; do
+        emit "    ${calamares_line}"
+    done < <(tail -n "${lines}" "${path}")
+}
 
 collect_calamares_log() {
     local src
-    for src in /root/.cache/calamares/session.log /home/*/.cache/calamares/session.log; do
+    # stdout/stderr do processo primeiro: ele existe mesmo quando o Calamares
+    # morre antes de abrir o session.log (argumento inválido, plugin Qt ausente).
+    emit_tail "${RUN_DIR}/calamares-stdout.log" "${RUN_DIR}/calamares-stdout.log"
+    for src in "${XDG_CACHE_HOME}/calamares/session.log" \
+               /root/.cache/calamares/session.log \
+               /home/*/.cache/calamares/session.log; do
         [[ -f "${src}" ]] || continue
         cp -f "${src}" "${RUN_DIR}/calamares-session.log" 2>/dev/null || true
-        log "---- últimas 60 linhas de ${src} ----"
-        while IFS= read -r calamares_line; do
-            emit "    ${calamares_line}"
-        done < <(tail -n 60 "${src}")
+        emit_tail "${src}" "${src}"
         return 0
     done
     log "nenhum session.log do Calamares encontrado"
