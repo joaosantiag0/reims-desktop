@@ -669,22 +669,45 @@ if [[ -n "${KERNEL_VER}" && ! -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" && -f "$
     cp -f "${STAGE_DIR}/iso/casper/vmlinuz" "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}"
 fi
 
-# Sincroniza initrd e vmlinuz se um novo kernel/initrd real tiver sido gerado no chroot
-for candidate in "${ROOTFS}/boot/initrd.img-"*; do
-    if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
-        echo "==> Sincronizando novo initrd (${candidate}) com casper/initrd..."
-        cp -v "${candidate}" "${STAGE_DIR}/iso/casper/initrd"
-        break
+# Sincroniza initrd e vmlinuz se um novo kernel/initrd real tiver sido gerado no chroot.
+#
+# O glob é LEXICOGRÁFICO, então com mais de um kernel ele pegava o "primeiro" e
+# não o mais novo: na build de 2026-12-07 o rootfs tinha 7.0.0-44 e 7.3.7-070307,
+# e o casper/vmlinuz publicado saiu como 7.0.0-44 — enquanto o initrd e os
+# módulos eram do 7.3.7 que o reims-install-kernel instalou. Kernel e módulos
+# incompatíveis quebram o casper sem produzir nenhuma mensagem no console.
+# Escolhe explicitamente a maior versão (sort -V), que é a que o chroot acabou
+# de instalar.
+KERNEL_VER="$(ls -1 "${ROOTFS}/lib/modules" 2>/dev/null | sort -V | tail -n 1 || true)"
+if [[ -n "${KERNEL_VER}" \
+      && -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" \
+      && ! -L "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" ]]; then
+    echo "==> Sincronizando vmlinuz-${KERNEL_VER} com casper/vmlinuz..."
+    cp -v "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" "${STAGE_DIR}/iso/casper/vmlinuz"
+    if [[ -f "${ROOTFS}/boot/initrd.img-${KERNEL_VER}" \
+          && ! -L "${ROOTFS}/boot/initrd.img-${KERNEL_VER}" ]]; then
+        echo "==> Sincronizando initrd.img-${KERNEL_VER} com casper/initrd..."
+        cp -v "${ROOTFS}/boot/initrd.img-${KERNEL_VER}" "${STAGE_DIR}/iso/casper/initrd"
     fi
-done
-
-for candidate in "${ROOTFS}/boot/vmlinuz-"*; do
-    if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
-        echo "==> Sincronizando novo vmlinuz (${candidate}) com casper/vmlinuz..."
-        cp -v "${candidate}" "${STAGE_DIR}/iso/casper/vmlinuz"
-        break
-    fi
-done
+else
+    # Fallback: nenhuma versão casada com /lib/modules — mantém o comportamento
+    # antigo, mas avisando, para não publicar um casper silenciosamente errado.
+    echo "AVISO: kernel casado com /lib/modules não encontrado; usando o glob antigo." >&2
+    for candidate in "${ROOTFS}/boot/initrd.img-"*; do
+        if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
+            echo "==> Sincronizando novo initrd (${candidate}) com casper/initrd..."
+            cp -v "${candidate}" "${STAGE_DIR}/iso/casper/initrd"
+            break
+        fi
+    done
+    for candidate in "${ROOTFS}/boot/vmlinuz-"*; do
+        if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
+            echo "==> Sincronizando novo vmlinuz (${candidate}) com casper/vmlinuz..."
+            cp -v "${candidate}" "${STAGE_DIR}/iso/casper/vmlinuz"
+            break
+        fi
+    done
+fi
 
 # Desmonta chroot de forma limpa
 trap - EXIT INT TERM

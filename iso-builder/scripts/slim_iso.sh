@@ -136,10 +136,28 @@ rm -rf "${ROOTFS}"/var/lib/snapd/snaps/* "${ROOTFS}"/var/lib/snapd/cache/* \
 find "${ROOTFS}/usr/share/locale" -mindepth 1 -maxdepth 1 \
      ! -name 'pt*' ! -name 'en*' ! -name 'es*' -exec rm -rf {} + 2>/dev/null || true
 
-echo "==> GRUB: boot=casper + marcador..."
+echo "==> GRUB: boot=casper, serial e marcador..."
+# A ORDEM importa e já foi corrigida uma vez: o kernel dá /dev/console ao
+# ÚLTIMO `console=`, não ao primeiro. Com `console=tty0 console=ttyS0` o
+# /dev/console virava o serial, e a sessão live normal (getty, mensagens na
+# tela) mudava de canal — justamente o que não pode acontecer. Com o serial
+# PRIMEIRO e `tty0` por ÚLTIMO, /dev/console continua sendo o VGA e o serial
+# recebe uma cópia do log do kernel de qualquer forma (verificado: ~458 linhas
+# de boot chegam ao `-serial file:...`).
+#
+# O serial é o único canal que o harness de CI enxerga: com ele, um panic ou
+# uma falha do casper antes do userspace aparece no log de CI em vez de deixar
+# só a saída do OVMF — exatamente o que cegou a segunda build nightly.
+SERIAL_CONSOLE="console=ttyS0,115200 console=tty0"
 for cfg in "${TREE}/boot/grub/grub.cfg" "${TREE}/boot/grub/loopback.cfg"; do
     [[ -f "${cfg}" ]] || continue
-    sed -i -E 's#(linux[[:space:]]+/casper/vmlinuz)([[:space:]]+)#\1 boot=casper\2#' "${cfg}"
+    # Um token por vez, cada um só se faltar: reaplicar é seguro e nunca duplica.
+    if ! grep -q "boot=casper" "${cfg}"; then
+        sed -i -E 's#(linux[[:space:]]+/casper/vmlinuz)([[:space:]]+)#\1 boot=casper\2#' "${cfg}"
+    fi
+    if ! grep -q "console=ttyS0" "${cfg}"; then
+        sed -i -E "s#^(.*linux[[:space:]]+/casper/vmlinuz)#\1 ${SERIAL_CONSOLE}#" "${cfg}"
+    fi
 done
 mkdir -p "${TREE}/.disk"
 printf 'reims-iso:lubuntu-remaster\n' > "${TREE}/.disk/reims-iso.marker"

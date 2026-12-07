@@ -55,14 +55,49 @@ VNC_PORT="5901"
 
 mkdir -p "${RUN_DIR}"
 
-log() {
-    printf '[reims-autoinstall] %s\n' "$*" | tee -a "${RUN_DIR}/autoinstall.log" "${CONSOLE}" 2>/dev/null \
-        || printf '[reims-autoinstall] %s\n' "$*"
+# --------------------------------------------------------------------------- #
+# Saída: console gráfico + SERIAL, sempre.
+# --------------------------------------------------------------------------- #
+# Na sessão live, /dev/console é o console VGA do GRUB. O harness de CI só lê o
+# log serial do QEMU (-serial file:...), então escrever apenas em /dev/console
+# deixava o harness cego: nem REIMS-AUTOINSTALL-OK nem FAIL chegavam ao arquivo.
+# Foi exatamente isso na segunda build nightly — a VM saiu aos 67s e o log
+# serial tinha só a saída do OVMF, sem uma pista sequer do motivo.
+#
+# A saída serial é uma ADIÇÃO: /dev/console continua recebendo tudo, para a
+# sessão live normal (usuário na tela) não mudar em nada.
+SERIAL=""
+for candidate in /dev/ttyS0 /dev/ttyS1; do
+    if [[ -w "${candidate}" ]]; then
+        SERIAL="${candidate}"
+        break
+    fi
+done
+
+# Sinks de log: arquivo sempre; console e serial quando existirem/forem
+# graváveis. Redirecionar por sink (em vez de tee) evita que um device ausente
+# derrube o script sob `set -e`.
+SINKS=("${RUN_DIR}/autoinstall.log")
+[[ -w "${CONSOLE}" ]] && SINKS+=("${CONSOLE}")
+[[ -n "${SERIAL}" ]] && SINKS+=("${SERIAL}")
+
+# Escreve uma linha em todos os sinks, e também no stdout (vai para o journal,
+# que o unit manda para journal+console).
+emit() {
+    printf '%s\n' "$*"
+    local sink
+    for sink in "${SINKS[@]}"; do
+        printf '%s\n' "$*" >>"${sink}" 2>/dev/null || true
+    done
 }
 
+log() { emit "[reims-autoinstall] $*"; }
+
 die() {
+    # O motivo precisa estar no serial ANTES do poweroff -f: depois do desligue
+    # não há mais como ler nada. sync garante que o dado saia do buffer.
     log "FALHA: $*"
-    printf '%s: %s\n' "${MARKER_FAIL}" "$*" | tee -a "${CONSOLE}" 2>/dev/null || true
+    emit "${MARKER_FAIL}: $*"
     sync
     poweroff -f || true
     exit 1
@@ -122,7 +157,23 @@ fi
 #    seletor é preenchido com TODOS os discos e a opção `erase` apaga o que
 #    estiver selecionado. A única forma de garantir o alvo é exigir que exista
 #    exatamente um disco — e que seja o DISK informado.
-mapfile -t DISKS < <(lsblk -dnpo NAME,TYPE 2>/dev/null | awk '$2 == "disk" { print $1 }')
+#
+#    `lsblk` classifica como TYPE "disk" todo bloco sem `device/type` no sysfs
+#    (é o default do util-linux), então zram/ram/nbd também saem como "disk"
+#    mesmo não sendo armazenamento. No live do Lubuntu o zram-config.service
+#    roda no boot e cria /dev/zram0; sem excluir esses nomes o guard contava
+#    "encontrado(s) 2: /dev/zram0 /dev/vda" e recusava instalar — foi a causa
+#    exata da segunda build nightly. Eles são dispositivos de RAM/rede em
+#    memória e nunca aparecem no seletor do Calamares; todo disco real
+#    (sd*, vd*, nvme*, hd*, xvd*, mmcblk*) continua contando, então a garantia
+#    de "um único disco" não afrouxa.
+block_disks() {
+    lsblk -dnpo NAME,TYPE 2>/dev/null \
+        | awk '$2 == "disk" { print $1 }' \
+        | grep -vE '/dev/(zram|ram|nbd)[0-9]+$' \
+        || true
+}
+mapfile -t DISKS < <(block_disks)
 [[ "${#DISKS[@]}" -eq 1 ]] \
     || die "esperado exatamente 1 disco, encontrado(s) ${#DISKS[@]}: ${DISKS[*]:-nenhum}. Recusando apagar um disco arbitrário."
 [[ "${DISKS[0]}" == "${DISK}" ]] \
@@ -163,7 +214,9 @@ collect_calamares_log() {
         [[ -f "${src}" ]] || continue
         cp -f "${src}" "${RUN_DIR}/calamares-session.log" 2>/dev/null || true
         log "---- últimas 60 linhas de ${src} ----"
-        { tail -n 60 "${src}" | tee -a "${CONSOLE}"; } 2>/dev/null || tail -n 60 "${src}"
+        while IFS= read -r calamares_line; do
+            emit "    ${calamares_line}"
+        done < <(tail -n 60 "${src}")
         return 0
     done
     log "nenhum session.log do Calamares encontrado"
@@ -256,6 +309,6 @@ trap - EXIT
 rmdir "${TARGET_MNT}" 2>/dev/null || true
 
 log "instalação concluída"
-printf '%s\n' "${MARKER_OK}" | tee -a "${CONSOLE}" 2>/dev/null || true
+emit "${MARKER_OK}"
 sync
 poweroff -f || true
