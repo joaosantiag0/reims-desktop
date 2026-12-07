@@ -56,12 +56,15 @@ class Fact:
 class Decision:
     ok: bool
     reasons: list[str] = field(default_factory=list)
+    blockers: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
     def render(self, title: str) -> str:
         lines = [f"=== {title} ==="]
         for r in self.reasons:
             lines.append(f"OK   {r}")
+        for b in self.blockers:
+            lines.append(f"FAIL {b}")
         for w in self.warnings:
             lines.append(f"WARN {w}")
         if not self.ok:
@@ -97,7 +100,7 @@ def evaluate_release(
         d.reasons.append(f"commit {tag_commit} é ancestral da main")
     else:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"commit {tag_commit} NÃO é ancestral da main ({is_ancestor_of_main.detail})"
         )
 
@@ -105,14 +108,14 @@ def evaluate_release(
         d.reasons.append(f"commit {tag_commit} passou pelo nightly ({in_nightly_history.detail})")
     else:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"commit {tag_commit} não passou por um nightly recente e bem-sucedido "
             f"({in_nightly_history.detail})"
         )
 
     if nightly_age_hours is not None and nightly_age_hours > max_age_hours:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"o nightly que validou este commit tem {nightly_age_hours:.1f}h "
             f"(limite {max_age_hours}h): rode o nightly novamente"
         )
@@ -124,7 +127,7 @@ def evaluate_release(
         d.reasons.append(f"a ISO validada no nightly instalou offline ({install_smoke.detail})")
     else:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"a ISO do nightly que contém este commit não passou no smoke test "
             f"de instalação ({install_smoke.detail})"
         )
@@ -149,28 +152,28 @@ def evaluate_promotion(
         d.reasons.append(f"nightly @ {nightly_head} tem run bem-sucedido ({nightly_run.detail})")
     else:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"nightly @ {nightly_head} não tem run bem-sucedido ({nightly_run.detail})"
         )
 
     if nightly_age_hours is not None and nightly_age_hours > max_age_hours:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"o último nightly bem-sucedido tem {nightly_age_hours:.1f}h "
             f"(limite {max_age_hours}h): rode o nightly novamente"
         )
 
     if install_smoke.ok:
-        d.reasons.append(f"ISO do nightly passou no smoke test ({install_smoke.detail})")
+        d.reasons.append(f"a ISO do nightly passou no smoke test ({install_smoke.detail})")
     else:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"a ISO do nightly não passou no smoke test de instalação ({install_smoke.detail})"
         )
 
     if smoke_age_hours is not None and smoke_age_hours > max_age_hours:
         d.ok = False
-        d.reasons.append(
+        d.blockers.append(
             f"o último smoke test de instalação tem {smoke_age_hours:.1f}h "
             f"(limite {max_age_hours}h)"
         )

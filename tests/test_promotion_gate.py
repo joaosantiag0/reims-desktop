@@ -23,6 +23,32 @@ OK = gate.Fact(True, "ok")
 NO = gate.Fact(False, "não")
 
 
+class TestDecisionRendering(unittest.TestCase):
+    """O log precisa distinguir o que passou do que bloqueou.
+
+    Antes, toda linha saía com prefixo "OK", inclusive as falhas — o relatório
+    real da promoção imprimia "OK a ISO não passou no smoke test", que é o
+    oposto do que aconteceu.
+    """
+
+    def test_blockers_are_rendered_as_fail(self):
+        d = gate.Decision(ok=False, reasons=["passou"], blockers=["não passou"])
+        text = d.render("x")
+        self.assertIn("OK   passou", text)
+        self.assertIn("FAIL não passou", text)
+        self.assertNotIn("OK   não passou", text)
+
+    def test_promotion_blocker_text_is_a_fail_line(self):
+        d = gate.evaluate_promotion(
+            nightly_head="abc",
+            nightly_run=gate.Fact(True, "ok"),
+            install_smoke=gate.Fact(False, "nenhum run"),
+        )
+        self.assertFalse(d.ok)
+        self.assertTrue(all(not b.startswith("OK") for b in d.blockers))
+        self.assertIn("FAIL", d.render("x"))
+
+
 class TestReleaseGate(unittest.TestCase):
     def _evaluate(self, **overrides):
         kwargs = dict(
@@ -41,23 +67,23 @@ class TestReleaseGate(unittest.TestCase):
     def test_tag_not_on_main_blocks(self):
         d = self._evaluate(is_ancestor_of_main=NO)
         self.assertFalse(d.ok)
-        self.assertTrue(any("ancestral da main" in r for r in d.reasons))
+        self.assertTrue(any("ancestral da main" in r for r in d.blockers))
 
     def test_tag_that_skipped_nightly_blocks(self):
         """The core requirement: main is only reachable through nightly."""
         d = self._evaluate(in_nightly_history=gate.Fact(False, "não está na história do nightly"))
         self.assertFalse(d.ok)
-        self.assertTrue(any("nightly" in r for r in d.reasons))
+        self.assertTrue(any("nightly" in r for r in d.blockers))
 
     def test_tag_without_install_smoke_blocks(self):
         d = self._evaluate(install_smoke=gate.Fact(False, "nenhum run"))
         self.assertFalse(d.ok)
-        self.assertTrue(any("smoke test" in r for r in d.reasons))
+        self.assertTrue(any("smoke test" in r for r in d.blockers))
 
     def test_stale_nightly_blocks(self):
         d = self._evaluate(nightly_age_hours=200.0, max_age_hours=72)
         self.assertFalse(d.ok)
-        self.assertTrue(any("200" in r for r in d.reasons))
+        self.assertTrue(any("200" in r for r in d.blockers))
 
     def test_one_blocker_is_enough_to_fail(self):
         d = self._evaluate(is_ancestor_of_main=OK, in_nightly_history=NO,
@@ -82,17 +108,17 @@ class TestPromotionGate(unittest.TestCase):
     def test_failed_nightly_run_blocks_promotion(self):
         d = self._evaluate(nightly_run=gate.Fact(False, "último run falhou"))
         self.assertFalse(d.ok)
-        self.assertTrue(any("run bem-sucedido" in r for r in d.reasons))
+        self.assertTrue(any("run bem-sucedido" in r for r in d.blockers))
 
     def test_missing_install_smoke_blocks_promotion(self):
         d = self._evaluate(install_smoke=gate.Fact(False, "nunca rodou"))
         self.assertFalse(d.ok)
-        self.assertTrue(any("smoke test" in r for r in d.reasons))
+        self.assertTrue(any("smoke test" in r for r in d.blockers))
 
     def test_old_nightly_blocks_promotion(self):
         d = self._evaluate(nightly_age_hours=100.0, max_age_hours=72)
         self.assertFalse(d.ok)
-        self.assertTrue(any("100" in r for r in d.reasons))
+        self.assertTrue(any("100" in r for r in d.blockers))
 
     def test_old_smoke_test_blocks_promotion(self):
         d = self._evaluate(smoke_age_hours=100.0, max_age_hours=72)
