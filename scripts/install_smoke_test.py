@@ -210,6 +210,11 @@ def kvm_available() -> bool:
 
 
 def find_firmware(explicit_code: Path | None, explicit_vars: Path | None) -> tuple[Path, Path]:
+    """Locate the OVMF code and vars images.
+
+    Both arguments are optional: CI calls this without them and relies on the
+    distro paths in ``OVMF_CODE_CANDIDATES``/``OVMF_VARS_CANDIDATES``.
+    """
     code = explicit_code or next(
         (Path(p) for p in OVMF_CODE_CANDIDATES if Path(p).is_file()), None
     )
@@ -218,15 +223,22 @@ def find_firmware(explicit_code: Path | None, explicit_vars: Path | None) -> tup
             "firmware UEFI (OVMF) não encontrado. Instale o pacote 'ovmf' "
             "(Ubuntu/Debian) ou passe --ovmf-code/--ovmf-vars."
         )
-    if explicit_vars is not None:
-        vnas = explicit_vars
-    else:
-        nvars = next((Path(p) for p in OVMF_VARS_CANDIDATES if Path(p).is_file()), None)
-        if nvars is None:
+
+    # Discovery de vars: explícito, senão o primeiro candidato do sistema. A
+    # atribuição tem de acontecer nos DOIS branches — a checagem abaixo usa
+    # `vars_path`, e deixá-la só no `if` levantava UnboundLocalError no CI,
+    # onde --ovmf-vars nunca é passado.
+    vars_path: Path | None = explicit_vars
+    if vars_path is None:
+        vars_path = next(
+            (Path(p) for p in OVMF_VARS_CANDIDATES if Path(p).is_file()), None
+        )
+        if vars_path is None:
             raise SmokeTestError("OVMF_VARS não encontrado (instale o pacote 'ovmf')")
-    if not vnas.is_file():
-        raise SmokeTestError(f"OVMF vars não encontrado: {vnas}")
-    return code, vnas
+
+    if not vars_path.is_file():
+        raise SmokeTestError(f"OVMF vars não encontrado: {vars_path}")
+    return code, vars_path
 
 
 # --------------------------------------------------------------------------- #
