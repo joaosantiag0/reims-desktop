@@ -131,6 +131,14 @@ class TestAccelerator(unittest.TestCase):
 
 
 class TestFirmwareDiscovery(unittest.TestCase):
+    """Discovery do OVMF, incluindo o caminho que só usa os candidatos do sistema.
+
+    O CI chama ``find_firmware(None, None)``: sem ``--ovmf-code`` e sem
+    ``--ovmf-vars``. A primeira nightly falhou em 2 s justamente aí com
+    UnboundLocalError, porque o caminho das vars era encontrado mas guardado
+    numa variável que nunca chegava à checagem final.
+    """
+
     def test_missing_ovmf_is_reported_with_a_fix(self):
         with mock.patch("pathlib.Path.is_file", return_value=False):
             with self.assertRaises(smoke.SmokeTestError) as ctx:
@@ -145,6 +153,71 @@ class TestFirmwareDiscovery(unittest.TestCase):
         for p in (code, vars_):
             p.write_bytes(b"x")
         self.assertEqual(smoke.find_firmware(code, vars_), (code, vars_))
+
+    def test_discovered_vars_are_returned_when_none_is_passed(self):
+        """Regressão: explicit_vars=None + candidato válido deve funcionar.
+
+        Antes: UnboundLocalError em `vnas` (o nome só era atribuído no branch
+        do explicit_vars), então a build nightly morria sem sequer iniciar a VM.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        code = root / "OVMF_CODE.fd"
+        vars_ = root / "OVMF_VARS.fd"
+        code.write_bytes(b"code")
+        vars_.write_bytes(b"vars")
+
+        with mock.patch.object(smoke, "OVMF_CODE_CANDIDATES", (str(code),)), \
+             mock.patch.object(smoke, "OVMF_VARS_CANDIDATES", (str(vars_),)):
+            found_code, found_vars = smoke.find_firmware(None, None)
+
+        self.assertEqual(found_code, code)
+        self.assertEqual(found_vars, vars_)
+
+    def test_discovered_vars_use_the_first_existing_candidate(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        code = root / "OVMF_CODE.fd"
+        missing = root / "absent.fd"
+        vars_ = root / "present.fd"
+        code.write_bytes(b"code")
+        vars_.write_bytes(b"vars")
+
+        with mock.patch.object(smoke, "OVMF_CODE_CANDIDATES", (str(code),)), \
+             mock.patch.object(smoke, "OVMF_VARS_CANDIDATES", (str(missing), str(vars_))):
+            _, found_vars = smoke.find_firmware(None, None)
+
+        self.assertEqual(found_vars, vars_)
+
+    def test_no_vars_candidate_raises_smoke_test_error(self):
+        """Sem nenhum VARS o erro continua sendo SmokeTestError, não UnboundLocal."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        code = root / "OVMF_CODE.fd"
+        code.write_bytes(b"code")
+
+        with mock.patch.object(smoke, "OVMF_CODE_CANDIDATES", (str(code),)), \
+             mock.patch.object(smoke, "OVMF_VARS_CANDIDATES", (str(root / "nope.fd"),)):
+            with self.assertRaises(smoke.SmokeTestError) as ctx:
+                smoke.find_firmware(None, None)
+
+        self.assertIn("OVMF_VARS", str(ctx.exception))
+
+    def test_explicit_code_with_discovered_vars(self):
+        """--ovmf-code sem --ovmf-vars: o code é explícito, as vars são achadas."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        code = root / "CODE.fd"
+        vars_ = root / "VARS.fd"
+        code.write_bytes(b"code")
+        vars_.write_bytes(b"vars")
+
+        with mock.patch.object(smoke, "OVMF_VARS_CANDIDATES", (str(vars_),)):
+            self.assertEqual(smoke.find_firmware(code, None), (code, vars_))
 
 
 class _Opts:
