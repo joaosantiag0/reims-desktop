@@ -95,7 +95,10 @@ class TestIsoSiteDeploy(unittest.TestCase):
         self.assertIn("publish", data["jobs"])
 
         lubuntu = yaml.safe_load(self.lubuntu_workflow.read_text(encoding="utf-8"))
-        self.assertIn("build-iso-lubuntu", lubuntu["jobs"])
+        # O build é o primeiro de três jobs: build -> smoke test -> publish.
+        self.assertIn("build-iso", lubuntu["jobs"])
+        self.assertIn("install-smoke", lubuntu["jobs"])
+        self.assertIn("publish", lubuntu["jobs"])
 
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "scripts usam stat/date do GNU")

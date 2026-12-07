@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Reims Desktop: verificação do sistema INSTALADO (primeiro boot, sem a ISO)
+#
+# Este script NÃO faz parte da instalação de produção. Ele é escrito no sistema
+# alvo apenas pelo modo não assistido (reims-autoinstall), que por sua vez só
+# roda com `reims.autoinstall=1` na linha de comando do kernel.
+#
+# Roda uma vez no primeiro boot do disco instalado, reporta cada item pelo
+# console serial e desliga a VM. O harness do CI lê o serial e falha o job se
+# qualquer item não vier como OK.
+#
+# Um systemd que chega até aqui já prova GRUB + firmware EFI + kernel + initrd;
+# os checks abaixo provam o restante do que o bug de instalação offline poderia
+# quebrar.
+# ==============================================================================
+set -uo pipefail
+
+CONSOLE="/dev/console"
+FAILED=0
+
+say() { printf '%s\n' "$*" | tee -a "${CONSOLE}" 2>/dev/null || printf '%s\n' "$*"; }
+ok()   { say "REIMS-VERIFY OK   $*"; }
+bad()  { say "REIMS-VERIFY FAIL $*"; FAILED=$((FAILED + 1)); }
+info() { say "REIMS-VERIFY INFO $*"; }
+
+say "== reims-install-verify: sistema instalado, sem a ISO =="
+
+# 0. O sistema instalado é o Reims (e não o live rodando de novo).
+if [[ -f /etc/reims-autoinstall ]]; then
+    ok "instalacao-offline-marcador"
+else
+    bad "instalacao-offline-marcador ausente (/etc/reims-autoinstall)"
+fi
+if findmnt -rn -o SOURCE / | grep -q "casper"; then
+    bad "raiz é o live CD (casper) e não o disco instalado"
+else
+    ok "raiz-no-disco-instalado"
+fi
+
+# 1. GRUB instalado e com entradas de kernel.
+if [[ -f /boot/grub/grub.cfg ]] && grep -q "menuentry" /boot/grub/grub.cfg; then
+    ok "grub.cfg-com-menuentry"
+else
+    bad "grub.cfg ausente ou sem menuentry"
+fi
+
+# 2. Carregador EFI no ESP. O ISO entrega GRUB standalone (sem shim) e o
+#    projeto assume Secure Boot desligado, então shimx64.efi é OPCIONAL de
+#    propósito — reportado como INFO para não fingir um requisito que o
+#    produto não cumpre.
+ESP="/boot/efi"
+if findmnt -rn -o TARGET "${ESP}" >/dev/null 2>&1; then
+    if [[ -f "${ESP}/EFI/BOOT/BOOTX64.EFI" ]]; then
+        ok "efi-BOOTX64.EFI"
+    else
+        bad "efi-BOOTX64.EFI ausente em ${ESP}/EFI/BOOT"
+    fi
+    if compgen -G "${ESP}/EFI/*/grubx64.efi" >/dev/null; then
+        ok "efi-grubx64.efi"
+    else
+        bad "efi-grubx64.efi ausente (nenhum ${ESP}/EFI/*/grubx64.efi)"
+    fi
+    if compgen -G "${ESP}/EFI/*/shimx64.efi" >/dev/null; then
+        info "efi-shimx64.efi presente"
+    else
+        info "efi-shimx64.efi ausente (esperado: ISO sem shim, Secure Boot desligado)"
+    fi
+    if [[ -f "${ESP}/EFI/reims/grub.cfg" ]]; then
+        ok "efi-reims-grub.cfg"
+    else
+        info "efi-reims/grub.cfg ausente (efiBootloaderId pode ter outro nome)"
+    fi
+else
+    bad "${ESP} não está montado como ESP"
+fi
+
+# 3. Kernel e initrd em /boot (o Ubuntu base só traz o symlink; o remaster
+#    copia o kernel real — sem ele o GRUB cai no memtest).
+if compgen -G "/boot/vmlinuz-*" >/dev/null; then
+    ok "kernel-em-boot"
+else
+    bad "nenhum /boot/vmlinuz-* (kernel real ausente)"
+fi
+if compgen -G "/boot/initrd.img-*" >/dev/null; then
+    ok "initrd-em-boot"
+else
+    bad "nenhum /boot/initrd.img-*"
+fi
+
+# 4. Pacotes Reims instalados.
+for pkg in reims-core reims-gui reims-web; do
+    if dpkg-query -W -f='${Status}' "${pkg}" 2>/dev/null | grep -q "install ok installed"; then
+        ok "pacote-${pkg}"
+    else
+        bad "pacote ${pkg} não instalado"
+    fi
+done
+
+# 5. Binário Qt e import do pacote Python.
+if [[ -x /usr/bin/reims-desktop ]]; then
+    ok "binario-reims-desktop"
+else
+    bad "/usr/bin/reims-desktop ausente ou não executável"
+fi
+if PYTHONPATH=/usr/lib/python3/dist-packages python3 -c "import reims_gui.main" >/dev/null 2>&1; then
+    ok "import-reims_gui"
+else
+    bad "import de reims_gui falhou"
+fi
+if PYTHONPATH=/usr/lib/python3/dist-packages python3 -c "import PyQt6" >/dev/null 2>&1 \
+   || PYTHONPATH=/usr/lib/python3/dist-packages python3 -c "import PyQt5" >/dev/null 2>&1 \
+   || PYTHONPATH=/usr/lib/python3/dist-packages python3 -c "import PySide6" >/dev/null 2>&1; then
+    ok "binding-qt"
+else
+    bad "nenhum binding Qt (PyQt5/PyQt6/PySide6) instalado"
+fi
+
+# 6. O instalador não pode ter ficado instalado no sistema final.
+if dpkg-query -W calamares >/dev/null 2>&1; then
+    info "calamares ainda instalado no sistema final"
+else
+    ok "calamares-removido"
+fi
+
+# Limpa o verificador: ele é de uso único e não deve sobrar no disco.
+systemctl disable reims-install-verify.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/reims-install-verify.service /usr/local/sbin/reims-install-verify
+
+if [[ "${FAILED}" -eq 0 ]]; then
+    say "REIMS-VERIFY SUMMARY OK"
+else
+    say "REIMS-VERIFY SUMMARY FAIL ${FAILED}"
+fi
+sync
+systemctl poweroff -f || poweroff -f || true

@@ -143,17 +143,17 @@ reims-desktop/
 
 ## 🌿 Branching Strategy
 
-The repository has exactly two long-lived branches. `master` and `development` were retired.
+Three working branches feed production; `master` was retired long ago.
 
 | Branch | Role | Publishes |
 | :--- | :--- | :--- |
 | **`main`** | **Production.** What ISOs and APT installs track. | APT at the repository root; stable GitHub Releases (`v*` tags). |
-| **`nightly`** | Rolling integration. Every commit is built and tested. | APT at `/nightly`; a `nightly` pre-release (never marked *latest*). |
+| **`nightly`** | Rolling integration. Every commit is built and tested, including the ISO. | APT at `/nightly`; a `nightly` pre-release (never marked *latest*). |
+| **`development`** | Integration staging for new work. Tests only. | Nothing: package and ISO builds are skipped. |
 
 > [!NOTE]
-> The `development` branch still exists on the remote and `ci.yml` still runs the
-> test suites on it, but it is retired as a release channel: package and ISO
-> builds are skipped and it publishes nothing. Land new work on `nightly`.
+> `development` is a staging branch, not a release channel: it runs the test
+> suites and publishes nothing. `master` is retired and must not be used.
 
 How the channels stay isolated:
 
@@ -169,9 +169,64 @@ How the channels stay isolated:
 - Package versions identify their origin channel: `0.1.0+build.<UTC>+<sha>` on
   `main`, `0.1.0+nightly.<UTC>+<sha>` on `nightly`.
 
-Workflow: land changes on `nightly`, let CI and nightly builds prove them, then
-merge `nightly` → `main` to ship. Nightly is rebuilt daily at 04:17 UTC and on
-every push.
+Workflow: land changes on `development`, promote them to `nightly`, let CI and
+the nightly build prove them, then merge `nightly` → `main` to ship. Nightly is
+rebuilt daily at 04:17 UTC and on every push.
+
+### Promotion path (nothing reaches `main` directly)
+
+```
+feature/*  ->  development  ->  nightly  ->  main  ->  tag v*  ->  release
+   work        tests only      rolling     production   gate        publish
+```
+
+| Step | Where it runs | What must be green |
+| :--- | :--- | :--- |
+| `feature/*` → `development` | `ci.yml` | `test-and-package` (unit suites + `iso-builder` remaster tests) |
+| `development` → `nightly` | `ci.yml` + `nightly.yml` | same, plus the nightly build (packages + pre-release) |
+| `nightly` → `main` | `promote.yml` | a recent successful **nightly** run **and** a recent successful **install smoke test** for the nightly HEAD |
+| tag `v*` | `release.yml` + `build-iso-lubuntu.yml` | the tag is an ancestor of `main`, its commit went through a successful nightly, and that nightly's ISO installed offline |
+| publish | `build-iso-lubuntu.yml` | `install-smoke / install-smoke` must pass before the ISO goes to the site or the Release |
+
+PRs into `main` are only accepted from `nightly`; `promote.yml` fails any other
+source branch instead of silently skipping, so a skipped check can never be used
+to merge around it.
+
+### Install smoke test (why it exists)
+
+Release 0.4.0 shipped an ISO that only installed **with internet**: the rootfs
+was missing `/usr/lib/grub/x86_64-efi`, so Calamares fell back to `apt-get` at
+the bootloader step and aborted on a machine without network (fixed in
+`4c7cd7d`). Every pipeline was green, because **none of them installed the
+ISO**: `release.yml` published `.deb` files, `build-iso-lubuntu.yml` only checked
+that `manifest.json` listed the ISO, `nightly.yml` ran pytest + `.deb`, and
+`ci.yml` only ran static tests.
+
+`test-install.yml` / [`scripts/install_smoke_test.py`](scripts/install_smoke_test.py)
+close that hole. For every ISO build (tags and nightly) it:
+
+1. validates the file — size, `SHA256` against the sidecar, El Torito/EFI boot
+   record (`xorriso`/`isoinfo`);
+2. boots it in QEMU/KVM under **UEFI** with an empty virtio disk and **no
+   outbound network** (`restrict=on`), reproducing the machine that broke;
+3. runs the real Calamares and waits for it to finish;
+4. boots the installed disk **without the ISO** and verifies GRUB, the EFI
+   loader, kernel + initrd in `/boot`, the `reims-core`/`reims-gui`/`reims-web`
+   packages and the `reims-desktop` Qt binary.
+
+A failure in any step fails the job, and `publish`/Release never runs.
+Nightly builds the ISO and runs the smoke test too, but does **not** publish it:
+the download site only ever serves builds whose commit went through `main`.
+
+How the installer is driven without a human: the Lubuntu 24.04 ISO ships
+Calamares **3.3.5**, which has no `autoProceed` (that arrived in 3.3.6). The
+test-only `settings-auto.conf` preselects `erase` partitioning — Calamares applies
+it on its own — disables cancelling and quits at the end, so the only remaining
+interaction is one "Next". The harness sends that key over the Qt VNC platform
+plugin (headless, no X server). The user account is created by the installer
+script on the target disk; production installs are untouched because all of this
+lives behind `iso-builder/live/autoinstall/` and is only activated by QEMU
+`fw_cfg` (`opt/reims/autoinstall`) or an explicit kernel parameter.
 
 ### CI cost model
 
@@ -180,8 +235,8 @@ every push.
 | Job | When | Contents |
 | :--- | :--- | :--- |
 | `changes` | always | `dorny/paths-filter` deciding whether packaging is affected. |
-| `test-and-package` | always | Unit/pipeline suites (`tests/`, `reims-gui`, `reims-web`). This is the required status check on `main`. |
-| `packaging` | only when a path that lands in a `.deb` or the ISO changed (`packaging/**`, `iso-builder/**`, `reims-gui/**`, `reims-web/**`, `scripts/**`, `assets/**`, `tests/**`, `.github/workflows/**`) | Packaging + ISO remaster tests, `.deb` build and the artifact upload. Skipped on `development`. |
+| `test-and-package` | always | Unit/pipeline suites (`tests/`, `reims-gui`, `reims-web`) **and the `iso-builder` remaster tests**. This is the required status check on `main`. |
+| `packaging` | only when a path that lands in a `.deb` or the ISO changed (`packaging/**`, `iso-builder/**`, `reims-gui/**`, `reims-web/**`, `scripts/**`, `assets/**`, `tests/**`, `.github/workflows/**`) | Packaging tests, `.deb` build and the artifact upload. Skipped on `development`. |
 
 The `reims-web` tests install Node.js 22 and the frontend dependencies because
 the console ships a Vite/React bundle checked into `reims-web/src/reims_web/static`.

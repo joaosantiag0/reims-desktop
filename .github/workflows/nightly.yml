@@ -102,3 +102,7 @@ jobs:
             dist/reims-core_*.deb
             dist/reims-gui_*.deb
             dist/reims-web_*.deb
+
+# A ISO da nightly é construída e instalada por build-iso-lubuntu.yml (push em
+# `nightly`, sem publicar no site). Este workflow deixa a nightly verde em
+# testes unitários + .deb; a combinação dos dois é o que promote.yml exige.

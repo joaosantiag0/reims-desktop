@@ -1,6 +1,14 @@
 name: Reims Desktop Release
 
 # Stable releases are cut from main only; nightly builds live in nightly.yml.
+#
+# Before publishing anything, two gates run:
+#   1. verify-release-path -> a tag v* must be an ancestor of main AND its
+#      commit must have gone through a recent successful nightly (see
+#      scripts/promotion_gate.py). A tag cut outside development -> nightly ->
+#      main fails the workflow before any artifact is produced.
+#   2. install-smoke -> the ISO built for this commit must have passed the
+#      offline install test.
 on:
   push:
     tags:
@@ -14,15 +22,14 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
-  build-and-release:
-    name: Build Packages & Publish Release
+  verify-release-path:
+    name: verify-release-path
     # Stable releases only come from main (= production).
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    env:
-      QT_QPA_PLATFORM: offscreen
 
     steps:
       - name: Resolve release tag
@@ -31,6 +38,91 @@ jobs:
           # Em workflow_dispatch, github.ref_name é a branch (main), não a tag:
           # sem isso a entrada tag_name era ignorada e a release saía como
           # "main". Em push de tag, ref_name já é a tag.
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag_name }}" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve the release commit
+        id: commit
+        # GITHUB_SHA num push de tag é o commit apontado pela tag, mas em
+        # workflow_dispatch é o da branch. Resolver explicitamente evita validar
+        # o commit errado (o gate checaria a main em vez da tag).
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          echo "sha=${commit}" >> "$GITHUB_OUTPUT"
+          echo "Release commit: ${commit}"
+
+      - name: Ensure the tag is on main and went through nightly
+        # O gate: a tag só publica se (a) for ancestral da main e (b) o commit
+        # já passou por um nightly recente e bem-sucedido. É a trava
+        # development -> nightly -> main -> tag, checada antes de qualquer
+        # artefato. Mesma checagem existe em build-iso-lubuntu.yml.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/promotion_gate.py release \
+            --tag "${{ steps.ref.outputs.tag }}" \
+            --commit "${{ steps.commit.outputs.sha }}"
+
+      - name: Ensure the ISO for this commit passed the install smoke test
+        # Evidência não circular: o ISO de uma tag só é construído DEPOIS do
+        # push da tag, então exigir um smoke run do próprio commit tornaria a
+        # publicação impossível. O que dá para provar antes de publicar é que o
+        # commit chegou a um head de nightly cujo ISO instalou com sucesso
+        # (build-iso-lubuntu.yml constrói e testa o ISO a cada push em nightly).
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, "scripts")
+          import promotion_gate as gate
+
+          sha = os.environ["RELEASE_SHA"]
+          fact = gate.smoke_validated_on_nightly(sha, gate.DEFAULT_MAX_AGE_HOURS)
+          if not fact.ok:
+              print(f"ERRO: {fact.detail}", file=sys.stderr)
+              print(
+                  "A ISO do nightly que contém esta tag não passou no smoke test "
+                  "de instalação (workflow 'Install smoke test (ISO)'). "
+                  "Corrija, aguarde o nightly + smoke e crie a tag de novo.",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          print(f"OK   {fact.detail}")
+          PY
+
+  build-and-release:
+    name: Build Packages & Publish Release
+    needs: verify-release-path
+    runs-on: ubuntu-24.04
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - name: Resolve release tag
+        id: ref
+        run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else

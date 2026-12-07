@@ -1,0 +1,25 @@
+[Unit]
+Description=Reims Desktop unattended installation (CI/QA only)
+Documentation=https://github.com/joaosantiag0/reims-desktop/blob/main/CONTRIBUTING.md
+# Sem ConditionKernelCommandLine: o CI liga o modo por QEMU fw_cfg, não pelo
+# kernel (a ISO inicia pelo próprio GRUB e não recebe parâmetros do hypervisor).
+# O gate real é o script, que sai em <1s quando nenhum canal está presente.
+# Este unit só existe no live CD: nunca é copiado para o sistema alvo.
+#
+# Nada de `After=multi-user.target` aqui: junto com `WantedBy=multi-user.target`
+# isso é um ciclo de ordenação, e o systemd resolve o ciclo descartando um job —
+# podendo descartar justamente este.
+After=network.target
+# Se o script morrer, desliga a VM em vez de deixar o harness esperando.
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/reims-autoinstall
+StandardOutput=journal+console
+StandardError=journal+console
+# Instalar 2,7 GiB leva dezenas de minutos em TCG: sem limite de tempo.
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

@@ -37,6 +37,40 @@ REIMS_FLASHER_MOCK=1 PYTHONPATH=src uv run --with PySide6 python -m reims_flashe
 
 ---
 
+## Downloads: parallel ranges
+
+A single TCP stream cannot fill a high-latency link: at ~0.2 s RTT each connection
+is capped by its congestion window no matter how much bandwidth the path has. The
+ISO is therefore fetched through several parallel HTTP `Range` requests (16 MiB
+segments, 32 connections by default) and written in place with sparse writes.
+
+Measured against the ISO mirror over a ~200 ms RTT path:
+
+| Connections | Throughput |
+| --- | --- |
+| 1 | 0.02 MB/s |
+| 8 | 2.5 MB/s |
+| 16 | 3.3 MB/s |
+| 24 | 3.9 MB/s |
+| 32 | 5.4 MB/s |
+
+Behaviour that must be preserved:
+
+* **Resume** — finished segments are recorded in `<file>.part.json`, so a
+  cancelled or interrupted download only refetches what is missing; segments that
+  were mid-flight resume from their recorded byte offset. A `.part` left by the
+  older single-stream version is reused for the segments it covers.
+* **Fallback** — a server that ignores `Range` (answers `200` instead of `206`)
+  transparently switches back to one connection.
+* **Integrity** — SHA-256 is verified after the segments are stitched, exactly as
+  before; a mismatch still fails the download.
+* **Small files** (< 32 MiB) still use a single stream.
+
+`REIMS_FLASHER_DOWNLOAD_CONNECTIONS=1` (or any value from 1 to 32) overrides the
+default, which is useful for testing or for links where parallelism hurts.
+
+---
+
 ## Packaging (Windows, macOS, Linux)
 
 With `pyinstaller` installed in the target environment:

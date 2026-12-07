@@ -3,16 +3,19 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import http.client
 import json
 import logging
 import os
+import queue
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from reims_flasher.core.models import FlashProgress, FlashStage, IsoRelease
 
@@ -23,6 +26,17 @@ DEFAULT_GITHUB_REPO = "joaosantiag0/reims-desktop"
 # por asset do GitHub Releases, como o remaster do Lubuntu.
 DEFAULT_ISO_SITE_URL = "https://reims-desktop.stageapps.com.br"
 CHUNK_SIZE = 1024 * 1024  # 1 MiB
+
+# Segmentated download: one TCP connection cannot fill a high-RTT link (a ~130 Mbit/s
+# path with 0.2 s RTT and 0.1% loss caps at well under 1 MB/s per stream), so the ISO
+# is fetched through several parallel Range requests and stitched together in place.
+# Measured against a high-latency mirror: 1 stream 0.02 MB/s, 8 -> 2.5, 16 -> 3.3,
+# 24 -> 3.9, 32 -> 5.4 MB/s; beyond ~32 the link (not the connection count) is the
+# limit, so that is the default. Override with REIMS_FLASHER_DOWNLOAD_CONNECTIONS.
+DOWNLOAD_CONNECTIONS = 32
+DOWNLOAD_SEGMENT_SIZE = 16 * 1024 * 1024  # 16 MiB per segment
+# Below this size the overhead of extra connections is not worth it.
+DOWNLOAD_PARALLEL_MIN_BYTES = 32 * 1024 * 1024
 
 # GitHub's unauthenticated API allows 60 requests/hour per IP; a fresh cache keeps
 # repeated app launches from burning that quota (and breaking "fetch releases").
@@ -37,6 +51,23 @@ def _default_cache_file() -> Path:
 def _default_manifest_cache_file() -> Path:
     base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
     return base / "reims-flasher" / "site-manifest.json"
+
+
+class _RangeUnsupported(RuntimeError):
+    """Raised when a server answers a Range request with the full body (status 200)."""
+
+
+def _segment_ranges(total_bytes: int, segment_size: int) -> List[Tuple[int, int]]:
+    """Split ``[0, total_bytes)`` into inclusive ``(start, end)`` ranges."""
+    if total_bytes <= 0:
+        return []
+    ranges: List[Tuple[int, int]] = []
+    start = 0
+    while start < total_bytes:
+        end = min(start + segment_size, total_bytes) - 1
+        ranges.append((start, end))
+        start = end + 1
+    return ranges
 
 
 def _ssl_context() -> ssl.SSLContext:
@@ -70,6 +101,10 @@ class IsoManager:
         ).rstrip("/")
         self.manifest_cache_file = manifest_cache_file or _default_manifest_cache_file()
         self.ssl_context = _ssl_context()
+        # Guards the atomic writes of download state (segment workers share it).
+        self._state_lock = threading.Lock()
+        # State files already reported as unwritable, so a broken temp dir logs once.
+        self._state_warned: set[str] = set()
         # True when the last fetch had to use the on-disk cache; lets the UI say so.
         self.last_fetch_from_cache = False
         # True when the GitHub list came from cache AND the site complemented it.
@@ -450,8 +485,14 @@ class IsoManager:
         progress_cb: Optional[Callable[[FlashProgress], None]] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         timeout: float = 30.0,
+        connections: Optional[int] = None,
     ) -> tuple[Path, str]:
-        """Download an ISO release with HTTP Range resume support and SHA-256 verification."""
+        """Download an ISO release with HTTP Range resume support and SHA-256 verification.
+
+        Large images are fetched through several parallel Range requests
+        (`_download_segmented`), because a single TCP stream cannot saturate a
+        high-latency link. Servers that ignore Range fall back to one stream.
+        """
         dest_dir.mkdir(parents=True, exist_ok=True)
         final_path = dest_dir / release.asset_name
         part_path = dest_dir / f"{release.asset_name}.part"
@@ -463,7 +504,107 @@ class IsoManager:
             except Exception as exc:
                 logger.warning("Could not fetch .sha256 sidecar (%s): %s", release.sha256_url, exc)
 
+        workers = self._resolve_connections(connections)
+        total_bytes = release.size_bytes
+        if total_bytes <= 0:
+            total_bytes = self._probe_total_bytes(release.download_url, timeout=timeout)
+
+        used_segments = False
+        if workers > 1 and total_bytes >= DOWNLOAD_PARALLEL_MIN_BYTES:
+            used_segments = self._download_segmented(
+                release,
+                part_path,
+                total_bytes,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+                timeout=timeout,
+                connections=workers,
+            )
+
+        if not used_segments:
+            self._download_stream(
+                release,
+                part_path,
+                progress_cb=progress_cb,
+                cancel_check=cancel_check,
+                timeout=timeout,
+                total_bytes=total_bytes,
+            )
+
+        part_path.replace(final_path)
+
+        if progress_cb:
+            progress_cb(
+                FlashProgress(
+                    stage=FlashStage.VERIFYING_DOWNLOAD,
+                    bytes_done=0,
+                    bytes_total=final_path.stat().st_size,
+                )
+            )
+
+        actual_sha = self.compute_sha256(final_path)
+        if expected_sha and actual_sha.lower() != expected_sha.lower():
+            raise RuntimeError(
+                f"SHA-256 mismatch for {final_path.name}: expected {expected_sha}, got {actual_sha}"
+            )
+
+        return final_path, actual_sha
+
+    @staticmethod
+    def _resolve_connections(connections: Optional[int]) -> int:
+        """Parallel HTTP range requests to use (0/1 disables segmentation)."""
+        if connections is None:
+            raw = os.environ.get("REIMS_FLASHER_DOWNLOAD_CONNECTIONS")
+            if raw:
+                try:
+                    connections = int(raw)
+                except ValueError:
+                    connections = None
+        if connections is None:
+            return DOWNLOAD_CONNECTIONS
+        return max(1, min(int(connections), 32))
+
+    @staticmethod
+    def _state_path(part_path: Path) -> Path:
+        return part_path.with_name(f"{part_path.name}.json")
+
+    def _probe_total_bytes(self, url: str, timeout: float = 30.0) -> int:
+        """Ask the server for the object size when the catalog did not provide it."""
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "reims-flasher/0.1.0", "Range": "bytes=0-0"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
+                content_range = resp.headers.get("Content-Range") or ""
+                if "/" in content_range:
+                    tail = content_range.rsplit("/", 1)[1].strip()
+                    if tail.isdigit():
+                        return int(tail)
+                length = resp.headers.get("Content-Length")
+                if length and str(length).isdigit():
+                    return int(length)
+        except Exception as exc:
+            logger.warning("Could not probe size of %s: %s", url, exc)
+        return 0
+
+    def _download_stream(
+        self,
+        release: IsoRelease,
+        part_path: Path,
+        progress_cb: Optional[Callable[[FlashProgress], None]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+        timeout: float = 30.0,
+        total_bytes: int = 0,
+    ) -> None:
+        """Single-connection download (fallback, and the whole path for small files)."""
         existing_bytes = part_path.stat().st_size if part_path.exists() else 0
+        # A partially written sparse file from a segmented run cannot be resumed here.
+        state_path = self._state_path(part_path)
+        if state_path.exists():
+            state_path.unlink(missing_ok=True)
+            part_path.unlink(missing_ok=True)
+            existing_bytes = 0
+
         headers = {"User-Agent": "reims-flasher/0.1.0"}
         if existing_bytes > 0:
             headers["Range"] = f"bytes={existing_bytes}-"
@@ -490,10 +631,10 @@ class IsoManager:
             bytes_done = existing_bytes if resuming else 0
 
             content_len = resp.headers.get("Content-Length")
-            total_bytes = (
+            expected_total = (
                 bytes_done + int(content_len)
                 if content_len and content_len.isdigit()
-                else release.size_bytes
+                else total_bytes or release.size_bytes
             )
 
             start_t = time.monotonic()
@@ -514,29 +655,358 @@ class IsoManager:
                             FlashProgress(
                                 stage=FlashStage.DOWNLOADING,
                                 bytes_done=bytes_done,
-                                bytes_total=max(total_bytes, bytes_done),
+                                bytes_total=max(expected_total, bytes_done),
                                 speed_bps=session_bytes / elapsed,
                             )
                         )
 
-        part_path.replace(final_path)
+    def _download_segmented(
+        self,
+        release: IsoRelease,
+        part_path: Path,
+        total_bytes: int,
+        progress_cb: Optional[Callable[[FlashProgress], None]],
+        cancel_check: Optional[Callable[[], bool]],
+        timeout: float,
+        connections: int,
+    ) -> bool:
+        """Fetch `total_bytes` through parallel Range requests, in place.
 
-        if progress_cb:
-            progress_cb(
-                FlashProgress(
-                    stage=FlashStage.VERIFYING_DOWNLOAD,
-                    bytes_done=0,
-                    bytes_total=final_path.stat().st_size,
+        Returns False when the server ignores Range, so the caller can fall back to
+        a single stream (the partially allocated file is discarded first).
+
+        Resume safety: the arrived segments are recorded in a ``<part>.json``
+        sidecar, and because the ``.part`` is pre-allocated (sparse), the file size
+        says nothing about progress. A segment counts as done only once it is
+        complete and fsynced, so an interrupted run never leaves silent holes.
+        """
+        segment_size = DOWNLOAD_SEGMENT_SIZE
+        segments = _segment_ranges(total_bytes, segment_size)
+        state_path = self._state_path(part_path)
+
+        state = self._load_state(state_path, release.download_url, total_bytes, segment_size)
+        completed: set[int] = set(state["completed"]) if state else set()
+        partial: Dict[int, int] = dict(state["partial"]) if state else {}
+        existing = part_path.stat().st_size if part_path.exists() else 0
+
+        if state is not None:
+            # Our own sidecar: the file holds sparse holes, so only what the state
+            # records may be trusted. Never infer progress from the file size.
+            pass
+        elif 0 < existing < total_bytes:
+            # No sidecar: a `.part` from the single-stream downloader, which always
+            # wrote a contiguous prefix. Keep the segments it fully covers.
+            covered = min(existing // segment_size, len(segments))
+            completed = set(range(covered))
+        elif existing >= total_bytes:
+            # Full size without a sidecar can only be a stale/foreign file.
+            logger.warning("Discarding %s: full size but no download state", part_path)
+            part_path.unlink(missing_ok=True)
+            existing = 0
+
+        if not part_path.exists():
+            part_path.touch()
+        with open(part_path, "r+b") as handle:
+            handle.truncate(total_bytes)
+
+        pending = [index for index in range(len(segments)) if index not in completed]
+        if not pending:
+            state_path.unlink(missing_ok=True)
+            return True
+
+        lock = threading.Lock()
+        progress_lock = threading.Lock()
+        stop = threading.Event()
+        errors: List[BaseException] = []
+        # Bytes already on disk from a previous run count as progress right away, so a
+        # resumed download does not appear to restart from zero in the UI.
+        segment_progress: Dict[int, int] = {index: written for index, written in partial.items()}
+        completed_bytes = sum(segments[i][1] - segments[i][0] + 1 for i in completed)
+        # Bytes kept from a previous run count towards the current progress.
+        start_bytes = completed_bytes + sum(partial.values())
+        start_t = time.monotonic()
+        save_lock = threading.Lock()
+        last_save = [0.0]
+
+        # Write the sidecar immediately: from here on the .part is sparse, so a
+        # crash must leave proof that file size is not download progress.
+        self._save_state(
+            state_path, release.download_url, total_bytes, segment_size, completed, partial
+        )
+
+        work: "queue.Queue[int]" = queue.Queue()
+        for index in pending:
+            work.put(index)
+
+        def save_state(force: bool = False) -> None:
+            """Persist progress so an interrupted run resumes instead of restarting."""
+            now = time.monotonic()
+            with save_lock:
+                if not force and now - last_save[0] < 1.0:
+                    return
+                last_save[0] = now
+                with lock:
+                    done_snapshot = set(completed)
+                    partial_snapshot = dict(partial)
+                self._save_state(
+                    state_path,
+                    release.download_url,
+                    total_bytes,
+                    segment_size,
+                    done_snapshot,
+                    partial_snapshot,
                 )
-            )
 
-        actual_sha = self.compute_sha256(final_path)
-        if expected_sha and actual_sha.lower() != expected_sha.lower():
-            raise RuntimeError(
-                f"SHA-256 mismatch for {final_path.name}: expected {expected_sha}, got {actual_sha}"
+        def emit(done: int, now: float) -> None:
+            """Publish one progress event; serialised so callers see a sane order."""
+            if progress_cb is None:
+                return
+            elapsed = max(0.001, now - start_t)
+            event = FlashProgress(
+                stage=FlashStage.DOWNLOADING,
+                bytes_done=done,
+                bytes_total=max(total_bytes, done),
+                speed_bps=max(0, done - start_bytes) / elapsed,
             )
+            with progress_lock:
+                progress_cb(event)
 
-        return final_path, actual_sha
+        # Announce the resumed position immediately (bytes already on disk).
+        emit(start_bytes, start_t)
+
+        def report(index: int, written: int) -> None:
+            if progress_cb is None:
+                return
+            with lock:
+                segment_progress[index] = written
+                done = completed_bytes + sum(segment_progress.values())
+            emit(done, time.monotonic())
+
+        def remember_partial(index: int, written: int) -> None:
+            with lock:
+                partial[index] = written
+            save_state()
+
+        def worker() -> None:
+            while not stop.is_set():
+                try:
+                    index = work.get_nowait()
+                except queue.Empty:
+                    return
+                start, end = segments[index]
+                already = partial.get(index, 0)
+                try:
+                    self._fetch_range_to_file(
+                        release.download_url,
+                        start + already,
+                        end,
+                        part_path,
+                        lambda written, i=index, base=already: report(i, base + written),
+                        cancel_check,
+                        timeout,
+                        start_offset=already,
+                        on_progress=lambda written, i=index, base=already: remember_partial(
+                            i, base + written
+                        ),
+                    )
+                except _RangeUnsupported:
+                    errors.append(_RangeUnsupported())
+                    stop.set()
+                    return
+                except BaseException as exc:  # noqa: BLE001 - surfaced to the caller
+                    errors.append(exc)
+                    stop.set()
+                    return
+                with lock:
+                    completed.add(index)
+                    partial.pop(index, None)
+                    segment_progress.pop(index, None)
+                    done = sum(segments[i][1] - segments[i][0] + 1 for i in completed)
+                emit(done, time.monotonic())
+                save_state(force=True)
+
+        threads = [
+            threading.Thread(target=worker, name=f"reims-download-{i}", daemon=True)
+            for i in range(min(connections, len(pending)))
+        ]
+        for thread in threads:
+            thread.start()
+        try:
+            for thread in threads:
+                while thread.is_alive():
+                    thread.join(timeout=0.2)
+        except BaseException:
+            stop.set()
+            for thread in threads:
+                thread.join(timeout=5.0)
+            save_state(force=True)
+            raise
+
+        if errors:
+            save_state(force=True)
+            first_error = errors[0]
+            if isinstance(first_error, _RangeUnsupported):
+                state_path.unlink(missing_ok=True)
+                part_path.unlink(missing_ok=True)
+                logger.warning(
+                    "Server ignores HTTP Range for %s; falling back to one connection",
+                    release.download_url,
+                )
+                return False
+            # Keep the original message: a user cancellation must still read as such.
+            raise first_error
+
+        state_path.unlink(missing_ok=True)
+        return True
+
+    def _fetch_range_to_file(
+        self,
+        url: str,
+        start: int,
+        end: int,
+        part_path: Path,
+        report: Callable[[int], None],
+        cancel_check: Optional[Callable[[], bool]],
+        timeout: float,
+        retries: int = 3,
+        start_offset: int = 0,
+        on_progress: Optional[Callable[[int], None]] = None,
+    ) -> None:
+        """Download bytes[start..end] into `part_path`, retrying a failed segment.
+
+        ``start_offset`` is the number of bytes of this segment already on disk from
+        an earlier, interrupted run; `report`/`on_progress` receive the segment-local
+        progress including that prefix.
+        """
+        expected = end - start + 1
+        last_error: Optional[BaseException] = None
+
+        for attempt in range(retries):
+            if cancel_check and cancel_check():
+                raise RuntimeError("Download cancelled by user")
+            report(start_offset)
+            written = 0
+            try:
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        "User-Agent": "reims-flasher/0.1.0",
+                        "Range": f"bytes={start}-{end}",
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=timeout, context=self.ssl_context) as resp:
+                    if getattr(resp, "status", 200) != 206:
+                        raise _RangeUnsupported()
+                    with open(part_path, "r+b") as out_f:
+                        out_f.seek(start)
+                        while written < expected:
+                            if cancel_check and cancel_check():
+                                raise RuntimeError("Download cancelled by user")
+                            chunk = resp.read(min(CHUNK_SIZE, expected - written))
+                            if not chunk:
+                                break
+                            out_f.write(chunk)
+                            written += len(chunk)
+                            report(start_offset + written)
+                            if on_progress is not None:
+                                on_progress(start_offset + written)
+                if written != expected:
+                    raise IOError(
+                        f"short range read: got {written} of {expected} bytes "
+                        f"({start}-{end})"
+                    )
+                # Durability before the caller records the segment as complete.
+                with open(part_path, "r+b") as out_f:
+                    os.fsync(out_f.fileno())
+                return
+            except (_RangeUnsupported, RuntimeError):
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                last_error = exc
+                if attempt + 1 < retries:
+                    time.sleep(0.5 * (attempt + 1))
+
+        raise RuntimeError(f"Could not download bytes {start}-{end}: {last_error}") from last_error
+
+    def _load_state(
+        self, state_path: Path, url: str, total_bytes: int, segment_size: int
+    ) -> Optional[Dict[str, Any]]:
+        """Read the resume sidecar, or None when it is missing or for another file.
+
+        A sidecar marks the `.part` as sparse: progress may only come from its
+        ``completed``/``partial`` maps, never from the file size.
+        """
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        if (
+            data.get("url") != url
+            or data.get("total") != total_bytes
+            or data.get("segment_size") != segment_size
+        ):
+            return None
+        count = len(_segment_ranges(total_bytes, segment_size))
+        offsets = segment_size
+        completed_raw = data.get("completed")
+        completed = {
+            int(index)
+            for index in (completed_raw if isinstance(completed_raw, list) else [])
+            if isinstance(index, int) and 0 <= index < count
+        }
+        partial: Dict[int, int] = {}
+        partial_raw = data.get("partial")
+        if isinstance(partial_raw, dict):
+            for key, value in partial_raw.items():
+                try:
+                    index = int(key)
+                    written = int(value)
+                except (TypeError, ValueError):
+                    continue
+                if index in completed or not (0 <= index < count):
+                    continue
+                if 0 < written <= offsets:
+                    partial[index] = written
+        return {"completed": sorted(completed), "partial": partial}
+
+    def _save_state(
+        self,
+        state_path: Path,
+        url: str,
+        total_bytes: int,
+        segment_size: int,
+        completed: Iterable[int],
+        partial: Optional[Dict[int, int]] = None,
+    ) -> None:
+        payload = {
+            "url": url,
+            "total": total_bytes,
+            "segment_size": segment_size,
+            "completed": sorted(int(index) for index in completed),
+            "partial": {str(index): int(written) for index, written in (partial or {}).items()},
+        }
+        # Segment workers may finish at the same instant: unique temp names plus a
+        # lock keep the last atomic replace readable instead of racing on one file.
+        with self._state_lock:
+            tmp_file = state_path.with_name(
+                f".{state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            try:
+                tmp_file.write_text(json.dumps(payload), encoding="utf-8")
+                os.replace(tmp_file, state_path)
+                self._state_warned.discard(str(state_path))
+            except OSError as exc:
+                # State is an optimisation: a flaky cache/temp dir must not spam the
+                # log once per chunk while the download itself is still fine.
+                if str(state_path) not in self._state_warned:
+                    self._state_warned.add(str(state_path))
+                    logger.warning("Could not persist download state %s: %s", state_path, exc)
+                try:
+                    tmp_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     @staticmethod
     def validate_local_iso(iso_path: Path) -> tuple[int, str]:

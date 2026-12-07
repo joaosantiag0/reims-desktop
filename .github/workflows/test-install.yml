@@ -1,0 +1,209 @@
+name: Install smoke test (ISO)
+
+# Prova que o ISO PUBLICADO instala e inicializa — offline, sem interação.
+#
+# Motivo: o bug do 0.4.0 (sistema instalado sem /usr/lib/grub/x86_64-efi fazia o
+# Calamares cair no apt e a instalação só terminar com internet, corrigido em
+# 4c7cd7d) passou por todos os pipelines. Nenhum deles instalava a ISO:
+# release.yml publica .deb, build-iso-lubuntu.yml só confere o manifest.json,
+# nightly.yml roda pytest + .deb e ci.yml só faz testes estáticos.
+#
+# Este workflow é o gate: build-iso-lubuntu.yml e release.yml só publicam
+# depois que ele passa (camada 'install-smoke' nos artifacts). Uma falha aqui
+# bloqueia o site de downloads (VPS) e o GitHub Release.
+#
+# Como build-iso-lubuntu.yml já tem a ISO em mãos, o caminho normal é reusar
+# o artifact `reims-os-lubuntu-iso`. Para rodar sem rebuild, use workflow_call
+# ou disparo manual com o nome do artifact/URL.
+on:
+  workflow_call:
+    inputs:
+      iso_artifact:
+        description: "Nome do artifact com a ISO (vazio: não consome artifact)"
+        required: false
+        type: string
+        default: ""
+      marker_artifact:
+        description: "Nome do artifact que carrega o marcador de sucesso"
+        required: false
+        type: string
+        default: "install-smoke"
+      iso_url:
+        description: "URL alternativa da ISO (ex.: download do site)"
+        required: false
+        type: string
+        default: ""
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "URL da ISO a testar (ex.: https://reims-desktop.stageapps.com.br/...iso)"
+        required: false
+        default: ""
+      iso_artifact:
+        description: "Nome do artifact com a ISO (alternativa ao URL)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  # Um teste por ref: o smoke test é caro (VM real) e o mais novo vence.
+  group: install-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ISO_NAME: reims-os-lubuntu-24.04-amd64.iso
+
+jobs:
+  install-smoke:
+    name: install-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        # A ISO (~2,7 GiB) + o disco da VM (~24 GiB) não cabem no runner padrão
+        # junto com o toolcache.
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install VM dependencies
+        run: |
+          sudo apt-get update
+          # qemu-system-x86: a VM; ovmf: firmware UEFI; xorriso: valida a ISO.
+          # genisoimage/xorriso também servem para inspecionar o El Torito.
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf xorriso
+          qemu-system-x86_64 --version
+          ls -l /usr/share/OVMF/OVMF_CODE*.fd
+
+      - name: Enable KVM for the runner user
+        # O runner não está no grupo kvm e um `usermod` não vale para o job em
+        # andamento; a regra udev dá acesso ao device imediatamente. Sem isto o
+        # QEMU cai em TCG e a instalação não termina dentro do timeout.
+        run: |
+          set -euo pipefail
+          if [[ ! -e /dev/kvm ]]; then
+            echo "::error::/dev/kvm não existe neste runner; o smoke test precisa de virtualização."
+            echo "Use um runner maior/self-hosted com KVM (veja CONTRIBUTING.md)." >&2
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+          python3 - <<'PY'
+          import os, sys
+          sys.exit(0 if os.access("/dev/kvm", os.R_OK | os.W_OK) else "KVM não acessível")
+          PY
+
+      - name: Obtain the ISO
+        env:
+          ISO_URL: ${{ inputs.iso_url }}
+          ISO_ARTIFACT: ${{ inputs.iso_artifact }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          target="dist/${ISO_NAME}"
+          if [[ -n "${ISO_ARTIFACT}" ]]; then
+            # O artifact é baixado no step seguinte (actions/download-artifact
+            # precisa de `uses:`, não pode rodar neste shell).
+            echo "ISO virá do artifact ${ISO_ARTIFACT}"
+          elif [[ -n "${ISO_URL}" ]]; then
+            echo "Baixando ${ISO_URL}"
+            curl -fL --retry 3 -o "${target}" "${ISO_URL}"
+            # Sidecar oficial, quando existir: valida o download antes da VM.
+            if curl -fsSL --retry 2 -o "${target}.sha256" "${ISO_URL}.sha256"; then
+              ( cd dist && sha256sum -c "${ISO_NAME}.sha256" )
+            else
+              echo "::warning::sidecar .sha256 indisponível para ${ISO_URL}"
+              rm -f "${target}.sha256"
+            fi
+          else
+            echo "::error::Informe iso_url ou iso_artifact (ou chame via workflow_call a partir do build)." >&2
+            exit 1
+          fi
+          ls -lh dist/
+
+      - name: Download the ISO artifact
+        if: inputs.iso_artifact != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.iso_artifact }}
+          path: dist
+
+      - name: Normalize the ISO file name
+        # O artifact do build pode trazer um nome diferente; o harness usa o
+        # env ISO_NAME para os sidecars.
+        run: |
+          set -euo pipefail
+          if [[ ! -f "dist/${ISO_NAME}" ]]; then
+            found="$(find dist -maxdepth 2 -name '*.iso' | head -n1)"
+            [[ -n "${found}" ]] || { echo "::error::nenhuma ISO no artifact"; exit 1; }
+            mv -f "${found}" "dist/${ISO_NAME}"
+          fi
+          [[ -f "dist/${ISO_NAME}.sha256" ]] || ( cd dist && sha256sum "${ISO_NAME}" > "${ISO_NAME}.sha256" )
+          ls -lh dist/
+
+      - name: Smoke test the ISO (install + boot the installed disk)
+        run: |
+          set -euo pipefail
+          python3 scripts/install_smoke_test.py \
+            --iso "dist/${ISO_NAME}" \
+            --workdir build/install-smoke \
+            --accel kvm \
+            --smp 4 --mem-mb 4096 --disk-gib 24 \
+            --install-timeout 5400 --verify-timeout 1200 \
+            --json-out build/install-smoke/summary.json
+
+      - name: Upload the serial logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-smoke-logs
+          path: |
+            build/install-smoke/install-serial.log
+            build/install-smoke/verify-serial.log
+            build/install-smoke/summary.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish the success marker
+        # O gate de publicação confere este artifact: sem ele (por exemplo, se
+        # o job foi cancelado) a ISO não é publicada.
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p build/install-smoke
+          {
+            echo "iso=${ISO_NAME}"
+            echo "sha256=$(cut -d' ' -f1 "dist/${ISO_NAME}.sha256")"
+            echo "commit=${GITHUB_SHA}"
+            echo "run=${GITHUB_RUN_ID}"
+            echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > build/install-smoke/install-smoke-passed
+
+      - name: Upload the success marker
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.marker_artifact || 'install-smoke' }}
+          path: build/install-smoke/install-smoke-passed
+          retention-days: 30

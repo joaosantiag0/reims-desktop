@@ -224,6 +224,104 @@ class TestIsoRemastering(unittest.TestCase):
         res = subprocess.run(["bash", "-n", str(hook)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    # --- Instalação precisa funcionar SEM internet ---------------------------
+    #
+    # A instalação falhava num notebook offline com "Installation Failed" e
+    # `apt-get update && apt-get install -y grub-efi-amd64-bin efibootmgr`
+    # terminando em 100 ("Temporary failure resolving 'archive.ubuntu.com'").
+    # A causa: o rootfs era publicado sem /usr/lib/grub/x86_64-efi porque o
+    # `apt-get install` do remaster abortava — o kernel mainline do passo 5
+    # deixa o dpkg com dependências quebradas (headers dependem de libssl4).
+
+    def test_remaster_ships_grub_efi_modules_for_offline_install(self):
+        """O rootfs precisa trazer /usr/lib/grub/x86_64-efi para o grub-install."""
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("/usr/lib/grub/x86_64-efi", content)
+        # Conserta o dpkg antes de recorrer ao apt...
+        self.assertIn("dpkg --configure -a", content)
+        self.assertIn("apt-get -f install", content)
+        # ...e ainda tem o host de build como rede de segurança.
+        self.assertIn("cp -a /usr/lib/grub/x86_64-efi", content)
+        self.assertIn("efibootmgr", content)
+
+    def test_remaster_fails_loudly_without_grub_efi_modules(self):
+        """Publicar sem os módulos do GRUB deve avisar, não passar em silêncio."""
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("instalação offline de UEFI vai falhar", content)
+
+    def test_calamares_bootloader_step_skips_apt_when_modules_exist(self):
+        """Sem rede, o passo do bootloader não pode rodar apt se já há módulos."""
+        conf = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "modules"
+            / "before_bootloader_context.conf"
+        )
+        content = conf.read_text(encoding="utf-8")
+        commands = [
+            line.strip()[1:].strip()
+            for line in content.splitlines()
+            if line.strip().startswith("- command:")
+        ]
+        self.assertTrue(commands, "before_bootloader_context.conf sem comandos")
+        command = commands[0]
+        # Sai cedo quando os módulos já existem: nada de apt na instalação normal.
+        self.assertIn("/usr/lib/grub/x86_64-efi", command)
+        self.assertIn("exit 0", command)
+        # O apt só aparece como último recurso, e não pode ser o primeiro passo.
+        self.assertLess(
+            command.index("/usr/lib/grub/x86_64-efi"),
+            command.index("apt-get"),
+            "o apt precisa vir depois da checagem dos módulos",
+        )
+
+    def test_calamares_bootloader_step_does_not_abort_the_install(self):
+        """Faltando os módulos e sem rede, o passo não deve derrubar a instalação.
+
+        O contexto anterior rodava `apt-get update && apt-get install ...` como
+        único comando: sem rede o exit 100 abortava o Calamares no fim do
+        processo, depois de particionar e copiar o sistema.
+        """
+        conf = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "modules"
+            / "before_bootloader_context.conf"
+        )
+        content = conf.read_text(encoding="utf-8")
+        self.assertNotIn('if [ ! -d /usr/lib/grub/x86_64-efi ]; then apt-get update', content)
+        # O comando precisa terminar em `exit 0` mesmo quando o apt falha.
+        self.assertIn("exit 0", content)
+        self.assertIn("nao foi possivel instalar", content)
+
+    def test_calamares_welcome_does_not_require_internet(self):
+        """`internet` não pode estar em `required`: o ISO é instalável offline."""
+        conf = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "modules"
+            / "welcome.conf"
+        )
+        content = conf.read_text(encoding="utf-8")
+        required_block = content.split("required:", 1)[1]
+        required_entries = {
+            line.strip().lstrip("- ").strip()
+            for line in required_block.splitlines()
+            if line.strip().startswith("- ")
+        }
+        self.assertNotIn("internet", required_entries)
+
+    def test_remaster_script_is_valid_bash(self):
+        script = self.scripts_dir / "remaster_iso.sh"
+        res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 
 if __name__ == "__main__":
