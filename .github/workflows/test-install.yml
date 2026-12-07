@@ -181,6 +181,8 @@ jobs:
           path: |
             build/install-smoke/install-serial.log
             build/install-smoke/verify-serial.log
+            build/install-smoke/qemu-install-stderr.log
+            build/install-smoke/qemu-verify-stderr.log
             build/install-smoke/summary.json
           if-no-files-found: warn
           retention-days: 14

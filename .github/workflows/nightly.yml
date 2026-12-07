@@ -21,9 +21,13 @@ concurrency:
 
 jobs:
   nightly:
-    name: Nightly build (branch ${{ github.ref_name }})
-    # Repository sanity: the scheduled run must not run from a stale ref.
-    if: github.ref == 'refs/heads/nightly'
+    name: Nightly build (nightly)
+    # `schedule` always starts from the default branch (main), so `github.ref` is
+    # `refs/heads/main` on a scheduled run. Gating on
+    # `github.ref == 'refs/heads/nightly'` made every cron run "skipped" (run
+    # 47855359327) and the daily nightly never happened — only the push did. The
+    # working ref comes from the checkout below, not from the event ref.
+    if: github.event_name == 'schedule' || github.ref == 'refs/heads/nightly'
     runs-on: ubuntu-24.04
     env:
       QT_QPA_PLATFORM: offscreen
@@ -33,6 +37,17 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: nightly
+
+      - name: Resolve the nightly commit
+        # `github.sha`/`github.ref_name` describe the event, not the checkout: on
+        # a scheduled run they would be main's commit and branch. The
+        # `nightly-build` tag has to point at the nightly HEAD, otherwise the
+        # pre-release would publish main's packages as "nightly".
+        id: target
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "branch=$(git rev-parse --abbrev-ref HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -77,12 +92,12 @@ jobs:
 
       - name: Move the nightly release tag to this commit
         run: |
-          # A release precisa de uma tag, mas `nightly` é também o nome da
-          # branch — uma tag homônima torna `git push origin <ref>` ambíguo
-          # ("matches more than one"). Use um namespace de tag distinto.
+          # A release needs a tag, but `nightly` is also the branch name — a tag
+          # with the same name makes `git push origin <ref>` ambiguous ("matches
+          # more than one"). Use a distinct tag namespace.
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag -f nightly-build "$GITHUB_SHA"
+          git tag -f nightly-build "${{ steps.target.outputs.sha }}"
           git push -f origin refs/tags/nightly-build
 
       - name: Publish nightly prerelease
@@ -91,7 +106,7 @@ jobs:
           tag_name: nightly-build
           name: Reims Desktop (nightly)
           body: |
-            Automated nightly build from `nightly` @ ${{ github.sha }}.
+            Automated nightly build from `nightly` @ ${{ steps.target.outputs.sha }}.
 
             Stable releases are cut from `main`; do not use these packages on a
             production machine.
@@ -103,6 +118,7 @@ jobs:
             dist/reims-gui_*.deb
             dist/reims-web_*.deb
 
-# A ISO da nightly é construída e instalada por build-iso-lubuntu.yml (push em
-# `nightly`, sem publicar no site). Este workflow deixa a nightly verde em
-# testes unitários + .deb; a combinação dos dois é o que promote.yml exige.
+# The ISO of the nightly is built and installed by build-iso-lubuntu.yml (push
+# to `nightly`, without publishing to the site). This workflow keeps the nightly
+# green on unit tests + .deb; the combination of the two is what promote.yml
+# requires.

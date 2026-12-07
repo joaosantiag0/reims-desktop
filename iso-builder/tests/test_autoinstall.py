@@ -8,6 +8,8 @@ shell syntax) is verified here so a typo fails in CI instead of on a VM.
 from __future__ import annotations
 
 import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -15,6 +17,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 AI_DIR = REPO_ROOT / "iso-builder" / "live" / "autoinstall"
+SCRIPT = AI_DIR / "reims-autoinstall.sh"
 
 
 def _read(name: str) -> str:
@@ -44,6 +47,265 @@ class TestAutoinstallFiles(unittest.TestCase):
             text = _read(name)
             self.assertIn("pipefail", text)
             self.assertRegex(text, r"set -[euo]*o? ?pipefail")
+
+
+class TestEmitWritesToSerialForReal(unittest.TestCase):
+    """Executa o `emit` do script contra arquivos, não só checa o texto.
+
+    Os testes acima verificam a forma do script; este prova o comportamento:
+    com um "serial" gravável no lugar de /dev/ttyS0, cada linha aparece nos
+    dois destinos, e o marcador de falha chega com o motivo.
+    """
+
+    def _run_script(self, tmp: Path, body: str, expect_rc: int = 0) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        # Extrai o bloco de sinks e as funções, apontando os devices para tmp.
+        head = script.split("mkdir -p \"${RUN_DIR}\"", 1)[0]
+        block = script.split("mkdir -p \"${RUN_DIR}\"", 1)[1].split("fw_cfg_param() {", 1)[0]
+        runner = textwrap.dedent(
+            f"""
+            set -uo pipefail
+            RUN_DIR="{tmp}/run"; mkdir -p "$RUN_DIR"
+            MARKER_OK="REIMS-AUTOINSTALL-OK"
+            MARKER_FAIL="REIMS-AUTOINSTALL-FAIL"
+            CONSOLE="{tmp}/console"
+            : > "$CONSOLE"
+            """
+        ) + block.replace(
+            'for candidate in /dev/ttyS0 /dev/ttyS1; do',
+            f'for candidate in {tmp}/ttyS0; do',
+        ) + "\n" + body
+        res = subprocess.run(["bash", "-c", runner], capture_output=True, text=True)
+        self.assertEqual(res.returncode, expect_rc, res.stderr)
+
+    def test_log_and_marker_reach_console_and_serial(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "ttyS0").write_text("", encoding="utf-8")
+            self._run_script(tmp, 'log "uma linha"\nemit "${MARKER_OK}"')
+            for name in ("console", "ttyS0", "run/autoinstall.log"):
+                text = (tmp / name).read_text(encoding="utf-8")
+                self.assertIn("uma linha", text, f"{name} sem o log")
+                self.assertIn(smoke_marker := smoke_marker_ok(), text, f"{name} sem o marcador")
+
+    def test_die_puts_the_failure_reason_on_the_serial(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "ttyS0").write_text("", encoding="utf-8")
+            body = textwrap.dedent(
+                """
+                die() {
+                    log "FALHA: $*"
+                    emit "${MARKER_FAIL}: $*"
+                    sync
+                    return 1
+                }
+                die "esperado exatamente 1 disco"
+                """
+            )
+            self._run_script(tmp, body, expect_rc=1)
+            serial = (tmp / "ttyS0").read_text(encoding="utf-8")
+            self.assertIn("REIMS-AUTOINSTALL-FAIL", serial)
+            self.assertIn("exatamente 1 disco", serial)
+
+    def test_console_still_receives_everything(self):
+        """O serial é uma adição: nada pode sumir do console."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "ttyS0").write_text("", encoding="utf-8")
+            self._run_script(tmp, 'log "visivel na tela"')
+            self.assertIn("visivel na tela", (tmp / "console").read_text(encoding="utf-8"))
+
+
+def smoke_marker_ok() -> str:
+    return "REIMS-AUTOINSTALL-OK"
+
+
+class TestAutoinstallSerialVisibility(unittest.TestCase):
+    """Os marcadores e o motivo do die() precisam chegar ao serial.
+
+    Na segunda build nightly, a VM saiu aos ~67 s e o log serial (lido pelo
+    harness via QEMU `-serial file:...`) tinha só a saída do OVMF: o script
+    escrevia em /dev/console, que na sessão live é o VGA. Sem saída serial,
+    nenhum guard podia ser identificado.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = _read("reims-autoinstall.sh")
+
+    def test_detects_a_serial_device(self):
+        self.assertIn("/dev/ttyS0", self.script)
+        self.assertIn('SERIAL=""', self.script)
+
+    def test_writes_to_serial_in_addition_to_console(self):
+        # console não pode ser removido: a sessão live normal continua nele.
+        self.assertIn("CONSOLE=\"/dev/console\"", self.script)
+        self.assertIn('SINKS+=("${SERIAL}")', self.script)
+        self.assertIn('SINKS+=("${CONSOLE}")', self.script)
+
+    def test_no_longer_uses_tee_on_a_single_console(self):
+        """`tee -a /dev/console` só atingia o VGA; agora há sinks múltiplos."""
+        code = "\n".join(
+            ln for ln in self.script.splitlines() if not ln.lstrip().startswith("#")
+        )
+        self.assertNotIn("tee -a", code)
+
+    def test_die_writes_the_reason_before_poweroff(self):
+        raw = self.script.split("die() {", 1)[1].split("\n}", 1)[0]
+        # Só o código: o comentário acima cita `poweroff` antes do marcador.
+        die = "\n".join(
+            ln for ln in raw.splitlines() if not ln.lstrip().startswith("#")
+        )
+        self.assertIn("MARKER_FAIL", die)
+        # O motivo é escrito ANTES do desligue; depois não há como ler nada.
+        self.assertLess(die.index("MARKER_FAIL"), die.index("poweroff"))
+        self.assertIn("sync", die)
+        self.assertLess(die.index("sync"), die.index("poweroff"))
+
+    def test_success_marker_goes_through_the_sinks(self):
+        self.assertIn('emit "${MARKER_OK}"', self.script)
+
+    def test_calamares_log_is_mirrored_to_serial(self):
+        # Antes ia só para o console; o harness precisa ver no serial.
+        block = self.script.split("collect_calamares_log()", 1)[1].split("\n}", 1)[0]
+        self.assertIn("emit", block)
+
+
+class TestLiveGrubGetsSerialConsole(unittest.TestCase):
+    """A ISO live precisa de console=ttyS0 para o harness ver o kernel.
+
+    No sistema instalado o script já adicionava console=ttyS0, mas o GRUB do
+    live não tinha: um panic do casper antes do userspace ficava invisível.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.slim = (REPO_ROOT / "iso-builder" / "scripts" / "slim_iso.sh").read_text(
+            encoding="utf-8"
+        )
+
+    def test_adds_serial_console_to_the_live_grub(self):
+        self.assertIn("console=ttyS0,115200", self.slim)
+
+    def test_graphical_console_comes_last_so_live_boot_is_unchanged(self):
+        # O kernel dá /dev/console ao ÚLTIMO console=, então `tty0` precisa vir
+        # por último: o gráfico continua sendo /dev/console e o serial só
+        # recebe uma cópia. A ordem inversa mandava a sessão live para o serial.
+        # (O comentário acima do código cita a ordem errada de propósito, então
+        # a checagem olha só a linha de atribuição.)
+        line = next(
+            ln for ln in self.slim.splitlines() if ln.startswith("SERIAL_CONSOLE=")
+        )
+        self.assertIn("console=ttyS0,115200 console=tty0", line)
+        self.assertNotIn("console=tty0 console=ttyS0", line)
+
+    def test_last_console_token_is_always_the_graphical_one(self):
+        """Invariante, não a string exata: o último console= tem de ser tty0.
+
+        O kernel entrega /dev/console ao último `console=`; inverter a ordem
+        (como já aconteceu nesta correção) move a sessão live para o serial
+        sem quebrar nenhum outro teste. Esta é a checagem que impede isso.
+        """
+        import re
+
+        line = next(
+            ln for ln in self.slim.splitlines() if ln.startswith("SERIAL_CONSOLE=")
+        )
+        value = line.split("=", 1)[1].strip().strip('"')
+        consoles = re.findall(r"console=([^,\s]+)", value)
+        self.assertEqual(consoles[-1], "tty0", f"último console= não é tty0: {value}")
+        self.assertIn("ttyS0", consoles, f"serial ausente: {value}")
+
+    def test_is_idempotent(self):
+        # Reaplicar não pode duplicar os tokens.
+        self.assertIn('grep -q "console=ttyS0"', self.slim)
+        self.assertIn('grep -q "boot=casper"', self.slim)
+
+
+class TestCasperKernelSelection(unittest.TestCase):
+    """O casper/vmlinuz deve ser o kernel que o chroot acabou de instalar.
+
+    Com mais de um kernel no rootfs, o glob lexicográfico escolhia o
+    "primeiro" (7.0.0-44) em vez do mais novo (7.3.7), deixando kernel e
+    módulos incompatíveis no live.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.remaster = (
+            REPO_ROOT / "iso-builder" / "scripts" / "remaster_iso.sh"
+        ).read_text(encoding="utf-8")
+
+    def test_selects_the_newest_kernel_version(self):
+        block = self.remaster.split("Sincronizando vmlinuz-", 1)[0]
+        self.assertIn('sort -V | tail -n 1', block)
+        self.assertIn("/lib/modules", block)
+
+    def test_syncs_a_matching_initrd(self):
+        self.assertIn('initrd.img-${KERNEL_VER}', self.remaster)
+
+
+class TestOneDiskGuardIgnoresPseudoDisks(unittest.TestCase):
+    """O guard de "exatamente 1 disco" não pode contar zram/ram/nbd.
+
+    `lsblk` dá TYPE "disk" a qualquer bloco sem `device/type` (default do
+    util-linux), então o zram que o live cria no boot aparecia como um segundo
+    disco e o instalador recusava rodar:
+
+        REIMS-AUTOINSTALL-FAIL: esperado exatamente 1 disco, encontrado(s) 2:
+        /dev/zram0 /dev/vda
+
+    Este teste executa o filtro real do script, não só procura a string.
+    """
+
+    def _disks(self, listing: str) -> list[str]:
+        script = _read("reims-autoinstall.sh")
+        lines = script.splitlines()
+        start = next(i for i, ln in enumerate(lines) if ln.startswith("block_disks()"))
+        end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+        body = "\n".join(lines[start + 1:end])
+        # Troca o `lsblk` pela listagem que o teste quer simular.
+        body = body.replace("lsblk -dnpo NAME,TYPE 2>/dev/null", "cat")
+        proc = subprocess.run(
+            ["bash", "-c", f"set -uo pipefail\n{body}"],
+            input=listing, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+
+    def test_zram_does_not_count_as_a_disk(self):
+        # Layout real do live: o casper monta loop, zram-config cria zram0,
+        # o CD-ROM é rom e o alvo é vda.
+        listing = (
+            "/dev/loop0 loop\n"
+            "/dev/sr0 rom\n"
+            "/dev/zram0 disk\n"
+            "/dev/vda disk\n"
+        )
+        self.assertEqual(self._disks(listing), ["/dev/vda"])
+
+    def test_real_disk_controllers_still_count(self):
+        for name in ("/dev/sda", "/dev/vdb", "/dev/nvme0n1", "/dev/hda",
+                     "/dev/xvda", "/dev/mmcblk0"):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self._disks(f"{name} disk\n/dev/zram0 disk\n"), [name]
+                )
+
+    def test_two_real_disks_are_still_refused(self):
+        listing = "/dev/vda disk\n/dev/vdb disk\n/dev/zram0 disk\n"
+        self.assertEqual(self._disks(listing), ["/dev/vda", "/dev/vdb"])
+
+    def test_ram_and_nbd_are_ignored(self):
+        listing = "/dev/ram0 disk\n/dev/nbd0 disk\n/dev/vda disk\n"
+        self.assertEqual(self._disks(listing), ["/dev/vda"])
+
+    def test_the_guard_still_dies_on_two_disks(self):
+        # A mensagem de recusa continua existindo: o filtro não afrouxou.
+        script = _read("reims-autoinstall.sh")
+        self.assertIn("esperado exatamente 1 disco", script)
+        self.assertIn("Recusando apagar um disco arbitrário", script)
 
 
 class TestAutoinstallOnlyRunsWhenAsked(unittest.TestCase):

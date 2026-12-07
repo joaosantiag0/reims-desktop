@@ -361,6 +361,167 @@ class TestSerialMarkers(unittest.TestCase):
                                                 smoke.MARKER_OK))
 
 
+class TestFailureReasonExtraction(unittest.TestCase):
+    """O motivo do die() precisa chegar à mensagem de erro.
+
+    Antes, o harness só dizia "REIMS-AUTOINSTALL-FAIL"; o motivo (qual guard
+    disparou) ficava no VGA e se perdia no poweroff.
+    """
+
+    def _write(self, content: str) -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        p = Path(tmp.name) / "serial.log"
+        p.write_text(content, encoding="utf-8")
+        return p
+
+    def test_extracts_the_reason_after_the_marker(self):
+        log = self._write(
+            "[reims-autoinstall] instalando...\n"
+            "REIMS-AUTOINSTALL-FAIL: esperado exatamente 1 disco, encontrado(s) 2\n"
+        )
+        self.assertIn("exatamente 1 disco", smoke._fail_reason(log))
+
+    def test_returns_empty_without_a_failure_marker(self):
+        self.assertEqual(smoke._fail_reason(self._write("nada aqui\n")), "")
+
+    def test_ignores_ansi_escape_sequences(self):
+        log = self._write("\x1b[2J\x1b[01;01HREIMS-AUTOINSTALL-FAIL: senha recusada\n")
+        self.assertEqual(smoke._fail_reason(log), "senha recusada")
+
+    def test_missing_file_is_empty_not_an_exception(self):
+        self.assertEqual(smoke._fail_reason(Path("/nonexistent/x.log")), "")
+
+
+class TestSerialTailRendering(unittest.TestCase):
+    def test_tail_strips_ansi_and_keeps_the_end(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "serial.log"
+        log.write_text("\x1b[2J\x1b[01;01HBdsDxe: loading\n" + "linha\n" * 40,
+                       encoding="utf-8")
+        rendered = smoke._tail(log, lines=5)
+        self.assertNotIn("\x1b", rendered)
+        self.assertIn("linha", rendered)
+
+    def test_missing_log_renders_a_readable_notice(self):
+        self.assertIn("sem log", smoke._tail(Path("/nonexistent/s.log")))
+
+
+class TestEarlyQemuExitMessage(unittest.TestCase):
+    """Regressão da segunda build nightly.
+
+    O QEMU saiu sozinho aos ~67s, mas o harness relatava "não terminou em
+    5400s", o que apontou o diagnóstico para o lado errado. A mensagem agora
+    precisa dizer que o QEMU saiu cedo, com o código e o serial.
+    """
+
+    def _run_with_fake_qemu(self, *, exit_code: int, serial_text: str,
+                            timeout_s: int = 5400) -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        serial = root / "install-serial.log"
+        serial.write_text(serial_text, encoding="utf-8")
+
+        class FakePopen:
+            returncode = exit_code
+
+            def __init__(self, *a, **kw):
+                # Simula o QEMU morrendo imediatamente.
+                pass
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+            def kill(self):
+                pass
+
+        opts = smoke.SmokeOptions(iso=root / "x.iso", workdir=root,
+                                  install_timeout_s=timeout_s)
+        with mock.patch.object(smoke.subprocess, "Popen", FakePopen), \
+             mock.patch.object(smoke.time, "sleep", lambda *_: None):
+            with self.assertRaises(smoke.SmokeTestError) as ctx:
+                smoke.run_install_phase(opts, "kvm", root / "c", root / "v",
+                                        root / "d.qcow2", serial)
+        return str(ctx.exception)
+
+    def test_early_exit_says_so_instead_of_reporting_the_timeout(self):
+        msg = self._run_with_fake_qemu(
+            exit_code=1,
+            serial_text="BdsDxe: starting Boot0001\n",
+        )
+        self.assertIn("saiu cedo", msg)
+        self.assertIn("código 1", msg)
+        # O texto enganoso de timeout não pode aparecer.
+        self.assertNotIn("não terminou em 5400s", msg)
+
+    def test_early_exit_includes_the_serial_tail(self):
+        msg = self._run_with_fake_qemu(
+            exit_code=0,
+            serial_text="BdsDxe: starting Boot0001\npanic - not syncing\n",
+        )
+        self.assertIn("panic - not syncing", msg)
+
+    def test_early_exit_mentions_the_qemu_stderr_file(self):
+        msg = self._run_with_fake_qemu(exit_code=1, serial_text="x\n")
+        self.assertIn("qemu-install-stderr.log", msg)
+
+    def test_failure_marker_wins_and_carries_the_reason(self):
+        msg = self._run_with_fake_qemu(
+            exit_code=0,
+            serial_text="REIMS-AUTOINSTALL-FAIL: senha padrão recusada\n",
+        )
+        self.assertIn("senha padrão recusada", msg)
+
+
+class TestQemuStderrIsCaptured(unittest.TestCase):
+    """O stderr do QEMU ia para DEVNULL; um crash ficava indiagnosticável."""
+
+    def test_run_install_phase_opens_a_stderr_file_in_the_workdir(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        serial = root / "install-serial.log"
+        opened: list[str] = []
+
+        class FakePopen:
+            returncode = 1
+
+            def __init__(self, cmd, stdout=None, stderr=None):
+                # stderr precisa ser um arquivo aberto, não DEVNULL/STDOUT.
+                opened.append(getattr(stderr, "name", str(stderr)))
+
+            def poll(self):
+                return 1
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 1
+
+            def kill(self):
+                pass
+
+        opts = smoke.SmokeOptions(iso=root / "x.iso", workdir=root, install_timeout_s=10)
+        with mock.patch.object(smoke.subprocess, "Popen", FakePopen), \
+             mock.patch.object(smoke.time, "sleep", lambda *_: None):
+            with self.assertRaises(smoke.SmokeTestError):
+                smoke.run_install_phase(opts, "kvm", root / "c", root / "v",
+                                        root / "d.qcow2", serial)
+
+        self.assertEqual(len(opened), 1)
+        self.assertIn("qemu-install-stderr.log", str(opened[0]))
+        self.assertNotIn("DEVNULL", str(opened[0]))
+
+
 class TestRfbKeystroke(unittest.TestCase):
     """The harness sends exactly one Enter; the encoding must be RFB-correct."""
 

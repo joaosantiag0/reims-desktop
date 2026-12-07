@@ -9,12 +9,19 @@ Documentation=https://github.com/joaosantiag0/reims-desktop/blob/main/CONTRIBUTI
 # Nada de `After=multi-user.target` aqui: junto com `WantedBy=multi-user.target`
 # isso é um ciclo de ordenação, e o systemd resolve o ciclo descartando um job —
 # podendo descartar justamente este.
+#
+# `After=network.target` (e não network-online): o unit não pode esperar rede
+# que talvez nunca suba. Um pedido de rede inexistente num live CD sem NIC
+# deixaria o job pendurado até o timeout do harness.
 After=network.target
 # Se o script morrer, desliga a VM em vez de deixar o harness esperando.
 FailureAction=poweroff-force
 
 [Service]
 Type=oneshot
+# O script escreve nos devices ele mesmo (console + serial). Mandar o stdout
+# também para o journal e para o console dá uma segunda cópia no journal, que
+# sobrevive ao poweroff e aparece em `journalctl -b` num diagnóstico manual.
 ExecStart=/usr/local/sbin/reims-autoinstall
 StandardOutput=journal+console
 StandardError=journal+console
