@@ -415,17 +415,21 @@ class ImageFlasher:
             return
 
         stop = threading.Event()
+        last: Optional[FlashProgress] = None
+
+        def _publish(progress: Optional[FlashProgress]) -> None:
+            nonlocal last
+            if progress is None or progress == last:
+                return
+            last = progress
+            try:
+                progress_cb(progress)
+            except Exception:  # pragma: no cover - UI errors are not fatal
+                logger.debug("elevated progress callback failed", exc_info=True)
 
         def _poll() -> None:
-            last: Optional[FlashProgress] = None
             while True:
-                progress = self._read_progress_file(progress_file)
-                if progress is not None and progress != last:
-                    last = progress
-                    try:
-                        progress_cb(progress)
-                    except Exception:  # pragma: no cover - UI errors are not fatal
-                        logger.debug("elevated progress callback failed", exc_info=True)
+                _publish(self._read_progress_file(progress_file))
                 if stop.is_set():
                     return
                 stop.wait(PROGRESS_POLL_SECONDS)
@@ -437,6 +441,10 @@ class ImageFlasher:
         finally:
             stop.set()
             poller.join(timeout=5)
+            # Flush the worker's final write: the poller may have been stopped
+            # mid-wait, or raced the file's atomic replace, and the GUI must never
+            # stay below 100% after a successful flash.
+            _publish(self._read_progress_file(progress_file))
 
     @staticmethod
     def _read_progress_file(progress_file: Path) -> Optional[FlashProgress]:
