@@ -191,29 +191,112 @@ class TestRunResolution(unittest.TestCase):
 
     def test_smoke_passed_for_commit_requires_success_and_sha(self):
         runs = [{"conclusion": "success", "head_sha": "abc", "created_at": _recent(), "id": 7}]
+        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
         with mock.patch.object(gate, "gh_runs", side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]):
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
             self.assertTrue(gate.smoke_passed_for_commit("abc", 72).ok)
             self.assertFalse(gate.smoke_passed_for_commit("def", 72).ok)
+
+    def test_green_run_without_the_marker_is_not_evidence(self):
+        """`conclusion: success` sozinho não prova que o smoke rodou.
+
+        Um run pode concluir verde sem que o passo de teste tenha executado
+        (por exemplo, um `if:` que o pulou). O marcador só é publicado em
+        `success()` do job de teste.
+        """
+        runs = [{"conclusion": "success", "head_sha": "abc", "created_at": _recent(), "id": 7}]
+        with mock.patch.object(gate, "gh_runs",
+                               side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
+            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
 
     def test_smoke_is_found_inside_the_iso_build_run(self):
         """Reusable workflows não têm run próprio: o job vive no run chamador.
 
-        Sem isto, a evidência nunca seria encontrada e toda release seria
-        bloqueada.
+        E o nome do job na API NÃO é o nome escrito no workflow: o GitHub
+        prefixa com o job chamador ("install-smoke / install-smoke"). Comparar
+        com igualdade encontrava nada e bloqueava toda release.
         """
         iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
         jobs = [
             {"name": "build-iso", "conclusion": "success"},
-            {"name": "install-smoke", "conclusion": "success"},
-            {"name": "publish", "conclusion": "skipped"},
+            {"name": "install-smoke / install-smoke", "conclusion": "success"},
+            {"name": "install-smoke / publish", "conclusion": "skipped"},
         ]
         with mock.patch.object(gate, "gh_runs",
                                side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=jobs):
+             mock.patch.object(gate, "gh_run_jobs", return_value=jobs), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
             fact = gate.smoke_passed_for_commit("abc", 72)
         self.assertTrue(fact.ok, fact.detail)
         self.assertIn("install-smoke", fact.detail)
+
+    def test_bare_job_name_still_matches_for_dispatch(self):
+        """Sem chamador (dispatch) o nome vem sem prefixo."""
+        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
+        jobs = [{"name": "install-smoke", "conclusion": "success"}]
+        with mock.patch.object(gate, "gh_runs",
+                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
+             mock.patch.object(gate, "gh_run_jobs", return_value=jobs), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
+            self.assertTrue(gate.smoke_passed_for_commit("abc", 72).ok)
+
+    def test_prefixed_job_of_another_job_does_not_match(self):
+        """`build-iso / install-smoke` não é o job do smoke test."""
+        self.assertFalse(gate.job_name_matches("build-iso / publish", "install-smoke"))
+        self.assertFalse(gate.job_name_matches("install-smoke / publish", "install-smoke"))
+        self.assertTrue(gate.job_name_matches("install-smoke / install-smoke", "install-smoke"))
+        self.assertTrue(gate.job_name_matches("install-smoke", "install-smoke"))
+        self.assertFalse(gate.job_name_matches("", "install-smoke"))
+
+    def test_no_bare_equality_against_a_reusable_job_name(self):
+        """Trava o bug: comparar o nome do job do workflow reutilizável com ==.
+
+        O GitHub reporta o job como "<caller job> / <called job>", então uma
+        igualdade contra o nome escrito em test-install.yml nunca casa e a
+        evidência some silenciosamente em todo run real.
+        """
+        source = (REPO_ROOT / "scripts" / "promotion_gate.py").read_text(encoding="utf-8")
+        self.assertNotIn('job.get("name") == "install-smoke"', source)
+        self.assertIn("job_name_matches", source)
+
+    def test_marker_artifact_is_the_primary_evidence(self):
+        """A evidência preferida é o artefato, que não depende de nenhum nome."""
+        source = (REPO_ROOT / "scripts" / "promotion_gate.py").read_text(encoding="utf-8")
+        self.assertIn("smoke_artifact_for_run", source)
+        self.assertEqual(gate.SMOKE_MARKER_ARTIFACT, "install-smoke-passed")
+
+    def test_success_marker_artifact_is_name_independent_evidence(self):
+        """O artefato sobrevive a qualquer renomeação de job."""
+        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
+        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
+        with mock.patch.object(gate, "gh_runs",
+                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
+            fact = gate.smoke_passed_for_commit("abc", 72)
+        self.assertTrue(fact.ok, fact.detail)
+        self.assertIn("artefato", fact.detail)
+
+    def test_expired_marker_artifact_is_not_evidence(self):
+        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
+        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": True}]
+        with mock.patch.object(gate, "gh_runs",
+                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
+            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
+
+    def test_similar_artifact_name_is_not_the_marker(self):
+        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
+        artifacts = [{"name": "install-smoke-passed-bak", "expired": False}]
+        with mock.patch.object(gate, "gh_runs",
+                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
+            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
 
     def test_failed_smoke_job_inside_the_run_is_not_evidence(self):
         iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "failure"}]
@@ -235,25 +318,33 @@ class TestRunResolution(unittest.TestCase):
         """A idade vem do timestamp, não do texto da mensagem."""
         runs = [{"conclusion": "success", "head_sha": "abc",
                  "created_at": "2020-01-01T00:00:00Z", "id": 7}]
+        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
         with mock.patch.object(gate, "gh_runs",
                                side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]):
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
             fact, age = gate.smoke_evidence_for_commit("abc", 72, 0.0)
         self.assertFalse(fact.ok)
         self.assertGreater(age, 72)
 
+
     def test_smoke_evidence_falls_back_to_the_known_age(self):
         # Sem nenhuma evidência, a idade do nightly é a informação útil.
         with mock.patch.object(gate, "gh_runs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]):
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
             fact, age = gate.smoke_evidence_for_commit("abc", 72, 12.5)
         self.assertFalse(fact.ok)
         self.assertEqual(age, 12.5)
 
-        runs = [{"conclusion": "success", "head_sha": "abc", "created_at": "2020-01-01T00:00:00Z", "id": 7}]
+    def test_old_smoke_run_is_not_evidence(self):
+        runs = [{"conclusion": "success", "head_sha": "abc",
+                 "created_at": "2020-01-01T00:00:00Z", "id": 7}]
+        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
         with mock.patch.object(gate, "gh_runs",
                                side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]):
+             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
+             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
             fact = gate.smoke_passed_for_commit("abc", 72)
         self.assertFalse(fact.ok)
         self.assertIn(">", fact.detail)

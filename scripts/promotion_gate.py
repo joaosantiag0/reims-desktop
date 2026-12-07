@@ -39,6 +39,9 @@ DEFAULT_MAX_AGE_HOURS = 72
 NIGHTLY_WORKFLOW = "Reims Desktop Nightly"
 INSTALL_SMOKE_WORKFLOW = "Install smoke test (ISO)"
 BUILD_ISO_WORKFLOW = "Build Reims Desktop ISO (Lubuntu remaster)"
+# Artefato publicado (somente em sucesso) pelo test-install.yml. É a evidência
+# que não depende do nome do job, que muda quando o workflow é reutilizável.
+SMOKE_MARKER_ARTIFACT = "install-smoke-passed"
 
 
 @dataclass
@@ -274,6 +277,53 @@ def gh_run_jobs(run_id: int) -> list[dict]:
         return []
 
 
+def gh_run_artifacts(run_id: int) -> list[dict]:
+    """Artifacts attached to a workflow run."""
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    res = _run([
+        "gh", "api",
+        f"/repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100",
+        "-q", ".artifacts",
+    ])
+    if res.returncode != 0:
+        return []
+    try:
+        return json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return []
+
+
+def job_name_matches(name: str, expected: str) -> bool:
+    """Does a job name from the API refer to ``expected``?
+
+    A job defined in a **reusable workflow** is not reported under its bare
+    name. GitHub prefixes it with the calling job: a job ``install-smoke`` in
+    ``test-install.yml``, called from ``build-iso-lubuntu.yml``, shows up as
+    ``install-smoke / install-smoke`` (caller / called). Comparing with ``==``
+    therefore matches nothing, forever, on every real run — the failure is
+    silent because the lookup only decides whether evidence exists.
+
+    Compare the last segment instead, and keep accepting the bare name for the
+    dispatch case (where the workflow runs on its own and has no prefix).
+    """
+    if not name:
+        return False
+    return name.rsplit(" / ", 1)[-1].strip() == expected
+
+
+def smoke_artifact_for_run(run_id: int, marker: str = SMOKE_MARKER_ARTIFACT) -> dict | None:
+    """The success marker artifact published by test-install.yml, if any.
+
+    This is the name-independent proof that the smoke test passed: the workflow
+    only uploads it on ``success()``, so its presence cannot be faked by a job
+    that was skipped or cancelled.
+    """
+    for artifact in gh_run_artifacts(run_id):
+        if artifact.get("name") == marker and not artifact.get("expired", False):
+            return artifact
+    return None
+
+
 def latest_successful(runs: list[dict], sha: str | None = None) -> dict | None:
     for run in runs:
         if run.get("conclusion") != "success":
@@ -312,14 +362,36 @@ def smoke_evidence_for_commit(sha: str, max_age_hours: int, age_floor: float) ->
     for run in gh_runs(BUILD_ISO_WORKFLOW, limit=30):
         if run.get("head_sha") != sha:
             continue
+
+        # 1. O marcador de artefato é a prova independente do nome do job: só é
+        #    publicado em `success()` pelo test-install.yml.
+        if smoke_artifact_for_run(run["id"]) is not None:
+            evidence.append((f"artefato {SMOKE_MARKER_ARTIFACT} do run {run['id']}", run))
+            continue
+
+        # 2. Fallback pelo job. O nome na API é "caller / called" quando o
+        #    workflow é reutilizável, então comparar o nome exato nunca casaria.
         for job in gh_run_jobs(run["id"]):
-            if job.get("name") == "install-smoke" and job.get("conclusion") == "success":
+            if job_name_matches(job.get("name", ""), "install-smoke") \
+                    and job.get("conclusion") == "success":
                 evidence.append((f"job install-smoke do run {run['id']}", run))
                 break
 
     for run in gh_runs(INSTALL_SMOKE_WORKFLOW, limit=50):
-        if run.get("head_sha") == sha and run.get("conclusion") == "success":
+        # Dispatch direto do test-install.yml: não há caller, então o run é do
+        # próprio workflow. Ainda assim exigimos o marcador (ou o job), porque
+        # `conclusion: success` sozinho não prova que o smoke rodou — um run
+        # pode concluir verde sem que o passo de teste tenha sido executado.
+        if run.get("head_sha") != sha or run.get("conclusion") != "success":
+            continue
+        if smoke_artifact_for_run(run["id"]) is not None:
             evidence.append((f"run {run['id']}", run))
+            continue
+        for job in gh_run_jobs(run["id"]):
+            if job_name_matches(job.get("name", ""), "install-smoke") \
+                    and job.get("conclusion") == "success":
+                evidence.append((f"run {run['id']}", run))
+                break
 
     if not evidence:
         return (
