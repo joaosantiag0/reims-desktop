@@ -49,6 +49,39 @@ class TestAutoinstallFiles(unittest.TestCase):
             self.assertRegex(text, r"set -[euo]*o? ?pipefail")
 
 
+def _run_with_sinks(tmp: Path, body: str, extra: str = "") -> subprocess.CompletedProcess:
+    """Run a snippet of the real script with the sinks pointed at tmp files."""
+    script = SCRIPT.read_text(encoding="utf-8")
+    # Extrai o bloco de sinks e as funções, apontando os devices para tmp.
+    block = script.split("mkdir -p \"${RUN_DIR}\"", 1)[1].split("fw_cfg_param() {", 1)[0]
+    runner = textwrap.dedent(
+        f"""
+        set -uo pipefail
+        RUN_DIR="{tmp}/run"; mkdir -p "$RUN_DIR"
+        MARKER_OK="REIMS-AUTOINSTALL-OK"
+        MARKER_FAIL="REIMS-AUTOINSTALL-FAIL"
+        CONSOLE="{tmp}/console"
+        : > "$CONSOLE"
+        """
+    ) + block.replace(
+        'for candidate in /dev/ttyS0 /dev/ttyS1; do',
+        f'for candidate in {tmp}/ttyS0; do',
+    ) + "\n" + extra + "\n" + body
+    return subprocess.run(["bash", "-c", runner], capture_output=True, text=True)
+
+
+def _function(text: str, name: str) -> str:
+    """Top-level shell function, from ``name() {`` to the closing ``}``."""
+    captured: list[str] = []
+    for line in text.splitlines():
+        if not captured and not line.startswith(f"{name}()"):
+            continue
+        captured.append(line)
+        if line == "}":
+            break
+    return "\n".join(captured)
+
+
 class TestEmitWritesToSerialForReal(unittest.TestCase):
     """Executa o `emit` do script contra arquivos, não só checa o texto.
 
@@ -57,25 +90,9 @@ class TestEmitWritesToSerialForReal(unittest.TestCase):
     dois destinos, e o marcador de falha chega com o motivo.
     """
 
-    def _run_script(self, tmp: Path, body: str, expect_rc: int = 0) -> None:
-        script = SCRIPT.read_text(encoding="utf-8")
-        # Extrai o bloco de sinks e as funções, apontando os devices para tmp.
-        head = script.split("mkdir -p \"${RUN_DIR}\"", 1)[0]
-        block = script.split("mkdir -p \"${RUN_DIR}\"", 1)[1].split("fw_cfg_param() {", 1)[0]
-        runner = textwrap.dedent(
-            f"""
-            set -uo pipefail
-            RUN_DIR="{tmp}/run"; mkdir -p "$RUN_DIR"
-            MARKER_OK="REIMS-AUTOINSTALL-OK"
-            MARKER_FAIL="REIMS-AUTOINSTALL-FAIL"
-            CONSOLE="{tmp}/console"
-            : > "$CONSOLE"
-            """
-        ) + block.replace(
-            'for candidate in /dev/ttyS0 /dev/ttyS1; do',
-            f'for candidate in {tmp}/ttyS0; do',
-        ) + "\n" + body
-        res = subprocess.run(["bash", "-c", runner], capture_output=True, text=True)
+    def _run_script(self, tmp: Path, body: str, expect_rc: int = 0,
+                    extra: str = "") -> None:
+        res = _run_with_sinks(tmp, body, extra)
         self.assertEqual(res.returncode, expect_rc, res.stderr)
 
     def test_log_and_marker_reach_console_and_serial(self):
@@ -170,6 +187,153 @@ class TestAutoinstallSerialVisibility(unittest.TestCase):
         # Antes ia só para o console; o harness precisa ver no serial.
         block = self.script.split("collect_calamares_log()", 1)[1].split("\n}", 1)[0]
         self.assertIn("emit", block)
+
+
+class TestCalamaresFailureIsDiagnosable(unittest.TestCase):
+    """O motivo real da falha do Calamares precisa chegar ao serial.
+
+    Na build de 2026-12-07 o serial mostrou só `Calamares terminou com código 1`
+    seguido de `nenhum session.log do Calamares encontrado`. O processo morreu
+    antes de gravar o session.log e o stderr dele (calamares-stdout.log) não era
+    lido, então a causa — QML ausente no diretório passado em `-c` — se perdeu.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = _read("reims-autoinstall.sh")
+        cls.log_functions = "\n".join(
+            _function(cls.script, name)
+            for name in ("emit_tail", "collect_calamares_log")
+        )
+
+    def test_reads_the_stdout_log_before_the_session_log(self):
+        block = _function(self.script, "collect_calamares_log")
+        code = "\n".join(
+            line for line in block.splitlines() if not line.lstrip().startswith("#")
+        )
+        self.assertIn("calamares-stdout.log", code)
+        # O stdout existe mesmo quando o session.log nunca é criado.
+        self.assertLess(
+            code.index("calamares-stdout.log"),
+            code.index("session.log"),
+        )
+
+    def test_stdout_tail_reaches_the_serial_without_a_session_log(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "ttyS0").write_text("", encoding="utf-8")
+            (tmp / "run").mkdir()
+            (tmp / "run" / "calamares-stdout.log").write_text(
+                "Cowardly refusing to continue startup without a QML directory.\n",
+                encoding="utf-8",
+            )
+            body = f'export XDG_CACHE_HOME="{tmp}/cache"\ncollect_calamares_log'
+            res = _run_with_sinks(tmp, body, self.log_functions)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            serial = (tmp / "ttyS0").read_text(encoding="utf-8")
+            self.assertIn("without a QML directory", serial)
+
+    def test_session_log_is_mirrored_when_it_exists(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "ttyS0").write_text("", encoding="utf-8")
+            (tmp / "run").mkdir()
+            (tmp / "cache" / "calamares").mkdir(parents=True)
+            (tmp / "cache" / "calamares" / "session.log").write_text(
+                "FATAL: branding.desc could not be parsed\n", encoding="utf-8"
+            )
+            body = f'export XDG_CACHE_HOME="{tmp}/cache"\ncollect_calamares_log'
+            res = _run_with_sinks(tmp, body, self.log_functions)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            serial = (tmp / "ttyS0").read_text(encoding="utf-8")
+            self.assertIn("branding.desc could not be parsed", serial)
+
+    def test_session_log_location_is_pinned_before_starting_calamares(self):
+        # Sem HOME/XDG_CACHE_HOME o session.log do root ia para um caminho
+        # imprevisível (unit de sistema não recebe env de sessão).
+        text = self.script
+        self.assertIn("export HOME=/root", text)
+        self.assertIn("export XDG_CACHE_HOME=", text)
+        self.assertLess(
+            text.index("export XDG_CACHE_HOME="),
+            text.index("calamares -d -c"),
+        )
+
+
+class TestCalamaresQmlDirectory(unittest.TestCase):
+    """`-c DIR` também sobrepõe o diretório de QML do Calamares.
+
+    Calamares::setAppDataDir() é chamado pelo `-c`; a partir daí o QML só é
+    procurado em `DIR/qml`. `/etc/calamares` não tem qml/ (é conteúdo do
+    pacote, em `/usr/share/calamares/qml`), então o Calamares 3.3.5 saía com
+    EXIT_FAILURE antes de gravar qualquer log — o `código 1` em ~1s.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = _read("reims-autoinstall.sh")
+        start = cls.script.index('QML_DIR=""')
+        end = cls.script.index('log "calamares: settings + branding + modules')
+        cls.block = cls.script[start:cls.script.index("\n", end) + 1]
+
+    def _run_block(self, tmp: Path, candidates: str, branding: bool = True):
+        run = tmp / "run"
+        (run / "calamares").mkdir(parents=True, exist_ok=True)
+        if branding:
+            brand = run / "calamares" / "branding" / "reims"
+            brand.mkdir(parents=True, exist_ok=True)
+            (brand / "branding.desc").write_text("---\n", encoding="utf-8")
+        runner = textwrap.dedent(
+            f"""
+            set -euo pipefail
+            RUN_DIR="{run}"
+            REIMS_QML_CANDIDATES="{candidates}"
+            log() {{ :; }}
+            die() {{ echo "DIE: $*" >&2; exit 9; }}
+            """
+        ) + self.block
+        return subprocess.run(["bash", "-c", runner], capture_output=True, text=True)
+
+    def test_links_the_packaged_qml_dir_into_the_run_dir(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            qml = tmp / "usr" / "share" / "calamares" / "qml"
+            qml.mkdir(parents=True)
+            res = self._run_block(tmp, str(qml))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            link = tmp / "run" / "calamares" / "qml"
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.resolve(), qml.resolve())
+
+    def test_reapplying_is_safe(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            qml = tmp / "usr" / "share" / "calamares" / "qml"
+            qml.mkdir(parents=True)
+            self.assertEqual(self._run_block(tmp, str(qml)).returncode, 0)
+            self.assertEqual(self._run_block(tmp, str(qml)).returncode, 0)
+
+    def test_missing_qml_dir_fails_loudly_instead_of_starting_calamares(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            res = self._run_block(tmp, str(tmp / "nao-existe"))
+            self.assertEqual(res.returncode, 9)
+            self.assertIn("QML", res.stderr)
+
+    def test_missing_branding_fails_loudly(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            qml = tmp / "usr" / "share" / "calamares" / "qml"
+            qml.mkdir(parents=True)
+            res = self._run_block(tmp, str(qml), branding=False)
+            self.assertEqual(res.returncode, 9)
+            self.assertIn("branding", res.stderr)
+
+    def test_qml_is_linked_before_calamares_starts(self):
+        self.assertLess(
+            self.script.index('ln -sfn "${QML_DIR}"'),
+            self.script.index("calamares -d -c"),
+        )
 
 
 class TestLiveGrubGetsSerialConsole(unittest.TestCase):
