@@ -293,13 +293,22 @@ setup_slirp_network() {
 }
 setup_slirp_network
 
-# Prova, do lado do guest, que o servidor VNC existe. Sem isto a única
-# evidência de falha era o timeout do harness no host, sem distinguir "o
-# Calamares não abriu o VNC" de "o host não alcançou o guest".
+# Prova, do lado do guest, que o servidor VNC existe e ONDE ele escuta. Sem isto
+# a única evidência de falha era o timeout do harness no host, que não distingue
+# "o Calamares não abriu o VNC" de "abriu em 127.0.0.1 e o hostfwd do slirp
+# entrega em 10.0.2.15" (o caso que queimou 90 min na build 47928349774).
+vnc_listener_line() {
+    ss -ltn 2>/dev/null | awk -v p=":${VNC_PORT}" '$4 ~ p "$" { print; exit }'
+}
+
 report_vnc_state() {
-    local state
-    state="$(ss -ltn 2>/dev/null | awk -v p=":${VNC_PORT}" '$4 ~ p "$" { print "escutando" }' | head -n 1)"
-    log "VNC :${VNC_PORT} ${state:-NÃO escutando}; processo: $(pgrep -c -x calamares 2>/dev/null || echo 0) calamares"
+    local line
+    line="$(vnc_listener_line)"
+    if [[ -n "${line}" ]]; then
+        log "VNC :${VNC_PORT} escutando [${line}]; processos calamares: $(pgrep -c -x calamares 2>/dev/null || echo 0)"
+    else
+        log "VNC :${VNC_PORT} NÃO escutando; processos calamares: $(pgrep -c -x calamares 2>/dev/null || echo 0)"
+    fi
 }
 
 set +e
@@ -307,11 +316,15 @@ calamares -d -c "${RUN_DIR}/calamares" >>"${RUN_DIR}/calamares-stdout.log" 2>&1 
 CALAMARES_PID=$!
 set -e
 
-# Depois que o Qt inicializa o plugin VNC, a porta fica escutando. Reportar isso
-# no serial é o que permite diagnosticar a próxima falha sem outra rodada.
-for _ in $(seq 1 60); do
-    if ss -ltn 2>/dev/null | awk -v p=":${VNC_PORT}" '$4 ~ p "$" { found=1 } END { exit !found }'; then
-        report_vnc_state
+# Depois que o Qt inicializa o plugin VNC a porta passa a escutar. Se isso não
+# acontecer em ~3 min o harness nunca vai conseguir mandar o "Next" que o
+# Calamares 3.3.5 exige, então a instalação é impossível: falhe AGORA, com a
+# saída do processo, em vez de deixar o harness esperando o timeout de 90 min.
+VNC_GRACE_S=180
+vnc_ready=0
+for _ in $(seq 1 $(( VNC_GRACE_S / 2 ))); do
+    if [[ -n "$(vnc_listener_line)" ]]; then
+        vnc_ready=1
         break
     fi
     if ! kill -0 "${CALAMARES_PID}" 2>/dev/null; then
@@ -320,6 +333,16 @@ for _ in $(seq 1 60); do
     sleep 2
 done
 report_vnc_state
+
+if [[ "${vnc_ready}" -eq 0 ]]; then
+    # A saída do próprio Calamares (avisos do Qt, "Failed to initialize screen",
+    # plugin ausente) é a explicação; sem ela o motivo fica no guest.
+    collect_calamares_log
+    # Encerra o processo antes do poweroff para não deixar filho órfão.
+    kill "${CALAMARES_PID}" 2>/dev/null || true
+    wait "${CALAMARES_PID}" 2>/dev/null || true
+    die "Calamares não abriu o VNC :${VNC_PORT} em ${VNC_GRACE_S}s (sem ele o harness não consegue avançar a instalação)"
+fi
 
 set +e
 wait "${CALAMARES_PID}"

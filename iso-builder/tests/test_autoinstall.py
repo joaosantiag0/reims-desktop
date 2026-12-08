@@ -336,6 +336,46 @@ class TestCalamaresQmlDirectory(unittest.TestCase):
         )
 
 
+class TestGuestReportsVncState(unittest.TestCase):
+    """O guest precisa provar, no serial, se o VNC abriu e em que endereço.
+
+    Na build 47928349774 o Calamares rodou 90 minutos e o harness só viu "VNC
+    indisponível: timed out". Nada no guest dizia se a porta nunca abriu ou se
+    abriu em 127.0.0.1 (o slirp entrega o hostfwd em 10.0.2.15) — as duas
+    hipóteses exigem correções opostas.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = _read("reims-autoinstall.sh")
+
+    def test_reports_the_listener_address_not_just_a_boolean(self):
+        block = _function(self.script, "report_vnc_state")
+        self.assertIn("vnc_listener_line", block)
+        # A linha crua do `ss` traz o endereço: é o que separa as hipóteses.
+        self.assertIn("${line}", block)
+
+    def test_logs_the_process_count_too(self):
+        block = _function(self.script, "report_vnc_state")
+        self.assertIn("pgrep", block)
+
+    def test_a_guest_without_vnc_dies_with_the_reason(self):
+        # Sem VNC o harness não pode mandar o "Next": esperar 90 min é inútil.
+        self.assertIn("VNC_GRACE_S=", self.script)
+        self.assertIn("não abriu o VNC", self.script)
+        block = self.script.split("if [[ \"${vnc_ready}\" -eq 0 ]]", 1)[1]
+        self.assertIn("collect_calamares_log", block.split("\nfi", 1)[0])
+        self.assertIn("die ", block.split("\nfi", 1)[0])
+
+    def test_the_grace_period_is_short_compared_to_the_install(self):
+        value = int(next(
+            ln.split("=", 1)[1].strip()
+            for ln in self.script.splitlines()
+            if ln.startswith("VNC_GRACE_S=")
+        ))
+        self.assertLessEqual(value, 300)
+
+
 class TestLiveGrubGetsSerialConsole(unittest.TestCase):
     """A ISO live precisa de console=ttyS0 para o harness ver o kernel.
 
