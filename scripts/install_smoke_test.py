@@ -342,16 +342,17 @@ def _serial_contains(path: Path, needle: str) -> bool:
 
 # O guest anuncia no serial quando o VNC abriu ("VNC :5901 escutando [...]") ou
 # quando desistiu. É o sinal de vida que faltava na rodada de 90 minutos.
-_VNC_OPENED = "escutando ["
-_VNC_LISTENING = f"VNC :{VNC_HOST_PORT}"
+_VNC_LISTENING = f"VNC :{VNC_HOST_PORT} escutando"
 
 
-def _guest_reached_calamares(serial_text: str) -> bool:
-    """Did the guest report that Calamares opened its VNC port?"""
-    for line in serial_text.splitlines():
-        if _VNC_LISTENING in line and _VNC_OPENED in line:
-            return True
-    return False
+def _guest_reached_calamares(tail: "SerialTail") -> bool:
+    """Did the guest report that Calamares opened its VNC port?
+
+    Usa o latch do :class:`SerialTail`, não a janela de texto: o log do guest
+    cresce com o espelho do Calamares e um sinal já visto não pode ser esquecido
+    (rodada 47974575415 — a linha ficou 19 KB atrás do fim).
+    """
+    return tail.contains(_VNC_LISTENING)
 
 
 class SerialTail:
@@ -360,6 +361,12 @@ class SerialTail:
     O console do kernel produz dezenas de MB num boot; reler tudo a cada 5 s por
     uma hora seria lento e desnecessário. Guarda o offset e acumula o texto novo,
     mantendo uma janela para o needle poder atravessar a borda de leitura.
+
+    ``_seen`` é um latch separado e sem janela: um sinal que já apareceu uma vez
+    não pode "desaparecer" só porque o log continuou crescendo. Foi exatamente
+    esse erro que derrubou a rodada 47974575415 — o espelho do log do Calamares
+    empurrou a linha "VNC escutando" 19 KB para trás, fora dos 8 KB guardados,
+    e o harness concluiu que o VNC nunca tinha aberto.
     """
 
     def __init__(self, path: Path, keep_chars: int = 8192) -> None:
@@ -367,6 +374,7 @@ class SerialTail:
         self.keep = keep_chars
         self._offset = 0
         self._buffer = ""
+        self._seen: set[str] = set()
 
     def text(self) -> str:
         try:
@@ -381,7 +389,12 @@ class SerialTail:
         return self._buffer
 
     def contains(self, needle: str) -> bool:
-        return needle in self.text()
+        if needle in self._seen:
+            return True
+        if needle in self.text():
+            self._seen.add(needle)
+            return True
+        return False
 
 
 def _tail(path: Path, lines: int = 25) -> str:
@@ -449,7 +462,7 @@ def run_install_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
                 if tail.contains(MARKER_OK) or tail.contains(MARKER_FAIL):
                     break
                 if time.monotonic() >= started + VNC_WAIT_S \
-                        and not _guest_reached_calamares(tail.text()):
+                        and not _guest_reached_calamares(tail):
                     raise SmokeTestError(
                         "o Calamares não chegou a abrir o VNC em "
                         f"{VNC_WAIT_S}s, então o wizard não tem como avançar.\n"
