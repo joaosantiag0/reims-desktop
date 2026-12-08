@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Press "Next" in the unattended Calamares session, from inside the guest.
+
+Why this exists
+---------------
+Calamares 3.3.5 (the version in Lubuntu 24.04) has no ``autoProceed`` — that
+arrived in 3.3.6. With ``initialPartitioningChoice: erase`` the partition page
+partitions by itself, but the wizard still needs a handful of "Next" clicks.
+
+The smoke test used to send those keystrokes from the CI host: QEMU forwarded
+the installer's VNC port through slirp, and the harness spoke RFB from outside.
+That made the whole install depend on the guest's user-mode network coming up
+(``hostfwd`` resolves the guest address through slirp) on a live CD that may
+never bring NetworkManager's DHCP to a usable state. When it did not, the
+harness retried an unreachable port until the 90-minute timeout, and the guest
+serial log had nothing to say about it (run 47928349774).
+
+This process runs *inside* the guest and talks to ``127.0.0.1``. Loopback needs
+no NIC, no DHCP and no port forwarding, so the only dependency left is the Qt
+VNC platform plugin, which is package content and is verified at startup.
+
+It is a QA-only helper: it exists in the live ISO next to the unattended mode
+and never touches an assisted install.
+"""
+from __future__ import annotations
+
+import argparse
+import socket
+import struct
+import sys
+import time
+
+# RFC 6143: the one key the wizard needs. 0xFF0D is XK_Return.
+XK_RETURN = 0xFF0D
+
+# Exit status used by reims-autoinstall.sh to tell "VNC never opened" (the
+# install is impossible, fail now) from "the window closed normally".
+EXIT_NO_SERVER = 3
+
+
+class RfbError(RuntimeError):
+    pass
+
+
+class RfbClient:
+    """Minimal RFB 3.8 client: enough to press Return.
+
+    Same handshake the host harness used; kept identical so a failure here is
+    a failure of the server, not of a different protocol implementation.
+    """
+
+    def __init__(self, host: str, port: int, timeout: float = 10.0) -> None:
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self._sock: socket.socket | None = None
+        self.width = 0
+        self.height = 0
+
+    def __enter__(self) -> "RfbClient":
+        self.connect()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        sock.settimeout(self.timeout)
+        self._sock = sock
+
+        version = self._recv_exact(12)
+        if not version.startswith(b"RFB "):
+            raise RfbError(f"servidor VNC inesperado: {version!r}")
+        self._send(b"RFB 003.008\n")
+
+        count = self._recv_exact(1)[0]
+        if count == 0:
+            reason_len = struct.unpack(">I", self._recv_exact(4))[0]
+            reason = self._recv_exact(reason_len).decode("utf-8", "replace")
+            raise RfbError(f"servidor VNC recusou a conexão: {reason}")
+        types = self._recv_exact(count)
+        if 1 not in types:
+            raise RfbError(f"servidor VNC não oferece segurança None (tipos={list(types)})")
+        self._send(b"\x01")  # None
+        result = struct.unpack(">I", self._recv_exact(4))[0]
+        if result != 0:
+            raise RfbError(f"falha de autenticação VNC (SecurityResult={result})")
+
+        self._send(b"\x01")  # ClientInit: shared
+        width, height = struct.unpack(">HH", self._recv_exact(4))
+        self._recv_exact(16)  # PIXEL_FORMAT
+        name_len = struct.unpack(">I", self._recv_exact(4))[0]
+        self._recv_exact(name_len)
+        self.width, self.height = width, height
+
+        # Raw encoding only: the framebuffer is never read, the pointer just has
+        # to land inside the window before the key arrives.
+        self._send(struct.pack(">BxH", 2, 0))
+
+    def press_return(self, clicks: int = 1) -> None:
+        self._pointer(self.width // 2, self.height // 2)
+        for _ in range(clicks):
+            self._send(struct.pack(">BBxxI", 4, 1, XK_RETURN))
+            self._send(struct.pack(">BBxxI", 4, 0, XK_RETURN))
+            time.sleep(0.4)
+
+    def _pointer(self, x: int, y: int) -> None:
+        self._send(struct.pack(">BBHH", 5, 0, x & 0xFFFF, y & 0xFFFF))
+
+    def _send(self, payload: bytes) -> None:
+        if self._sock is None:
+            raise RfbError("cliente VNC não conectado")
+        self._sock.sendall(payload)
+
+    def _recv_exact(self, n: int) -> bytes:
+        if self._sock is None:
+            raise RfbError("cliente VNC não conectado")
+        buf = b""
+        while len(buf) < n:
+            chunk = self._sock.recv(n - len(buf))
+            if not chunk:
+                raise RfbError("conexão VNC encerrada pelo servidor")
+            buf += chunk
+        return buf
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            finally:
+                self._sock = None
+
+
+def connect_with_retry(host: str, port: int, deadline: float,
+                       log) -> RfbClient | None:
+    """Wait for the installer's VNC server, then keep the connection."""
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            client = RfbClient(host, port)
+            client.connect()
+            return client
+        except (OSError, RfbError) as exc:
+            if str(exc) != last:
+                print(f"aguardando VNC em {host}:{port} ({exc})", flush=True)
+                last = str(exc)
+            time.sleep(2)
+    return None
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Press Return in the unattended Calamares VNC session."
+    )
+    parser.add_argument("--port", type=int, default=5901)
+    parser.add_argument("--host", default="127.0.0.1")
+    # Enough to cross every show page (locale, keyboard, partition) plus the
+    # execution phase; extra keys are harmless because disable-cancel is on and
+    # Enter is ignored while jobs run.
+    parser.add_argument("--presses", type=int, default=60)
+    parser.add_argument("--interval", type=float, default=20.0)
+    parser.add_argument("--connect-timeout", type=float, default=180.0)
+    args = parser.parse_args(argv)
+
+    client = connect_with_retry(
+        args.host, args.port, time.monotonic() + args.connect_timeout, sys.stdout
+    )
+    if client is None:
+        print(
+            f"o servidor VNC de :{args.port} não abriu em {args.connect_timeout:.0f}s",
+            flush=True,
+        )
+        return EXIT_NO_SERVER
+
+    presses = 0
+    try:
+        while presses < args.presses:
+            client.press_return()
+            presses += 1
+            print(f"Enter enviado ao Calamares ({presses}/{args.presses})", flush=True)
+            time.sleep(args.interval)
+    except (OSError, RfbError) as exc:
+        # The server closing means Calamares finished or died; either way the
+        # installer process is what reports the outcome.
+        print(f"conexão VNC encerrada após {presses} Enter(s): {exc}", flush=True)
+        return 0
+    finally:
+        client.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

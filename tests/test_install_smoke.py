@@ -308,10 +308,11 @@ class TestQemuCommandLines(unittest.TestCase):
         self.assertIn("restrict=on", netdev)
         self.assertNotIn("net=user,id=net0", " ".join(cmd))
 
-    def test_install_forwards_only_the_vnc_port_on_loopback(self):
+    def test_install_does_not_depend_on_port_forwarding(self):
+        """O guest aperta o próprio "Next"; nada precisa entrar por hostfwd."""
         cmd = self._install()
         netdev = next(a for a in cmd if a.startswith("user,"))
-        self.assertIn("hostfwd=tcp:127.0.0.1:5901-:5901", netdev)
+        self.assertNotIn("hostfwd", netdev)
 
     def test_boot_phase_does_not_contain_the_iso(self):
         """Booting the installed disk must not fall back to the live media."""
@@ -481,70 +482,6 @@ class TestEarlyQemuExitMessage(unittest.TestCase):
         self.assertIn("senha padrão recusada", msg)
 
 
-class TestVncNeverAppearingFailsFast(unittest.TestCase):
-    """Regressão da build 47928349774.
-
-    O Calamares subiu (QML resolvido), mas o servidor VNC nunca ficou
-    alcançável: o harness tentou Enter a cada 90s durante 90 minutos e só então
-    reportou timeout. Nada do guest explicava a causa. Sem VNC o instalador não
-    pode avançar, então esperar o timeout completo não acrescenta evidência.
-    """
-
-    def _run_without_vnc(self, *, serial_text: str = "boot\n") -> str:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
-        serial = root / "install-serial.log"
-        serial.write_text(serial_text, encoding="utf-8")
-
-        class AlivePopen:
-            returncode = None
-
-            def __init__(self, *a, **kw):
-                pass
-
-            def poll(self):
-                return None
-
-            def terminate(self):
-                pass
-
-            def wait(self, timeout=None):
-                return 0
-
-            def kill(self):
-                pass
-
-        opts = smoke.SmokeOptions(iso=root / "x.iso", workdir=root,
-                                  install_timeout_s=5400)
-        with mock.patch.object(smoke.subprocess, "Popen", AlivePopen), \
-             mock.patch.object(smoke, "_press_return_with_retry",
-                               lambda *a, **kw: False), \
-             mock.patch.object(smoke, "VNC_WAIT_S", 30), \
-             mock.patch.object(smoke.time, "monotonic",
-                               side_effect=[0, 0, 10, 20, 40, 80, 200]), \
-             mock.patch.object(smoke.time, "sleep", lambda *_: None):
-            with self.assertRaises(smoke.SmokeTestError) as ctx:
-                smoke.run_install_phase(opts, "kvm", root / "c", root / "v",
-                                        root / "d.qcow2", serial)
-        return str(ctx.exception)
-
-    def test_reports_the_impossible_install_instead_of_the_90_minute_timeout(self):
-        msg = self._run_without_vnc()
-        self.assertIn("nunca abriu o VNC", msg)
-        self.assertNotIn("não terminou em 5400s", msg)
-
-    def test_includes_the_serial_tail_for_diagnosis(self):
-        msg = self._run_without_vnc(
-            serial_text="[reims-autoinstall] VNC :5901 NÃO escutando\n"
-        )
-        self.assertIn("NÃO escutando", msg)
-
-    def test_the_vnc_wait_is_far_below_the_install_timeout(self):
-        self.assertLess(smoke.VNC_WAIT_S, smoke.SmokeOptions(
-            iso=Path("x"), workdir=Path(".")).install_timeout_s)
-
-
 class TestQemuStderrIsCaptured(unittest.TestCase):
     """O stderr do QEMU ia para DEVNULL; um crash ficava indiagnosticável."""
 
@@ -586,61 +523,84 @@ class TestQemuStderrIsCaptured(unittest.TestCase):
         self.assertNotIn("DEVNULL", str(opened[0]))
 
 
-class TestRfbKeystroke(unittest.TestCase):
-    """The harness sends exactly one Enter; the encoding must be RFB-correct."""
+class TestGuestAdvancesTheInstaller(unittest.TestCase):
+    """Quem aperta "Next" é o guest, por loopback.
 
-    def test_key_event_encoding(self):
-        sent: list[bytes] = []
-        client = smoke.RfbClient()
-        client._sock = mock.Mock()
-        client._sock.sendall.side_effect = lambda b: sent.append(b)
-        client.width, client.height = 1024, 768
-        client.press_return()
+    O harness injetava a tecla por RFB a partir do host, o que exigia o hostfwd
+    do slirp entregar o pacote no endereço do guest. Num live CD cujo
+    NetworkManager não sobe com IP utilizável isso vira espera silenciosa — 90
+    minutos na build 47928349774, sem nenhuma pista no serial.
+    """
 
-        key_down = struct.pack(">BBxxI", 4, 1, smoke.XK_RETURN)
-        key_up = struct.pack(">BBxxI", 4, 0, smoke.XK_RETURN)
-        self.assertIn(key_down, sent)
-        self.assertIn(key_up, sent)
-        # Enter must be released after being pressed.
-        self.assertLess(sent.index(key_down), sent.index(key_up))
+    def test_install_phase_does_not_forward_ports(self):
+        cmd = TestQemuCommandLines._install(TestQemuCommandLines)
+        netdev = next(a for a in cmd if a.startswith("user,"))
+        self.assertNotIn("hostfwd", netdev,
+                         "a instalação não pode depender do encaminhamento de porta")
 
-    def test_pointer_is_moved_into_the_window_first(self):
-        sent: list[bytes] = []
-        client = smoke.RfbClient()
-        client._sock = mock.Mock()
-        client._sock.sendall.side_effect = lambda b: sent.append(b)
-        client.width, client.height = 800, 600
-        client.press_return()
-        self.assertEqual(sent[0], struct.pack(">BBHH", 5, 0, 400, 300))
+    def test_install_phase_does_not_drive_vnc_from_the_host(self):
+        for name in ("RfbClient", "_press_return_with_retry", "XK_RETURN"):
+            self.assertFalse(hasattr(smoke, name),
+                             f"{name} sobrou: o host não deve falar RFB")
 
-    def test_return_key_code_is_carriage_return(self):
-        self.assertEqual(smoke.XK_RETURN, 0xFF0D)
+    def test_guest_announces_the_open_port_on_the_serial(self):
+        self.assertTrue(smoke._guest_reached_calamares(
+            "[reims-autoinstall] VNC :5901 escutando [LISTEN 0 1 0.0.0.0:5901]; "
+            "processos calamares: 1\n"
+        ))
 
-    def test_retry_does_not_probe_the_port_with_a_second_connection(self):
-        """O servidor VNC do Qt aceita um cliente: o probe o ocuparia."""
-        calls: list[dict] = []
+    def test_silence_is_not_taken_as_success(self):
+        self.assertFalse(smoke._guest_reached_calamares(
+            "[reims-autoinstall] VNC :5901 NÃO escutando; processos calamares: 0\n"
+        ))
+        self.assertFalse(smoke._guest_reached_calamares(""))
 
-        class FakeRfb:
-            def __init__(self, **kwargs):
-                calls.append(kwargs)
+    def test_a_guest_that_never_opens_vnc_fails_before_the_install_timeout(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        serial = root / "install-serial.log"
+        serial.write_text("[reims-autoinstall] iniciando Calamares\n", encoding="utf-8")
 
-            def __enter__(self):
-                return self
+        class AlivePopen:
+            returncode = None
 
-            def __exit__(self, *exc):
-                return False
-
-            def press_return(self):
+            def __init__(self, *a, **kw):
                 pass
 
-        with mock.patch.object(smoke, "RfbClient", FakeRfb):
-            ok = smoke._press_return_with_retry(deadline=smoke.time.monotonic() + 5, log=io.StringIO())
-        self.assertTrue(ok)
-        self.assertEqual(len(calls), 1, "deve haver exatamente uma conexão")
+            def poll(self):
+                return None
 
-    def test_press_before_connect_is_an_error(self):
-        with self.assertRaises(smoke.SmokeTestError):
-            smoke.RfbClient().press_return()
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        opts = smoke.SmokeOptions(iso=root / "x.iso", workdir=root,
+                                  install_timeout_s=5400)
+        with mock.patch.object(smoke.subprocess, "Popen", AlivePopen), \
+             mock.patch.object(smoke, "VNC_WAIT_S", 30), \
+             mock.patch.object(smoke.time, "monotonic",
+                               side_effect=[0, 10, 40, 200]), \
+             mock.patch.object(smoke.time, "sleep", lambda *_: None):
+            with self.assertRaises(smoke.SmokeTestError) as ctx:
+                smoke.run_install_phase(opts, "kvm", root / "c", root / "v",
+                                        root / "d.qcow2", serial)
+
+        msg = str(ctx.exception)
+        self.assertIn("não chegou a abrir o VNC", msg)
+        self.assertNotIn("não terminou em 5400s", msg)
+        self.assertIn("iniciando Calamares", msg)
+
+    def test_the_vnc_window_is_far_below_the_install_timeout(self):
+        self.assertLess(
+            smoke.VNC_WAIT_S,
+            smoke.SmokeOptions(iso=Path("x"), workdir=Path(".")).install_timeout_s,
+        )
 
 
     def test_json_out_is_written_on_success(self):

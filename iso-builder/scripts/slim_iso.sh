@@ -105,6 +105,7 @@ if [[ -d "${AI_DIR}" ]]; then
         install -m 0644 "${AI_DIR}/${f}" "${ROOTFS}/etc/calamares/auto/${f}"
     done
     install -m 0755 "${AI_DIR}/reims-autoinstall.sh" "${ROOTFS}/usr/local/sbin/reims-autoinstall"
+    install -m 0755 "${AI_DIR}/reims-vnc-advance" "${ROOTFS}/usr/local/sbin/reims-vnc-advance"
     install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/usr/local/sbin/reims-install-verify"
     install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/etc/calamares/auto/reims-install-verify"
     install -m 0644 "${AI_DIR}/reims-install-verify.service" \

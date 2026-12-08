@@ -271,27 +271,11 @@ collect_calamares_log() {
 
 log "iniciando Calamares (VNC :${VNC_PORT}, -c ${RUN_DIR}/calamares)"
 
-# O harness fala com o VNC por hostfwd TCP do slirp, que precisa do guest
-# respondendo em um IP da rede do slirp. Se o DHCP do NetworkManager não subir
-# (live CD sem NIC "real", boot rápido demais, restrict=on), o port-forward
-# aponta para um IP que ninguém tem e o harness fica cego até o timeout — foi o
-# que aconteceu na build 47928349774: 90 min de "VNC indisponível: timed out"
-# com o Calamares rodando.
-#
-# Os endereços abaixo são os fixos do slirp (10.0.2.15/24, gateway 10.0.2.2),
-# então configurá-los é determinístico. Só age se houver um candidato; numa
-# máquina real (fora do QEMU) não há slirp e nada disto roda.
-setup_slirp_network() {
-    command -v ip >/dev/null 2>&1 || { log "iproute2 ausente; sem rede estática"; return 0; }
-    local iface
-    iface="$(ip -brief link show 2>/dev/null | awk '$1 !~ /^(lo|zram)/ && ($2 == "UP" || $2 == "DOWN") { print $1; exit }')"
-    [[ -n "${iface}" ]] || { log "sem interface de rede; VNC só via loopback do guest"; return 0; }
-    ip addr add 10.0.2.15/24 dev "${iface}" 2>/dev/null || true
-    ip link set "${iface}" up 2>/dev/null || true
-    ip route add default via 10.0.2.2 dev "${iface}" 2>/dev/null || true
-    log "rede do guest (${iface}): $(ip -brief addr show "${iface}" 2>/dev/null | tr -s ' ')"
-}
-setup_slirp_network
+# Nada de rede aqui. O harness NÃO fala mais com o VNC de fora: o próprio guest
+# aperta "Next" por loopback (reims-vnc-advance). A tentativa anterior usava o
+# hostfwd do slirp e dependia da rede de usuário do QEMU entregar o pacote no
+# endereço do guest, o que num live CD com NetworkManager pode nunca acontecer —
+# foi a rodada de 90 min sem sinal nenhum (47928349774).
 
 # Prova, do lado do guest, que o servidor VNC existe e ONDE ele escuta. Sem isto
 # a única evidência de falha era o timeout do harness no host, que não distingue
@@ -344,11 +328,38 @@ if [[ "${vnc_ready}" -eq 0 ]]; then
     die "Calamares não abriu o VNC :${VNC_PORT} em ${VNC_GRACE_S}s (sem ele o harness não consegue avançar a instalação)"
 fi
 
+# Quem aperta "Next" é o PRÓPRIO guest, por loopback. Antes isso vinha do host
+# via hostfwd do slirp, o que dependia da rede de usuário do QEMU entregar o
+# pacote no address do guest — e num live CD com NetworkManager isso pode nunca
+# acontecer (build 47928349774: 90 min de "VNC indisponível"). Loopback não
+# precisa de NIC nem de DHCP, então o único requisito que resta é o plugin VNC
+# do Qt, já verificado acima.
+ADVANCE=(python3 /usr/local/sbin/reims-vnc-advance --port "${VNC_PORT}")
+if [[ ! -x /usr/local/sbin/reims-vnc-advance && ! -f /usr/local/sbin/reims-vnc-advance ]]; then
+    log "aviso: reims-vnc-advance ausente; o Calamares não vai receber Enter"
+    ADVANCE=()
+fi
+
+if [[ "${#ADVANCE[@]}" -gt 0 ]]; then
+    log "avançando o Calamares por loopback (${ADVANCE[*]})"
+    set +e
+    "${ADVANCE[@]}" >>"${RUN_DIR}/calamares-advance.log" 2>&1 &
+    ADVANCE_PID=$!
+    set -e
+fi
+
 set +e
 wait "${CALAMARES_PID}"
 CALAMARES_RC=$?
 set -e
+# O avançador só serve enquanto o instalador existe; encerra para não deixar
+# processo pendurado atrás do poweroff.
+if [[ -n "${ADVANCE_PID:-}" ]]; then
+    kill "${ADVANCE_PID}" 2>/dev/null || true
+    wait "${ADVANCE_PID}" 2>/dev/null || true
+fi
 log "Calamares terminou com código ${CALAMARES_RC}"
+emit_tail "${RUN_DIR}/calamares-advance.log" "${RUN_DIR}/calamares-advance.log" 20
 if [[ "${CALAMARES_RC}" -ne 0 ]]; then
     collect_calamares_log
     die "Calamares retornou ${CALAMARES_RC} (instalação não concluída)"

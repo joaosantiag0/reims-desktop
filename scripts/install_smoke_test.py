@@ -20,9 +20,11 @@ Two phases
    written by the installer checks GRUB/EFI/kernel/packages/Qt binary and
    prints ``REIMS-VERIFY ...`` lines on the serial console.
 
-The guest has no route to the internet (``restrict=on`` in slirp), only a
-loopback port-forward to the installer's VNC server, used to send the single
-"Next" keystroke that Calamares 3.3.5 needs (it has no ``autoProceed``).
+The guest has no route to the internet (``restrict=on`` in slirp). Calamares
+3.3.5 has no ``autoProceed``, so it still needs a few "Next" presses: the guest
+sends them to its own installer over loopback (``reims-vnc-advance``). The
+harness never talks to the VNC server, so nothing here depends on guest
+networking working.
 
 Usage
 -----
@@ -40,8 +42,6 @@ import os
 import re
 import secrets
 import shutil
-import socket
-import struct
 import subprocess
 import sys
 import time
@@ -77,7 +77,6 @@ VNC_HOST_PORT = 5901
 # waiting for the full install timeout only burns 90 minutes.
 VNC_WAIT_S = 600
 
-XK_RETURN = 0xFF0D
 
 # Senha do usuário de teste criado no sistema instalado. É gerada por execução
 # (não é um valor fixo no repositório) e enviada ao guest por fw_cfg: o script
@@ -294,9 +293,12 @@ def build_install_cmd(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
         "-fw_cfg", "name=opt/reims/autoinstall,string=1",
         "-fw_cfg", "name=opt/reims/disk,string=/dev/vda",
         *password_args,
-        # restrict=on: no outbound network at all. hostfwd still works, so the
-        # harness can talk to the installer's VNC server over loopback.
-        "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{VNC_HOST_PORT}-:{VNC_HOST_PORT}",
+        # restrict=on: no outbound network at all. The NIC still exists so a
+        # guest that expects one is not surprised, but nothing depends on it:
+        # the guest presses its own "Next" over loopback (reims-vnc-advance),
+        # so no port forwarding is needed. Relying on hostfwd was what turned a
+        # missing guest address into a silent 90-minute wait (47928349774).
+        "-netdev", "user,id=net0,restrict=on",
         "-device", "virtio-net-pci,netdev=net0",
         "-display", "none",
         "-monitor", "none",
@@ -328,132 +330,28 @@ def build_boot_cmd(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
 
 
 # --------------------------------------------------------------------------- #
-# RFB (VNC) client: the single keystroke Calamares needs
-# --------------------------------------------------------------------------- #
-
-class RfbClient:
-    """Minimal RFB 3.8 client: enough to press Enter.
-
-    Calamares 3.3.5 (the version in Lubuntu 24.04) has no ``autoProceed``:
-    with ``initialPartitioningChoice: erase`` it partitions on its own, but it
-    still needs one "Next". X/xdotool would require a display server; the Qt
-    VNC platform plugin runs headless, so the harness injects one key over RFB.
-    """
-
-    def __init__(self, host: str = "127.0.0.1", port: int = VNC_HOST_PORT,
-                 timeout: float = 10.0) -> None:
-        self.host = host
-        self.port = port
-        self.timeout = timeout
-        self._sock: socket.socket | None = None
-        self.width = 0
-        self.height = 0
-
-    def __enter__(self) -> "RfbClient":
-        self.connect()
-        return self
-
-    def __exit__(self, *exc) -> None:
-        self.close()
-
-    def connect(self) -> None:
-        sock = socket.create_connection((self.host, self.port), timeout=self.timeout)
-        sock.settimeout(self.timeout)
-        self._sock = sock
-
-        version = self._recv_exact(12)
-        if not version.startswith(b"RFB "):
-            raise SmokeTestError(f"servidor VNC inesperado: {version!r}")
-        self._send(b"RFB 003.008\n")
-
-        count = self._recv_exact(1)[0]
-        if count == 0:
-            reason_len = struct.unpack(">I", self._recv_exact(4))[0]
-            reason = self._recv_exact(reason_len).decode("utf-8", "replace")
-            raise SmokeTestError(f"servidor VNC recusou a conexão: {reason}")
-        types = self._recv_exact(count)
-        if 1 not in types:
-            raise SmokeTestError(
-                f"servidor VNC não oferece segurança None (tipos={list(types)})"
-            )
-        self._send(b"\x01")  # None
-        result = struct.unpack(">I", self._recv_exact(4))[0]
-        if result != 0:
-            raise SmokeTestError(f"falha de autenticação VNC (SecurityResult={result})")
-
-        self._send(b"\x01")  # ClientInit: shared
-        width, height = struct.unpack(">HH", self._recv_exact(4))
-        self._recv_exact(16)  # PIXEL_FORMAT
-        name_len = struct.unpack(">I", self._recv_exact(4))[0]
-        self._recv_exact(name_len)
-        self.width, self.height = width, height
-
-        # Ask for raw encoding only; we never read the framebuffer.
-        self._send(struct.pack(">BxH", 2, 0))
-
-    def press_return(self, clicks: int = 1) -> None:
-        self._pointer(self.width // 2, self.height // 2)
-        for _ in range(clicks):
-            self._send(struct.pack(">BBxxI", 4, 1, XK_RETURN))
-            self._send(struct.pack(">BBxxI", 4, 0, XK_RETURN))
-            time.sleep(0.4)
-
-    def _pointer(self, x: int, y: int) -> None:
-        self._send(struct.pack(">BBHH", 5, 0, x & 0xFFFF, y & 0xFFFF))
-
-    def _send(self, payload: bytes) -> None:
-        if self._sock is None:
-            raise SmokeTestError("cliente VNC não conectado")
-        self._sock.sendall(payload)
-
-    def _recv_exact(self, n: int) -> bytes:
-        if self._sock is None:
-            raise SmokeTestError("cliente VNC não conectado")
-        buf = b""
-        while len(buf) < n:
-            chunk = self._sock.recv(n - len(buf))
-            if not chunk:
-                raise SmokeTestError("conexão VNC encerrada pelo servidor")
-            buf += chunk
-        return buf
-
-    def close(self) -> None:
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            finally:
-                self._sock = None
-
-
-# --------------------------------------------------------------------------- #
 # Process orchestration
 # --------------------------------------------------------------------------- #
-
-def _press_return_with_retry(deadline: float, log) -> bool:
-    """Connect to the guest's VNC server and press Enter, retrying until deadline.
-
-    No separate port probe: the Qt VNC server accepts a single client, so an
-    extra test connection could occupy it and make the real one fail.
-    """
-    last_error = ""
-    while time.monotonic() < deadline:
-        try:
-            with RfbClient(port=VNC_HOST_PORT, timeout=10.0) as rfb:
-                rfb.press_return()
-            return True
-        except (OSError, SmokeTestError) as exc:
-            last_error = str(exc)
-            time.sleep(5)
-    if last_error:
-        print(f"[smoke] VNC indisponível: {last_error}", file=log, flush=True)
-    return False
-
 
 def _serial_contains(path: Path, needle: str) -> bool:
     try:
         return needle in path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return False
+
+
+# O guest anuncia no serial quando o VNC abriu ("VNC :5901 escutando [...]") ou
+# quando desistiu. É o sinal de vida que faltava na rodada de 90 minutos.
+_VNC_OPENED = "escutando ["
+_VNC_LISTENING = f"VNC :{VNC_HOST_PORT}"
+
+
+def _guest_reached_calamares(serial_text: str) -> bool:
+    """Did the guest report that Calamares opened its VNC port?"""
+    for line in serial_text.splitlines():
+        if _VNC_LISTENING in line and _VNC_OPENED in line:
+            return True
+    return False
 
 
 class SerialTail:
@@ -540,39 +438,24 @@ def run_install_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_fh)
 
         try:
-            enters = 0
-            # O Calamares 3.3.5 não tem autoProceed: com locale/keyboard/partition
-            # no show sobram ~3 "Next" (mais o prompt de confirmação, se algum dia
-            # o prompt-install voltar a ser true). Enter no exec é ignorado e
-            # `disable-cancel` impede que ele cancele, então apertar demais é seguro.
-            max_enters = 12
-            next_enter = started + 120  # give the live session time to start.
-            vnc_seen = False
-            vnc_deadline = started + VNC_WAIT_S
+            # O guest aperta "Next" por conta própria (reims-vnc-advance, via
+            # loopback): o harness só observa o serial. A tentativa anterior
+            # injetava a tecla por RFB a partir do host, o que exigia o hostfwd
+            # do slirp funcionar — e num live CD sem rede utilizável isso
+            # significou 90 minutos de silêncio (47928349774).
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     break
                 if tail.contains(MARKER_OK) or tail.contains(MARKER_FAIL):
                     break
-                now = time.monotonic()
-                if not vnc_seen and now >= vnc_deadline:
-                    # Um guest que nunca abre o VNC não vai instalar nada, e o
-                    # timeout de 90 min não acrescenta evidência nenhuma. Falha
-                    # agora, apontando o que o guest reportou.
+                if time.monotonic() >= started + VNC_WAIT_S \
+                        and not _guest_reached_calamares(tail.text()):
                     raise SmokeTestError(
-                        "o Calamares nunca abriu o VNC em "
-                        f"{VNC_WAIT_S}s: o harness não tem como avançar a instalação, "
-                        "então ela não pode terminar.\n"
+                        "o Calamares não chegou a abrir o VNC em "
+                        f"{VNC_WAIT_S}s, então o wizard não tem como avançar.\n"
                         f"Últimas linhas do serial:\n{_tail(serial, 40)}"
                         f"\nDiagnóstico: {serial}, {qemu_stderr}"
                     )
-                if enters < max_enters and now >= next_enter:
-                    if _press_return_with_retry(min(now + 60, deadline), log):
-                        enters += 1
-                        vnc_seen = True
-                        print(f"[smoke] Enter enviado ao Calamares ({enters}/{max_enters})",
-                              file=log, flush=True)
-                    next_enter = now + 90
                 time.sleep(5)
         finally:
             _terminate(proc)
