@@ -270,8 +270,59 @@ collect_calamares_log() {
 }
 
 log "iniciando Calamares (VNC :${VNC_PORT}, -c ${RUN_DIR}/calamares)"
+
+# O harness fala com o VNC por hostfwd TCP do slirp, que precisa do guest
+# respondendo em um IP da rede do slirp. Se o DHCP do NetworkManager não subir
+# (live CD sem NIC "real", boot rápido demais, restrict=on), o port-forward
+# aponta para um IP que ninguém tem e o harness fica cego até o timeout — foi o
+# que aconteceu na build 47928349774: 90 min de "VNC indisponível: timed out"
+# com o Calamares rodando.
+#
+# Os endereços abaixo são os fixos do slirp (10.0.2.15/24, gateway 10.0.2.2),
+# então configurá-los é determinístico. Só age se houver um candidato; numa
+# máquina real (fora do QEMU) não há slirp e nada disto roda.
+setup_slirp_network() {
+    command -v ip >/dev/null 2>&1 || { log "iproute2 ausente; sem rede estática"; return 0; }
+    local iface
+    iface="$(ip -brief link show 2>/dev/null | awk '$1 !~ /^(lo|zram)/ && ($2 == "UP" || $2 == "DOWN") { print $1; exit }')"
+    [[ -n "${iface}" ]] || { log "sem interface de rede; VNC só via loopback do guest"; return 0; }
+    ip addr add 10.0.2.15/24 dev "${iface}" 2>/dev/null || true
+    ip link set "${iface}" up 2>/dev/null || true
+    ip route add default via 10.0.2.2 dev "${iface}" 2>/dev/null || true
+    log "rede do guest (${iface}): $(ip -brief addr show "${iface}" 2>/dev/null | tr -s ' ')"
+}
+setup_slirp_network
+
+# Prova, do lado do guest, que o servidor VNC existe. Sem isto a única
+# evidência de falha era o timeout do harness no host, sem distinguir "o
+# Calamares não abriu o VNC" de "o host não alcançou o guest".
+report_vnc_state() {
+    local state
+    state="$(ss -ltn 2>/dev/null | awk -v p=":${VNC_PORT}" '$4 ~ p "$" { print "escutando" }' | head -n 1)"
+    log "VNC :${VNC_PORT} ${state:-NÃO escutando}; processo: $(pgrep -c -x calamares 2>/dev/null || echo 0) calamares"
+}
+
 set +e
-calamares -d -c "${RUN_DIR}/calamares" >>"${RUN_DIR}/calamares-stdout.log" 2>&1
+calamares -d -c "${RUN_DIR}/calamares" >>"${RUN_DIR}/calamares-stdout.log" 2>&1 &
+CALAMARES_PID=$!
+set -e
+
+# Depois que o Qt inicializa o plugin VNC, a porta fica escutando. Reportar isso
+# no serial é o que permite diagnosticar a próxima falha sem outra rodada.
+for _ in $(seq 1 60); do
+    if ss -ltn 2>/dev/null | awk -v p=":${VNC_PORT}" '$4 ~ p "$" { found=1 } END { exit !found }'; then
+        report_vnc_state
+        break
+    fi
+    if ! kill -0 "${CALAMARES_PID}" 2>/dev/null; then
+        break
+    fi
+    sleep 2
+done
+report_vnc_state
+
+set +e
+wait "${CALAMARES_PID}"
 CALAMARES_RC=$?
 set -e
 log "Calamares terminou com código ${CALAMARES_RC}"

@@ -481,6 +481,70 @@ class TestEarlyQemuExitMessage(unittest.TestCase):
         self.assertIn("senha padrão recusada", msg)
 
 
+class TestVncNeverAppearingFailsFast(unittest.TestCase):
+    """Regressão da build 47928349774.
+
+    O Calamares subiu (QML resolvido), mas o servidor VNC nunca ficou
+    alcançável: o harness tentou Enter a cada 90s durante 90 minutos e só então
+    reportou timeout. Nada do guest explicava a causa. Sem VNC o instalador não
+    pode avançar, então esperar o timeout completo não acrescenta evidência.
+    """
+
+    def _run_without_vnc(self, *, serial_text: str = "boot\n") -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        serial = root / "install-serial.log"
+        serial.write_text(serial_text, encoding="utf-8")
+
+        class AlivePopen:
+            returncode = None
+
+            def __init__(self, *a, **kw):
+                pass
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                pass
+
+        opts = smoke.SmokeOptions(iso=root / "x.iso", workdir=root,
+                                  install_timeout_s=5400)
+        with mock.patch.object(smoke.subprocess, "Popen", AlivePopen), \
+             mock.patch.object(smoke, "_press_return_with_retry",
+                               lambda *a, **kw: False), \
+             mock.patch.object(smoke, "VNC_WAIT_S", 30), \
+             mock.patch.object(smoke.time, "monotonic",
+                               side_effect=[0, 0, 10, 20, 40, 80, 200]), \
+             mock.patch.object(smoke.time, "sleep", lambda *_: None):
+            with self.assertRaises(smoke.SmokeTestError) as ctx:
+                smoke.run_install_phase(opts, "kvm", root / "c", root / "v",
+                                        root / "d.qcow2", serial)
+        return str(ctx.exception)
+
+    def test_reports_the_impossible_install_instead_of_the_90_minute_timeout(self):
+        msg = self._run_without_vnc()
+        self.assertIn("nunca abriu o VNC", msg)
+        self.assertNotIn("não terminou em 5400s", msg)
+
+    def test_includes_the_serial_tail_for_diagnosis(self):
+        msg = self._run_without_vnc(
+            serial_text="[reims-autoinstall] VNC :5901 NÃO escutando\n"
+        )
+        self.assertIn("NÃO escutando", msg)
+
+    def test_the_vnc_wait_is_far_below_the_install_timeout(self):
+        self.assertLess(smoke.VNC_WAIT_S, smoke.SmokeOptions(
+            iso=Path("x"), workdir=Path(".")).install_timeout_s)
+
+
 class TestQemuStderrIsCaptured(unittest.TestCase):
     """O stderr do QEMU ia para DEVNULL; um crash ficava indiagnosticável."""
 

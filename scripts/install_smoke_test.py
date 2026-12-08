@@ -71,6 +71,11 @@ DEFAULT_DISK_GIB = 24
 DEFAULT_MEM_MB = 4096
 DEFAULT_SMP = 4
 VNC_HOST_PORT = 5901
+# How long to wait for the guest's VNC server before calling the install
+# impossible. The guest starts Calamares ~35s after boot; if the port never
+# opens, the harness has no way to press the "Next" the installer needs, so
+# waiting for the full install timeout only burns 90 minutes.
+VNC_WAIT_S = 600
 
 XK_RETURN = 0xFF0D
 
@@ -542,15 +547,29 @@ def run_install_phase(opts: SmokeOptions, accel: str, code: Path, nvars: Path,
             # `disable-cancel` impede que ele cancele, então apertar demais é seguro.
             max_enters = 12
             next_enter = started + 120  # give the live session time to start.
+            vnc_seen = False
+            vnc_deadline = started + VNC_WAIT_S
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     break
                 if tail.contains(MARKER_OK) or tail.contains(MARKER_FAIL):
                     break
                 now = time.monotonic()
+                if not vnc_seen and now >= vnc_deadline:
+                    # Um guest que nunca abre o VNC não vai instalar nada, e o
+                    # timeout de 90 min não acrescenta evidência nenhuma. Falha
+                    # agora, apontando o que o guest reportou.
+                    raise SmokeTestError(
+                        "o Calamares nunca abriu o VNC em "
+                        f"{VNC_WAIT_S}s: o harness não tem como avançar a instalação, "
+                        "então ela não pode terminar.\n"
+                        f"Últimas linhas do serial:\n{_tail(serial, 40)}"
+                        f"\nDiagnóstico: {serial}, {qemu_stderr}"
+                    )
                 if enters < max_enters and now >= next_enter:
                     if _press_return_with_retry(min(now + 60, deadline), log):
                         enters += 1
+                        vnc_seen = True
                         print(f"[smoke] Enter enviado ao Calamares ({enters}/{max_enters})",
                               file=log, flush=True)
                     next_enter = now + 90
