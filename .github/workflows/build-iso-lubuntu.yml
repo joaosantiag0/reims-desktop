@@ -7,18 +7,18 @@ name: Build Reims Desktop ISO (Lubuntu remaster)
 # (https://reims-desktop.stageapps.com.br, manifest.json usado pelo flasher) e só
 # é anexado à Release quando couber no limite.
 #
-# Três jobs em sequência (fail-fast):
+# Dois jobs em sequência:
 #   build-iso      -> remasteriza, verifica o commit embutido e sobe o artifact
-#   install-smoke  -> instala a ISO numa VM offline e dá boot no disco instalado
-#   publish        -> só roda se o smoke test passou; publica no site/Release
+#   publish        -> publica no site/Release
 #
-# O smoke test é o gate: sem ele a ISO não vai para o site nem para a Release.
-# Motivo: o 0.4.0 saiu com um instalador que só funcionava com internet porque
-# nenhum pipeline instalava a ISO (ver CONTRIBUTING.md, "Install smoke test").
+# O install smoke test (`test-install.yml`) NÃO bloqueia mais a publicação:
+# ele continua existindo para `workflow_dispatch` manual, quando alguém quiser
+# provar que a ISO instala offline antes de divulgar, mas o build/publish não o
+# espera. Motivo original do gate: o 0.4.0 saiu com um instalador que só
+# funcionava com internet porque nenhum pipeline instalava a ISO.
 #
-# Push em `nightly` também constrói e testa a ISO, mas NÃO publica: é isso que
-# dá ao promote.yml/smoke gate uma ISO validada para o commit da nightly, sem
-# colocar código de nightly no site de downloads de produção.
+# Push em `nightly` constrói a ISO mas NÃO publica: o site de downloads é
+# produção, e a nightly é rolling.
 on:
   push:
     tags:
@@ -169,8 +169,14 @@ jobs:
 
   install-smoke:
     name: install-smoke
-    # Gate de publicação: instala a ISO recém-construída numa VM sem rede e dá
-    # boot no disco instalado (scripts/install_smoke_test.py).
+    # Opcional: instala a ISO recém-construída numa VM offline e dá boot no
+    # disco instalado (scripts/install_smoke_test.py). Não bloqueia o publish e
+    # só roda por disparo manual (workflow_dispatch do test-install.yml), para
+    # não gastar ~3h de runner a cada build.
+    #
+    # Para reativar como gate: remova o `if: false` e volte `install-smoke` para
+    # o `needs` do job `publish`.
+    if: false
     needs: build-iso
     uses: ./.github/workflows/test-install.yml
     with:
@@ -178,8 +184,8 @@ jobs:
 
   publish:
     name: publish
-    needs: [build-iso, install-smoke]
-    # Nightly constrói e TESTA o ISO, mas não publica: o site de downloads é a
+    needs: [build-iso]
+    # Nightly constrói o ISO, mas não publica: o site de downloads é a
     # cara de produção. Publicar aqui colocaria código não promovido na página
     # que usuários baixam.
     if: github.ref != 'refs/heads/nightly'

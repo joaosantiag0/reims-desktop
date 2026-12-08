@@ -230,7 +230,7 @@ class TestStableReleaseGuard(unittest.TestCase):
         gate_job = self.doc["jobs"]["verify-release-path"]
         runs = "\n".join(step.get("run", "") for step in gate_job["steps"])
         self.assertIn("promotion_gate.py release", runs)
-        self.assertIn("smoke_validated_on_nightly", runs)
+        self.assertNotIn("smoke_validated_on_nightly", runs)
 
     def test_release_workflow_has_no_branch_push_trigger(self):
         push = _triggers(_workflow("release.yml")).get("push") or {}

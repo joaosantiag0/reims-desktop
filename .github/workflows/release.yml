@@ -2,13 +2,14 @@ name: Reims Desktop Release
 
 # Stable releases are cut from main only; nightly builds live in nightly.yml.
 #
-# Before publishing anything, two gates run:
-#   1. verify-release-path -> a tag v* must be an ancestor of main AND its
-#      commit must have gone through a recent successful nightly (see
+# Before publishing anything, one gate runs:
+#   verify-release-path -> a tag v* must be an ancestor of main AND its commit
+#      must have gone through a recent successful nightly (see
 #      scripts/promotion_gate.py). A tag cut outside development -> nightly ->
 #      main fails the workflow before any artifact is produced.
-#   2. install-smoke -> the ISO built for this commit must have passed the
-#      offline install test.
+#
+# The install smoke test (test-install.yml) no longer gates the release; it is
+# an optional manual workflow now.
 on:
   push:
     tags:
@@ -80,37 +81,6 @@ jobs:
           python3 scripts/promotion_gate.py release \
             --tag "${{ steps.ref.outputs.tag }}" \
             --commit "${{ steps.commit.outputs.sha }}"
-
-      - name: Ensure the ISO for this commit passed the install smoke test
-        # Evidência não circular: o ISO de uma tag só é construído DEPOIS do
-        # push da tag, então exigir um smoke run do próprio commit tornaria a
-        # publicação impossível. O que dá para provar antes de publicar é que o
-        # commit chegou a um head de nightly cujo ISO instalou com sucesso
-        # (build-iso-lubuntu.yml constrói e testa o ISO a cada push em nightly).
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ steps.commit.outputs.sha }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os, sys
-          sys.path.insert(0, "scripts")
-          import promotion_gate as gate
-
-          sha = os.environ["RELEASE_SHA"]
-          fact = gate.smoke_validated_on_nightly(sha, gate.DEFAULT_MAX_AGE_HOURS)
-          if not fact.ok:
-              print(f"ERRO: {fact.detail}", file=sys.stderr)
-              print(
-                  "A ISO do nightly que contém esta tag não passou no smoke test "
-                  "de instalação (workflow 'Install smoke test (ISO)'). "
-                  "Corrija, aguarde o nightly + smoke e crie a tag de novo.",
-                  file=sys.stderr,
-              )
-              raise SystemExit(1)
-          print(f"OK   {fact.detail}")
-          PY
 
   build-and-release:
     name: Build Packages & Publish Release

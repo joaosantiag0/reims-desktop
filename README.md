@@ -184,15 +184,15 @@ feature/*  ->  development  ->  nightly  ->  main  ->  tag v*  ->  release
 | :--- | :--- | :--- |
 | `feature/*` → `development` | `ci.yml` | `test-and-package` (unit suites + `iso-builder` remaster tests) |
 | `development` → `nightly` | `ci.yml` + `nightly.yml` | same, plus the nightly build (packages + pre-release) |
-| `nightly` → `main` | `promote.yml` | a recent successful **nightly** run **and** a recent successful **install smoke test** for the nightly HEAD |
-| tag `v*` | `release.yml` + `build-iso-lubuntu.yml` | the tag is an ancestor of `main`, its commit went through a successful nightly, and that nightly's ISO installed offline |
-| publish | `build-iso-lubuntu.yml` | `install-smoke / install-smoke` must pass before the ISO goes to the site or the Release |
+| `nightly` → `main` | `promote.yml` | a recent successful **nightly** run for the nightly HEAD |
+| tag `v*` | `release.yml` | the tag is an ancestor of `main` and its commit went through a successful nightly |
+| publish | `build-iso-lubuntu.yml` | the ISO build itself (no install smoke gate) |
 
 PRs into `main` are only accepted from `nightly`; `promote.yml` fails any other
 source branch instead of silently skipping, so a skipped check can never be used
 to merge around it.
 
-### Install smoke test (why it exists)
+### Install smoke test (optional, manual)
 
 Release 0.4.0 shipped an ISO that only installed **with internet**: the rootfs
 was missing `/usr/lib/grub/x86_64-efi`, so Calamares fell back to `apt-get` at
@@ -203,7 +203,9 @@ that `manifest.json` listed the ISO, `nightly.yml` ran pytest + `.deb`, and
 `ci.yml` only ran static tests.
 
 `test-install.yml` / [`scripts/install_smoke_test.py`](scripts/install_smoke_test.py)
-close that hole. For every ISO build (tags and nightly) it:
+exist to catch that class of bug. It is a **manually dispatched** workflow: it is
+no longer wired into the ISO build, so it neither delays nor blocks publication.
+When you run it (Actions → "Install smoke test (ISO)" → Run workflow) it:
 
 1. validates the file — size, `SHA256` against the sidecar, El Torito/EFI boot
    record (`xorriso`/`isoinfo`);
@@ -214,9 +216,9 @@ close that hole. For every ISO build (tags and nightly) it:
    loader, kernel + initrd in `/boot`, the `reims-core`/`reims-gui`/`reims-web`
    packages and the `reims-desktop` Qt binary.
 
-A failure in any step fails the job, and `publish`/Release never runs.
-Nightly builds the ISO and runs the smoke test too, but does **not** publish it:
-the download site only ever serves builds whose commit went through `main`.
+`build-iso-lubuntu.yml` still defines the `install-smoke` job so the wiring is
+one line away (`if: false` → remove, and add it back to `publish.needs`), but
+as it stands a build publishes without waiting for the VM test.
 
 How the installer is driven without a human: the Lubuntu 24.04 ISO ships
 Calamares **3.3.5**, which has no `autoProceed` (that arrived in 3.3.6). The
