@@ -30,8 +30,13 @@ import struct
 import sys
 import time
 
-# RFC 6143: the one key the wizard needs. 0xFF0D is XK_Return.
+# RFC 6143: X11 keysyms. The wizard's buttons carry mnemonics (&Next, &Back), and
+# a QPushButton mnemonic fires regardless of which widget has focus — unlike
+# Return, which only clicks a button with autoDefault set, and that does not
+# happen in a QWidget-based window like CalamaresWindow.
+XK_ALT_L = 0xFFE9
 XK_RETURN = 0xFF0D
+XK_N = 0x006E
 
 # Exit status used by reims-autoinstall.sh to tell "VNC never opened" (the
 # install is impossible, fail now) from "the window closed normally".
@@ -105,6 +110,21 @@ class RfbClient:
             self._send(struct.pack(">BBxxI", 4, 0, XK_RETURN))
             time.sleep(0.4)
 
+    def press_next(self) -> None:
+        """Trigger the wizard's "&Next" button through its mnemonic.
+
+        Return alone is not enough: Calamares' navigation buttons live in a
+        plain QWidget, so none of them is the window's default button and
+        Return reaches the focused page instead of the button. Qt still honours
+        the mnemonic in the label, and an Alt+N key event has no focus
+        dependency.
+        """
+        self._pointer(self.width // 2, self.height // 2)
+        self._send(struct.pack(">BBxxI", 4, 1, XK_ALT_L))
+        self._send(struct.pack(">BBxxI", 4, 1, XK_N))
+        self._send(struct.pack(">BBxxI", 4, 0, XK_N))
+        self._send(struct.pack(">BBxxI", 4, 0, XK_ALT_L))
+
     def _pointer(self, x: int, y: int) -> None:
         self._send(struct.pack(">BBHH", 5, 0, x & 0xFFFF, y & 0xFFFF))
 
@@ -176,9 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     presses = 0
     try:
         while presses < args.presses:
-            client.press_return()
+            client.press_next()
             presses += 1
-            print(f"Enter enviado ao Calamares ({presses}/{args.presses})", flush=True)
+            print(f"Next enviado ao Calamares ({presses}/{args.presses})", flush=True)
             time.sleep(args.interval)
     except (OSError, RfbError) as exc:
         # The server closing means Calamares finished or died; either way the

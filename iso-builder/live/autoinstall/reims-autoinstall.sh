@@ -348,16 +348,39 @@ if [[ "${#ADVANCE[@]}" -gt 0 ]]; then
     set -e
 fi
 
+# Espelha o log do Calamares para o serial enquanto ele roda. Antes o log só era
+# lido quando o processo TERMINAVA, então uma instalação que nunca termina (o
+# caso que queimou 90 min duas vezes) não mostrava uma linha sequer — o serial
+# parava em "iniciando Calamares". A cada 30s as linhas novas vão para o serial.
+mirror_calamares_log() {
+    local src="${XDG_CACHE_HOME}/calamares/session.log" offset=0 chunk line
+    while sleep 30; do
+        [[ -f "${src}" ]] || continue
+        # `tail -c +N` lê a partir do offset: nada é repetido nem perdido.
+        chunk="$(tail -c +$(( offset + 1 )) "${src}" 2>/dev/null)"
+        [[ -n "${chunk}" ]] || continue
+        offset=$(( offset + ${#chunk} ))
+        while IFS= read -r line; do
+            [[ -n "${line}" ]] || continue
+            emit "  [calamares] ${line}"
+        done <<< "${chunk}"
+    done
+}
+
+mirror_calamares_log &
+MIRROR_PID=$!
+
 set +e
 wait "${CALAMARES_PID}"
 CALAMARES_RC=$?
 set -e
-# O avançador só serve enquanto o instalador existe; encerra para não deixar
-# processo pendurado atrás do poweroff.
-if [[ -n "${ADVANCE_PID:-}" ]]; then
-    kill "${ADVANCE_PID}" 2>/dev/null || true
-    wait "${ADVANCE_PID}" 2>/dev/null || true
-fi
+# O avançador e o espelho só servem enquanto o instalador existe; encerra os dois
+# para não deixar processo pendurado atrás do poweroff.
+for extra_pid in "${ADVANCE_PID:-}" "${MIRROR_PID:-}"; do
+    [[ -n "${extra_pid}" ]] || continue
+    kill "${extra_pid}" 2>/dev/null || true
+    wait "${extra_pid}" 2>/dev/null || true
+done
 log "Calamares terminou com código ${CALAMARES_RC}"
 emit_tail "${RUN_DIR}/calamares-advance.log" "${RUN_DIR}/calamares-advance.log" 20
 if [[ "${CALAMARES_RC}" -ne 0 ]]; then
