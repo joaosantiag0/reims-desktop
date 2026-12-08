@@ -19,6 +19,23 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+AI_DIR = REPO_ROOT / "iso-builder" / "live" / "autoinstall"
+
+
+def _read(name: str) -> str:
+    return (AI_DIR / name).read_text(encoding="utf-8")
+
+
+def _function(text: str, name: str) -> str:
+    """Top-level shell function, from ``name() {`` to the closing ``}``."""
+    captured: list[str] = []
+    for line in text.splitlines():
+        if not captured and not line.startswith(f"{name}()"):
+            continue
+        captured.append(line)
+        if line == "}":
+            break
+    return "\n".join(captured)
 SCRIPT = REPO_ROOT / "iso-builder" / "live" / "autoinstall" / "reims-vnc-advance"
 
 
@@ -49,7 +66,8 @@ class FakeVncServer:
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(1)
         self.port = self.sock.getsockname()[1]
-        self.keys: list[int] = []
+        self.keys: list[int] = []       # key-down keysyms, in order
+        self.events: list[tuple[int, int]] = []  # (pressed, keysym)
         self.error: BaseException | None = None
         self._thread = threading.Thread(target=self._serve, daemon=True)
 
@@ -83,8 +101,11 @@ class FakeVncServer:
                     msg_type = _recv(conn, 1)[0]
                     if msg_type == 4:  # KeyEvent
                         payload = _recv(conn, 7)
-                        if payload[0] == 1:
-                            self.keys.append(struct.unpack(">I", payload[3:])[0])
+                        pressed = payload[0]
+                        keysym = struct.unpack(">I", payload[3:])[0]
+                        self.events.append((pressed, keysym))
+                        if pressed == 1:
+                            self.keys.append(keysym)
                     elif msg_type == 5:  # PointerEvent
                         _recv(conn, 5)
                     elif msg_type == 2:  # SetEncodings
@@ -110,23 +131,54 @@ def _recv(conn: socket.socket, n: int) -> bytes:
 
 class TestAdvancerProtocol(unittest.TestCase):
 
-    def test_sends_return_to_the_installer(self):
+    def test_presses_the_next_button_through_its_mnemonic(self):
+        """Alt+N, não Return: o botão não é default numa janela QWidget.
+
+        Os botões de navegação do Calamares vivem num QWidget comum, então
+        nenhum deles recebe Return (só um QPushButton autoDefault receberia).
+        O mnemônico "&Next" dispara independente do foco — é o que avança a
+        página de verdade.
+        """
         with FakeVncServer() as server:
             rc = advance.main([
                 "--port", str(server.port),
-                "--presses", "2",
+                "--presses", "1",
                 "--interval", "0.05",
                 "--connect-timeout", "5",
             ])
-            # Dá tempo do servidor registrar as teclas.
             deadline = time.monotonic() + 5
-            while len(server.keys) < 2 and time.monotonic() < deadline:
+            while len(server.keys) < 4 and time.monotonic() < deadline:
                 time.sleep(0.02)
         self.assertEqual(rc, 0)
-        self.assertEqual(server.keys[:2], [advance.XK_RETURN, advance.XK_RETURN])
+        # Alt pressionado com N (o mnemônico "&Next"), e os dois liberados.
+        self.assertEqual(server.keys[:2], [advance.XK_ALT_L, advance.XK_N])
+        self.assertEqual(
+            server.events[:4],
+            [
+                (1, advance.XK_ALT_L),
+                (1, advance.XK_N),
+                (0, advance.XK_N),
+                (0, advance.XK_ALT_L),
+            ],
+        )
 
-    def test_return_key_code_is_carriage_return(self):
+    def test_returns_are_still_available_for_pages_that_need_them(self):
         self.assertEqual(advance.XK_RETURN, 0xFF0D)
+
+    def test_next_is_never_sent_as_a_plain_letter(self):
+        """N sem Alt não pode disparar um atalho da página."""
+        with FakeVncServer() as server:
+            rc = advance.main([
+                "--port", str(server.port),
+                "--presses", "1",
+                "--interval", "0.05",
+                "--connect-timeout", "5",
+            ])
+            deadline = time.monotonic() + 5
+            while len(server.keys) < 4 and time.monotonic() < deadline:
+                time.sleep(0.02)
+        self.assertEqual(rc, 0)
+        self.assertEqual(server.keys[0], advance.XK_ALT_L)
 
     def test_missing_server_reports_a_distinct_exit_code(self):
         # Uma porta fechada não pode ser confundida com "terminou normalmente".
@@ -153,6 +205,36 @@ class TestAdvancerProtocol(unittest.TestCase):
                 "--connect-timeout", "5",
             ])
         self.assertEqual(rc, 0)
+
+
+class TestGuestLogsAreStreamed(unittest.TestCase):
+    """A instalação precisa falar no serial *enquanto* roda.
+
+    Nas duas rodadas que estouraram o timeout, o serial parava em "iniciando
+    Calamares" e só era lido quando o processo terminava — uma instalação que
+    nunca termina não produzia nenhuma linha de diagnóstico.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = _read("reims-autoinstall.sh")
+        cls.block = _function(cls.script, "mirror_calamares_log")
+
+    def test_a_mirror_function_exists_and_is_started_in_the_background(self):
+        self.assertIn("mirror_calamares_log", self.script)
+        self.assertIn("mirror_calamares_log &", self.script)
+
+    def test_it_reads_only_new_bytes(self):
+        # `tail -c +N` a partir do offset: o mesmo trecho não é reemitido.
+        self.assertIn("tail -c +", self.block)
+        self.assertIn("offset", self.block)
+
+    def test_it_polls_instead_of_waiting_for_the_process_to_exit(self):
+        self.assertIn("while sleep", self.block)
+
+    def test_it_is_stopped_with_the_installer(self):
+        tail = self.script.split("wait \"${CALAMARES_PID}\"", 1)[1]
+        self.assertIn("MIRROR_PID", tail.split("A raiz instalada", 1)[0])
 
 
 class TestAdvancerIsShipped(unittest.TestCase):
