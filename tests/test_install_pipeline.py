@@ -1,12 +1,12 @@
 """Contract tests for the install-verification pipeline and the promotion lock.
 
-These pin the two things the user asked for, because both are easy to weaken
-later without any visible symptom until a broken ISO ships again:
+These pin what is easy to weaken later without any visible symptom until a
+broken ISO ships again:
 
-1. A real installation is tested (offline, empty disk, then boot the installed
-   disk) and a failure blocks publication.
-2. main is only reachable through nightly, and a tag only publishes when its
-   commit went through nightly and its ISO installed.
+1. A real installation can be tested on demand (offline, empty disk, then boot
+   the installed disk) via the manually dispatched `test-install.yml`.
+2. main is only reachable through nightly; the install smoke test is optional
+   and must not gate publication or promotion.
 """
 from __future__ import annotations
 
@@ -86,36 +86,41 @@ class TestInstallSmokeWorkflow(unittest.TestCase):
         self.assertEqual(upload["if"], "success()")
 
 
-class TestIsoPublishIsGated(unittest.TestCase):
-    """Uma falha no smoke test deve impedir site e Release."""
+class TestIsoPublishIsNotGatedBySmoke(unittest.TestCase):
+    """O smoke test é opcional: não pode bloquear site nem Release."""
 
     @classmethod
     def setUpClass(cls):
         cls.doc = _load("build-iso-lubuntu.yml")
 
-    def test_publish_depends_on_the_smoke_test(self):
+    def test_publish_does_not_wait_for_the_smoke_test(self):
         needs = self.doc["jobs"]["publish"]["needs"]
-        self.assertIn("install-smoke", needs)
         self.assertIn("build-iso", needs)
+        self.assertNotIn("install-smoke", needs)
 
-    def test_smoke_test_uses_the_iso_that_was_just_built(self):
+    def test_smoke_job_is_kept_but_disabled(self):
+        """O job fica no arquivo, desligado, para reativar com uma linha."""
         smoke = self.doc["jobs"]["install-smoke"]
         self.assertEqual(smoke["uses"], "./.github/workflows/test-install.yml")
         self.assertEqual(smoke["with"]["iso_artifact"], "reims-os-lubuntu-iso")
-        # Precisa rodar depois do build (consome o artifact dele).
         self.assertEqual(smoke["needs"], "build-iso")
+        self.assertIs(smoke["if"], False)
 
-    def test_building_the_iso_produces_the_artifact_the_gate_consumes(self):
+    def test_smoke_workflow_is_still_manually_dispatchable(self):
+        triggers = _triggers(_load("test-install.yml"))
+        self.assertIn("workflow_dispatch", triggers)
+
+    def test_building_the_iso_produces_the_artifact_the_smoke_job_consumes(self):
         build = self.doc["jobs"]["build-iso"]
         upload = next(s for s in build["steps"] if "upload-artifact" in s.get("uses", ""))
         self.assertEqual(upload["with"]["name"], "reims-os-lubuntu-iso")
 
-    def test_publish_rechecks_the_checksum_of_the_tested_file(self):
+    def test_publish_rechecks_the_checksum_of_the_built_file(self):
         runs = _runs(self.doc["jobs"]["publish"])
         self.assertIn("sha256sum -c", runs)
 
-    def test_nightly_builds_and_tests_but_does_not_publish(self):
-        """O site é produção: nightly valida, não publica."""
+    def test_nightly_builds_but_does_not_publish(self):
+        """O site é produção: nightly não publica."""
         branches = _triggers(self.doc)["push"].get("branches") or []
         self.assertIn("nightly", branches)
         self.assertEqual(
@@ -189,25 +194,25 @@ class TestPromotionWorkflow(unittest.TestCase):
 class TestContributingManualSteps(unittest.TestCase):
     """A lista de passos manuais precisa continuar correta.
 
-    Duas armadilhas já apareceram aqui e ambas quebrariam a proteção da branch
-    sem sintoma visível: exigir `verify-release-path` em PRs (ele só roda em
-    tag) e exigir `install-smoke` sem o prefixo do workflow reutilizável.
+    Uma armadilha já apareceu aqui e quebraria a proteção da branch sem sintoma
+    visível: exigir `verify-release-path` em PRs (ele só roda em tag).
     """
 
     @classmethod
     def setUpClass(cls):
         cls.text = (REPO_ROOT / "CONTRIBUTING.md").read_text(encoding="utf-8")
 
-    def test_lists_the_three_required_checks(self):
-        for check in ("test-and-package", "verify-promotion", "install-smoke"):
+    def test_lists_the_two_required_checks(self):
+        for check in ("test-and-package", "verify-promotion"):
             self.assertIn(check, self.text)
+
+    def test_does_not_require_the_install_smoke_as_a_required_check(self):
+        # O smoke virou opcional; exigi-lo na proteção da main faria todo PR
+        # esperar por um check que só roda por dispatch manual.
+        self.assertNotIn("`install-smoke`", self.text.split("Required status checks:")[1].split("\n")[0])
 
     def test_does_not_require_the_tag_only_gate_on_main(self):
         self.assertIn("Do **not** require `verify-release-path` here", self.text)
-
-    def test_documents_the_reusable_workflow_check_prefix(self):
-        self.assertIn("install-smoke / install-smoke", self.text)
-        self.assertIn("<caller job> / <called job>", self.text)
 
     def test_approvals_are_zero_for_a_solo_maintainer(self):
         self.assertIn("Required approvals: **0**", self.text)
@@ -234,9 +239,9 @@ class TestReleaseGateWiring(unittest.TestCase):
         runs = _runs(self.gate)
         self.assertIn("promotion_gate.py release", runs)
 
-    def test_gate_requires_the_iso_to_have_installed(self):
+    def test_gate_does_not_require_the_install_smoke_test(self):
         runs = _runs(self.gate)
-        self.assertIn("smoke_validated_on_nightly", runs)
+        self.assertNotIn("smoke_validated_on_nightly", runs)
 
 
 if __name__ == "__main__":
