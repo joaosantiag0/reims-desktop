@@ -543,17 +543,46 @@ class TestGuestAdvancesTheInstaller(unittest.TestCase):
             self.assertFalse(hasattr(smoke, name),
                              f"{name} sobrou: o host não deve falar RFB")
 
+    def _tail_with(self, content: str) -> "smoke.SerialTail":
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "serial.log"
+        log.write_text(content, encoding="utf-8")
+        return smoke.SerialTail(log)
+
     def test_guest_announces_the_open_port_on_the_serial(self):
-        self.assertTrue(smoke._guest_reached_calamares(
+        tail = self._tail_with(
             "[reims-autoinstall] VNC :5901 escutando [LISTEN 0 1 0.0.0.0:5901]; "
             "processos calamares: 1\n"
-        ))
+        )
+        self.assertTrue(smoke._guest_reached_calamares(tail))
 
     def test_silence_is_not_taken_as_success(self):
-        self.assertFalse(smoke._guest_reached_calamares(
+        self.assertFalse(smoke._guest_reached_calamares(self._tail_with(
             "[reims-autoinstall] VNC :5901 NÃO escutando; processos calamares: 0\n"
-        ))
-        self.assertFalse(smoke._guest_reached_calamares(""))
+        )))
+        self.assertFalse(smoke._guest_reached_calamares(self._tail_with("")))
+
+    def test_the_signal_survives_the_log_growing_past_the_window(self):
+        """Regressão da build 47974575415: o VNC abriu e o fail-fast disparou.
+
+        O espelho do log do Calamares fez o serial crescer ~19 KB depois do
+        anúncio, que saiu da janela de 8 KB do SerialTail. Um sinal que já
+        apareceu não pode ser esquecido.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "serial.log"
+        log.write_text("[reims-autoinstall] VNC :5901 escutando [LISTEN]; x\n",
+                       encoding="utf-8")
+        tail = smoke.SerialTail(log)
+        self.assertTrue(smoke._guest_reached_calamares(tail))
+
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write("[calamares] linha de log\n" * 2000)
+        # A janela não contém mais a linha, mas o latch sim.
+        self.assertNotIn("escutando", tail.text())
+        self.assertTrue(smoke._guest_reached_calamares(tail))
 
     def test_a_guest_that_never_opens_vnc_fails_before_the_install_timeout(self):
         tmp = tempfile.TemporaryDirectory()

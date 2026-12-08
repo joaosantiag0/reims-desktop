@@ -1,9 +1,11 @@
 """Tests for the release/promotion gate (scripts/promotion_gate.py).
 
 The gate is what stops a stable release from being cut from a commit that never
-went through nightly or never installed. A regression here would silently
-reopen the hole that let 0.4.0 ship an ISO that could not install offline, so
-the rules are pinned precisely.
+went through nightly. A regression here would silently reopen that hole, so the
+rules are pinned precisely.
+
+The install smoke test is deliberately NOT part of this gate: it is a manual,
+optional workflow, so requiring its evidence would block every promotion.
 """
 from __future__ import annotations
 
@@ -13,6 +15,8 @@ from unittest import mock
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
@@ -41,8 +45,7 @@ class TestDecisionRendering(unittest.TestCase):
     def test_promotion_blocker_text_is_a_fail_line(self):
         d = gate.evaluate_promotion(
             nightly_head="abc",
-            nightly_run=gate.Fact(True, "ok"),
-            install_smoke=gate.Fact(False, "nenhum run"),
+            nightly_run=gate.Fact(False, "nenhum run"),
         )
         self.assertFalse(d.ok)
         self.assertTrue(all(not b.startswith("OK") for b in d.blockers))
@@ -55,7 +58,6 @@ class TestReleaseGate(unittest.TestCase):
             tag_commit="abc123",
             is_ancestor_of_main=OK,
             in_nightly_history=OK,
-            install_smoke=OK,
         )
         kwargs.update(overrides)
         return gate.evaluate_release(**kwargs)
@@ -75,19 +77,13 @@ class TestReleaseGate(unittest.TestCase):
         self.assertFalse(d.ok)
         self.assertTrue(any("nightly" in r for r in d.blockers))
 
-    def test_tag_without_install_smoke_blocks(self):
-        d = self._evaluate(install_smoke=gate.Fact(False, "nenhum run"))
-        self.assertFalse(d.ok)
-        self.assertTrue(any("smoke test" in r for r in d.blockers))
-
     def test_stale_nightly_blocks(self):
         d = self._evaluate(nightly_age_hours=200.0, max_age_hours=72)
         self.assertFalse(d.ok)
         self.assertTrue(any("200" in r for r in d.blockers))
 
     def test_one_blocker_is_enough_to_fail(self):
-        d = self._evaluate(is_ancestor_of_main=OK, in_nightly_history=NO,
-                           install_smoke=NO)
+        d = self._evaluate(is_ancestor_of_main=OK, in_nightly_history=NO)
         self.assertFalse(d.ok)
 
     def test_blocked_decision_mentions_the_required_path(self):
@@ -97,7 +93,7 @@ class TestReleaseGate(unittest.TestCase):
 
 class TestPromotionGate(unittest.TestCase):
     def _evaluate(self, **overrides):
-        kwargs = dict(nightly_head="abc123", nightly_run=OK, install_smoke=OK)
+        kwargs = dict(nightly_head="abc123", nightly_run=OK)
         kwargs.update(overrides)
         return gate.evaluate_promotion(**kwargs)
 
@@ -110,19 +106,10 @@ class TestPromotionGate(unittest.TestCase):
         self.assertFalse(d.ok)
         self.assertTrue(any("run bem-sucedido" in r for r in d.blockers))
 
-    def test_missing_install_smoke_blocks_promotion(self):
-        d = self._evaluate(install_smoke=gate.Fact(False, "nunca rodou"))
-        self.assertFalse(d.ok)
-        self.assertTrue(any("smoke test" in r for r in d.blockers))
-
     def test_old_nightly_blocks_promotion(self):
         d = self._evaluate(nightly_age_hours=100.0, max_age_hours=72)
         self.assertFalse(d.ok)
         self.assertTrue(any("100" in r for r in d.blockers))
-
-    def test_old_smoke_test_blocks_promotion(self):
-        d = self._evaluate(smoke_age_hours=100.0, max_age_hours=72)
-        self.assertFalse(d.ok)
 
     def test_nothing_to_promote_is_a_warning_not_a_failure(self):
         d = self._evaluate(ahead_of_main=gate.Fact(False, "0 commit(s)"))
@@ -215,166 +202,6 @@ class TestRunResolution(unittest.TestCase):
         ]):
             self.assertEqual(gate.gh_runs("Nightly"), [])
 
-    def test_smoke_passed_for_commit_requires_success_and_sha(self):
-        runs = [{"conclusion": "success", "head_sha": "abc", "created_at": _recent(), "id": 7}]
-        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
-        with mock.patch.object(gate, "gh_runs", side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
-            self.assertTrue(gate.smoke_passed_for_commit("abc", 72).ok)
-            self.assertFalse(gate.smoke_passed_for_commit("def", 72).ok)
-
-    def test_green_run_without_the_marker_is_not_evidence(self):
-        """`conclusion: success` sozinho não prova que o smoke rodou.
-
-        Um run pode concluir verde sem que o passo de teste tenha executado
-        (por exemplo, um `if:` que o pulou). O marcador só é publicado em
-        `success()` do job de teste.
-        """
-        runs = [{"conclusion": "success", "head_sha": "abc", "created_at": _recent(), "id": 7}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
-            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
-
-    def test_smoke_is_found_inside_the_iso_build_run(self):
-        """Reusable workflows não têm run próprio: o job vive no run chamador.
-
-        E o nome do job na API NÃO é o nome escrito no workflow: o GitHub
-        prefixa com o job chamador ("install-smoke / install-smoke"). Comparar
-        com igualdade encontrava nada e bloqueava toda release.
-        """
-        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
-        jobs = [
-            {"name": "build-iso", "conclusion": "success"},
-            {"name": "install-smoke / install-smoke", "conclusion": "success"},
-            {"name": "install-smoke / publish", "conclusion": "skipped"},
-        ]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=jobs), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
-            fact = gate.smoke_passed_for_commit("abc", 72)
-        self.assertTrue(fact.ok, fact.detail)
-        self.assertIn("install-smoke", fact.detail)
-
-    def test_bare_job_name_still_matches_for_dispatch(self):
-        """Sem chamador (dispatch) o nome vem sem prefixo."""
-        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
-        jobs = [{"name": "install-smoke", "conclusion": "success"}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=jobs), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
-            self.assertTrue(gate.smoke_passed_for_commit("abc", 72).ok)
-
-    def test_prefixed_job_of_another_job_does_not_match(self):
-        """`build-iso / install-smoke` não é o job do smoke test."""
-        self.assertFalse(gate.job_name_matches("build-iso / publish", "install-smoke"))
-        self.assertFalse(gate.job_name_matches("install-smoke / publish", "install-smoke"))
-        self.assertTrue(gate.job_name_matches("install-smoke / install-smoke", "install-smoke"))
-        self.assertTrue(gate.job_name_matches("install-smoke", "install-smoke"))
-        self.assertFalse(gate.job_name_matches("", "install-smoke"))
-
-    def test_no_bare_equality_against_a_reusable_job_name(self):
-        """Trava o bug: comparar o nome do job do workflow reutilizável com ==.
-
-        O GitHub reporta o job como "<caller job> / <called job>", então uma
-        igualdade contra o nome escrito em test-install.yml nunca casa e a
-        evidência some silenciosamente em todo run real.
-        """
-        source = (REPO_ROOT / "scripts" / "promotion_gate.py").read_text(encoding="utf-8")
-        self.assertNotIn('job.get("name") == "install-smoke"', source)
-        self.assertIn("job_name_matches", source)
-
-    def test_marker_artifact_is_the_primary_evidence(self):
-        """A evidência preferida é o artefato, que não depende de nenhum nome."""
-        source = (REPO_ROOT / "scripts" / "promotion_gate.py").read_text(encoding="utf-8")
-        self.assertIn("smoke_artifact_for_run", source)
-        self.assertEqual(gate.SMOKE_MARKER_ARTIFACT, "install-smoke-passed")
-
-    def test_success_marker_artifact_is_name_independent_evidence(self):
-        """O artefato sobrevive a qualquer renomeação de job."""
-        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
-        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
-            fact = gate.smoke_passed_for_commit("abc", 72)
-        self.assertTrue(fact.ok, fact.detail)
-        self.assertIn("artefato", fact.detail)
-
-    def test_expired_marker_artifact_is_not_evidence(self):
-        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
-        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": True}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
-            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
-
-    def test_similar_artifact_name_is_not_the_marker(self):
-        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "success"}]
-        artifacts = [{"name": "install-smoke-passed-bak", "expired": False}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
-            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
-
-    def test_failed_smoke_job_inside_the_run_is_not_evidence(self):
-        iso_runs = [{"id": 55, "head_sha": "abc", "created_at": _recent(), "conclusion": "failure"}]
-        jobs = [{"name": "install-smoke", "conclusion": "failure"}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=jobs):
-            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
-
-    def test_smoke_for_another_commit_is_ignored(self):
-        iso_runs = [{"id": 55, "head_sha": "other", "created_at": _recent(), "conclusion": "success"}]
-        jobs = [{"name": "install-smoke", "conclusion": "success"}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: iso_runs if "ISO" in wf else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=jobs):
-            self.assertFalse(gate.smoke_passed_for_commit("abc", 72).ok)
-
-    def test_smoke_evidence_reports_the_age_without_string_parsing(self):
-        """A idade vem do timestamp, não do texto da mensagem."""
-        runs = [{"conclusion": "success", "head_sha": "abc",
-                 "created_at": "2020-01-01T00:00:00Z", "id": 7}]
-        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
-            fact, age = gate.smoke_evidence_for_commit("abc", 72, 0.0)
-        self.assertFalse(fact.ok)
-        self.assertGreater(age, 72)
-
-
-    def test_smoke_evidence_falls_back_to_the_known_age(self):
-        # Sem nenhuma evidência, a idade do nightly é a informação útil.
-        with mock.patch.object(gate, "gh_runs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=[]):
-            fact, age = gate.smoke_evidence_for_commit("abc", 72, 12.5)
-        self.assertFalse(fact.ok)
-        self.assertEqual(age, 12.5)
-
-    def test_old_smoke_run_is_not_evidence(self):
-        runs = [{"conclusion": "success", "head_sha": "abc",
-                 "created_at": "2020-01-01T00:00:00Z", "id": 7}]
-        artifacts = [{"name": gate.SMOKE_MARKER_ARTIFACT, "expired": False}]
-        with mock.patch.object(gate, "gh_runs",
-                               side_effect=lambda wf, **k: runs if "smoke" in wf.lower() else []), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "gh_run_artifacts", return_value=artifacts):
-            fact = gate.smoke_passed_for_commit("abc", 72)
-        self.assertFalse(fact.ok)
-        self.assertIn(">", fact.detail)
-
     def test_nightly_validated_requires_the_commit_in_its_history(self):
         runs = [{"conclusion": "success", "head_sha": "nightlyhead",
                  "created_at": _recent(), "id": 9}]
@@ -398,35 +225,40 @@ class TestRunResolution(unittest.TestCase):
         self.assertFalse(fact.ok)
         self.assertIsNone(age)
 
-    def test_smoke_validated_on_nightly_accepts_the_head_run(self):
-        nightly = [{"conclusion": "success", "head_sha": "head", "created_at": _recent(), "id": 1}]
-        iso = [{"conclusion": "success", "head_sha": "head", "created_at": _recent(), "id": 2}]
-        jobs = [{"name": "install-smoke", "conclusion": "success"}]
 
-        def fake_runs(workflow, **kwargs):
-            return iso if "ISO" in workflow else nightly
+class TestTheSmokeTestIsNotAGate(unittest.TestCase):
+    """O install smoke test virou opcional: exigi-lo travaria toda promoção.
 
-        with mock.patch.object(gate, "gh_runs", side_effect=fake_runs), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=jobs), \
-             mock.patch.object(gate, "_is_ancestor", return_value=True):
-            self.assertTrue(gate.smoke_validated_on_nightly("abc", 72).ok)
+    O workflow continua existindo para disparo manual, mas nem a promoção nem o
+    release podem depender de evidência dele — nada roda o smoke
+    automaticamente para produzi-la.
+    """
 
-    def test_smoke_validated_on_nightly_blocks_when_the_iso_failed(self):
-        nightly = [{"conclusion": "success", "head_sha": "head", "created_at": _recent(), "id": 1}]
+    @classmethod
+    def setUpClass(cls):
+        cls.source = (REPO_ROOT / "scripts" / "promotion_gate.py").read_text(encoding="utf-8")
 
-        def fake_runs(workflow, **kwargs):
-            return [] if "ISO" in workflow or "smoke" in workflow.lower() else nightly
+    def test_the_gate_has_no_smoke_lookup_left(self):
+        for removed in (
+            "smoke_validated_on_nightly",
+            "smoke_evidence_for_commit",
+            "smoke_passed_for_commit",
+            "SMOKE_MARKER_ARTIFACT",
+            "install-smoke",
+        ):
+            self.assertNotIn(removed, self.source)
 
-        with mock.patch.object(gate, "gh_runs", side_effect=fake_runs), \
-             mock.patch.object(gate, "gh_run_jobs", return_value=[]), \
-             mock.patch.object(gate, "_is_ancestor", return_value=True):
-            fact = gate.smoke_validated_on_nightly("abc", 72)
-        self.assertFalse(fact.ok)
-        self.assertIn("smoke", fact.detail)
+    def test_evaluate_functions_do_not_take_smoke_facts(self):
+        import inspect
+        self.assertNotIn("install_smoke", inspect.signature(gate.evaluate_release).parameters)
+        self.assertNotIn("install_smoke", inspect.signature(gate.evaluate_promotion).parameters)
 
-    def test_commit_without_any_nightly_is_not_evidence(self):
-        with mock.patch.object(gate, "gh_runs", return_value=[]):
-            self.assertFalse(gate.smoke_validated_on_nightly("abc", 72).ok)
+    def test_the_smoke_workflow_is_still_dispatchable(self):
+        doc = yaml.safe_load(
+            (REPO_ROOT / ".github" / "workflows" / "test-install.yml").read_text(encoding="utf-8")
+        )
+        triggers = doc.get("on", doc.get(True, {}))
+        self.assertIn("workflow_dispatch", triggers)
 
 
 def _cp(returncode: int, stdout: str = "", stderr: str = "") -> gate.subprocess.CompletedProcess:

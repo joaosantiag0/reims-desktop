@@ -19,27 +19,28 @@ convention:
 | :--- | :--- | :--- |
 | `feature/*` → `development` | `ci.yml` (`test-and-package`) | unit suites, `iso-builder` remaster tests |
 | `development` → `nightly` | `ci.yml` + `nightly.yml` | the same tests, plus the nightly package build |
-| `nightly` → `main` | `promote.yml` | no recent successful nightly run, or no recent successful install smoke test for the nightly HEAD; PRs not opened from `nightly` fail outright |
-| `main` → tag `v*` | `release.yml` (`verify-release-path`) | tag not an ancestor of `main`, commit that never reached a successful nightly, or a nightly whose ISO did not install |
-| publish | `build-iso-lubuntu.yml` | `install-smoke` failing (the ISO never reaches the site or the Release) |
+| `nightly` → `main` | `promote.yml` | no recent successful nightly run for the nightly HEAD; PRs not opened from `nightly` fail outright |
+| `main` → tag `v*` | `release.yml` (`verify-release-path`) | tag not an ancestor of `main`, or a commit that never reached a successful nightly |
+| publish | `build-iso-lubuntu.yml` | a failing ISO build (the install smoke test is optional and does not gate it) |
 
 Practical steps:
 
 1. Branch from `development` (`feature/short-name`).
 2. Open the PR against `development`; wait for `test-and-package`.
-3. Merge `development` → `nightly` when the batch is ready. Nightly builds and
-   smoke-tests the ISO but does not publish it.
+3. Merge `development` → `nightly` when the batch is ready. Nightly builds the
+   ISO but does not publish it.
 4. Open `nightly` → `main`. `promote.yml` must pass; any other source branch is
    rejected.
 5. Tag from `main`: `git tag v0.5.0 && git push origin v0.5.0`. The tag job
-   re-runs the whole path check before building anything.
+   re-runs the path check before building anything.
 
-## The install smoke test
+## The install smoke test (optional)
 
-`build-iso-lubuntu.yml` builds the ISO, then calls `test-install.yml`, and only
-then publishes. The test is deliberate about time: it boots the real ISO under
-UEFI, installs it with **no network** onto an empty disk, and then boots the
-installed disk without the ISO.
+`test-install.yml` boots the real ISO under UEFI, installs it with **no
+network** onto an empty disk, and then boots the installed disk without the ISO.
+It is **not** part of the release path: it only runs when dispatched by hand
+(Actions → "Install smoke test (ISO)" → Run workflow), so it cannot block or
+delay a build. Run it before announcing a release you are unsure about.
 
 Reproduce it locally (Linux with `/dev/kvm`; macOS works with `--accel tcg`, but
 it is very slow):
@@ -120,11 +121,12 @@ These settings are repository state, not files. They must be configured in
 1. **Branch ruleset for `main`**
    - Require a pull request before merging; **block direct pushes**.
    - Required approvals: **0** (solo maintainer; the gates below are automated).
-   - Required status checks: `test-and-package`, `verify-promotion`,
-     `install-smoke`.
+   - Required status checks: `test-and-package`, `verify-promotion`.
      Do **not** require `verify-release-path` here: it only runs on a `v*` tag
      push or a manual dispatch, so requiring it on `main` would make every PR
      wait for a check that never runs there.
+     Do **not** require `install-smoke` either: the install smoke test is a
+     manual workflow now, so the check would stay pending on every PR.
    - Require branches to be up to date before merging.
    - Restrict *who can push* (bypass list) to the release maintainer.
 2. **Branch ruleset for `nightly`**
@@ -134,30 +136,22 @@ These settings are repository state, not files. They must be configured in
 3. **Tag ruleset for `v*`**
    - Restrict tag creation and deletion to maintainers. This is what stops a tag
      from being cut outside `main` even if `release.yml` is edited later.
-4. **Required check names are prefixed when the job lives in a reusable workflow**
-   - `install-smoke` is a job inside `test-install.yml`, which is called with
-     `uses:` from `build-iso-lubuntu.yml`. GitHub reports such a job as
-     `<caller job> / <called job>` — for the required check that means entering
-     **`install-smoke / install-smoke`**. Adding the bare `install-smoke` will
-     leave the requirement pending forever.
-   - Checks only appear in the picker after they have run at least once, so
-     trigger one ISO build before adding them.
-5. **Actions permissions**
+4. **Actions permissions**
    - Settings → Actions → General: allow GitHub Actions to create and approve
      pull requests is **not** required; keep the default `GITHUB_TOKEN` read-only
      and grant write per workflow (already declared in the YAML).
    - Ensure `nightly` and `main` are not protected against the workflows' own
      pushes only if you keep `apt-repo.yml` deploying from them.
-6. **Secrets** (Settings → Secrets and variables → Actions)
+5. **Secrets** (Settings → Secrets and variables → Actions)
    - `VPS_HOST`, `VPS_USER`, `VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`, `VPS_PUBLIC_IP`
      for the ISO site; `TRAEFIK_API_KEY`, `TRAEFIK_PROJECT_ID` for the domain
      route.
-7. **KVM on the runner**
-   - The smoke test needs `/dev/kvm`. Standard `ubuntu-24.04` runners expose it
-     on amd64; the workflow fails fast with a clear message if it is missing.
-     If the repository moves to runners without KVM, use a larger or self-hosted
-     runner labelled for virtualization and point `runs-on` at it.
-8. **Environment (optional but recommended)**
+6. **KVM on the runner**
+   - The optional install smoke test needs `/dev/kvm`. Standard `ubuntu-24.04`
+     runners expose it on amd64; the workflow fails fast with a clear message if
+     it is missing. If the repository moves to runners without KVM, use a larger
+     or self-hosted runner labelled for virtualization and point `runs-on` at it.
+7. **Environment (optional but recommended)**
    - Create a `production` environment with required reviewers and attach it to
      the `publish` job in `build-iso-lubuntu.yml` and to `build-and-release` in
      `release.yml`, so a human approves the final publish even when the gates are

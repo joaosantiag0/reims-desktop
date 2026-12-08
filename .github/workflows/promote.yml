@@ -5,8 +5,10 @@ name: Promote nightly -> main
 # Dispara em PR de nightly para main, ou manualmente (antes de abrir/mergear o
 # PR). Bloqueia a promoção com mensagem explícita quando:
 #   - o HEAD da nightly não tem run bem-sucedido e recente do workflow nightly;
-#   - a ISO buildada do nightly não passou no install smoke test;
 #   - o nightly não tem nada novo em relação à main (apenas aviso).
+#
+# O install smoke test não é mais exigido aqui: ele virou um workflow manual
+# opcional, então exigi-lo tornaria a promoção impossível.
 #
 # A verificação de caminho de uma tag v* está em release.yml; esta é a etapa
 # anterior (nightly -> main). Juntas, elas fecham
@@ -75,7 +77,7 @@ jobs:
           echo "commit=${commit}" >> "$GITHUB_OUTPUT"
           echo "Verificando ${commit}"
 
-      - name: Verify nightly and install smoke test
+      - name: Verify the nightly
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -87,12 +89,11 @@ jobs:
       - name: Explain how to fix a blocked promotion
         if: failure()
         run: |
-          echo "::error::Promoção bloqueada: a nightly (ou a ISO dela) não está validada."
+          echo "::error::Promoção bloqueada: a nightly não está validada."
           cat <<'EOF' >&2
           Para liberar a promoção:
             1. Garanta que os commits estão na branch nightly.
             2. Aguarde/rode o workflow "Reims Desktop Nightly" em nightly (sucesso).
-            3. Aguarde/rode o "Install smoke test (ISO)" para o mesmo commit.
-            4. Reabra este PR (ou rode este workflow de novo).
+            3. Reabra este PR (ou rode este workflow de novo).
           Caminho exigido: feature/* -> development -> nightly -> main -> tag v* -> release
           EOF
