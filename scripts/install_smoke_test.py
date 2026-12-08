@@ -358,15 +358,19 @@ def _guest_reached_calamares(tail: "SerialTail") -> bool:
 class SerialTail:
     """Lê um log serial em crescimento, sem reler o arquivo inteiro.
 
-    O console do kernel produz dezenas de MB num boot; reler tudo a cada 5 s por
-    uma hora seria lento e desnecessário. Guarda o offset e acumula o texto novo,
-    mantendo uma janela para o needle poder atravessar a borda de leitura.
+    ``text()`` devolve uma janela do *fim* do log, para exibição. A janela é
+    curta de propósito: o console do kernel produz dezenas de MB num boot, e
+    reler tudo a cada 5 s por uma hora seria lento e desnecessário.
 
-    ``_seen`` é um latch separado e sem janela: um sinal que já apareceu uma vez
-    não pode "desaparecer" só porque o log continuou crescendo. Foi exatamente
-    esse erro que derrubou a rodada 47974575415 — o espelho do log do Calamares
-    empurrou a linha "VNC escutando" 19 KB para trás, fora dos 8 KB guardados,
-    e o harness concluiu que o VNC nunca tinha aberto.
+    ``contains()`` NÃO olha essa janela. Cada needle tem seu próprio cursor de
+    varredura, que só avança: o arquivo é lido em pedaços crus, sem truncar, e
+    um acerto fica latcheado em ``_seen`` para sempre.
+
+    Por que dois cursores: uma pausa de 5 s pode trazer muito mais bytes que a
+    janela de 8 KB, e o Calamares espelha o log dele no mesmo serial. Truncar
+    antes de procurar perdia o sinal — foi assim que a rodada 47974575415 e a
+    reprodução no notebook falharam, com a linha "VNC :5901 escutando" presente
+    no arquivo mas 19 KB atrás do fim da janela.
     """
 
     def __init__(self, path: Path, keep_chars: int = 8192) -> None:
@@ -375,23 +379,37 @@ class SerialTail:
         self._offset = 0
         self._buffer = ""
         self._seen: set[str] = set()
+        # Cursor de varredura POR needle: cada um vê todos os bytes do arquivo
+        # uma vez, mesmo que outro needle já tenha avançado no mesmo pedaço.
+        self._scanned: dict[str, int] = {}
 
-    def text(self) -> str:
+    def _read_from(self, offset: int) -> tuple[str, int]:
+        """Lê de ``offset`` até o fim; devolve (texto, novo offset)."""
         try:
             with self.path.open("r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(self._offset)
+                fh.seek(offset)
                 chunk = fh.read()
-                self._offset = fh.tell()
+                return chunk, fh.tell()
         except FileNotFoundError:
-            return self._buffer
+            return "", offset
+
+    def text(self) -> str:
+        chunk, self._offset = self._read_from(self._offset)
         if chunk:
             self._buffer = (self._buffer + chunk)[-self.keep:]
         return self._buffer
 
     def contains(self, needle: str) -> bool:
+        if not needle:
+            return True
         if needle in self._seen:
             return True
-        if needle in self.text():
+        # Relê só a fronteira já varrida: um needle pode ser partido entre duas
+        # leituras. O resto é tudo que ainda não passou por este cursor.
+        offset = self._scanned.get(needle, 0)
+        start = max(0, offset - (len(needle) - 1))
+        chunk, self._scanned[needle] = self._read_from(start)
+        if needle in chunk:
             self._seen.add(needle)
             return True
         return False
