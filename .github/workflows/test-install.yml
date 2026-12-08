@@ -1,6 +1,6 @@
 name: Install smoke test (ISO)
 
-# Prova que o ISO PUBLICADO instala e inicializa — offline, sem interação.
+# Prova que o ISO instala e inicializa — offline, sem interação.
 #
 # Motivo: o bug do 0.4.0 (sistema instalado sem /usr/lib/grub/x86_64-efi fazia o
 # Calamares cair no apt e a instalação só terminar com internet, corrigido em
@@ -8,9 +8,11 @@ name: Install smoke test (ISO)
 # release.yml publica .deb, build-iso-lubuntu.yml só confere o manifest.json,
 # nightly.yml roda pytest + .deb e ci.yml só faz testes estáticos.
 #
-# Este workflow é o gate: build-iso-lubuntu.yml e release.yml só publicam
-# depois que ele passa (camada 'install-smoke' nos artifacts). Uma falha aqui
-# bloqueia o site de downloads (VPS) e o GitHub Release.
+# ESTE WORKFLOW É MANUAL. Ele não está mais no caminho de publicação: o job
+# `install-smoke` de build-iso-lubuntu.yml está desligado (`if: false`) e
+# `publish` não depende dele. Dispare por `workflow_dispatch` quando quiser
+# provar uma ISO antes de divulgar; para reativar o gate, remova o `if: false`
+# e volte `install-smoke` para o `needs` do `publish`.
 #
 # Como build-iso-lubuntu.yml já tem a ISO em mãos, o caminho normal é reusar
 # o artifact `reims-os-lubuntu-iso`. Para rodar sem rebuild, use workflow_call
