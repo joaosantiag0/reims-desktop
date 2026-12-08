@@ -584,6 +584,46 @@ class TestGuestAdvancesTheInstaller(unittest.TestCase):
         self.assertNotIn("escutando", tail.text())
         self.assertTrue(smoke._guest_reached_calamares(tail))
 
+    def test_the_signal_is_found_when_the_very_first_read_already_overflows(self):
+        """Regressão da rodada 48132018457 (notebook, 2026-12-08).
+
+        O #39 latcheava o sinal que *tinha sido visto* e depois saía da janela.
+        Faltava o outro caso: o anúncio nasce 19 KB atrás do fim do arquivo, e
+        a PRIMEIRA leitura do harness já traz tudo junto. ``text()`` truncava
+        para 8 KB antes de ``contains()`` procurar, então o needle nunca era
+        visto e nada ia para o latch — o processo morria com a linha no log.
+        """
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "serial.log"
+        log.write_text(
+            "[reims-autoinstall] VNC :5901 escutando [LISTEN]; processos calamares: 1\n"
+            + "[calamares] linha de log\n" * 1500,   # ~19 KB depois do anúncio
+            encoding="utf-8",
+        )
+        self.assertGreater(log.stat().st_size, 16384)
+
+        tail = smoke.SerialTail(log)
+        # Uma única consulta, sem leituras incrementais antes.
+        self.assertTrue(smoke._guest_reached_calamares(tail))
+        # E a janela de exibição continua sem a linha: prova que o acerto veio
+        # da varredura do arquivo, não de o texto ter sobrevivido ao truncamento.
+        self.assertNotIn("escutando", tail.text())
+
+    def test_a_needle_split_across_two_reads_is_still_found(self):
+        """A varredura tem de reler a fronteira, senão perde o sinal partido."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        log = Path(tmp.name) / "serial.log"
+        log.write_text("[reims-autoinstall] VNC :5901 esc", encoding="utf-8")
+
+        tail = smoke.SerialTail(log)
+        self.assertFalse(smoke._guest_reached_calamares(tail))
+
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write("utando [LISTEN]\n")
+        self.assertTrue(smoke._guest_reached_calamares(tail))
+
     def test_a_guest_that_never_opens_vnc_fails_before_the_install_timeout(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
