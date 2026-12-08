@@ -270,11 +270,96 @@ collect_calamares_log() {
 }
 
 log "iniciando Calamares (VNC :${VNC_PORT}, -c ${RUN_DIR}/calamares)"
+
+# Nada de rede aqui. O harness NÃO fala mais com o VNC de fora: o próprio guest
+# aperta "Next" por loopback (reims-vnc-advance). A tentativa anterior usava o
+# hostfwd do slirp e dependia da rede de usuário do QEMU entregar o pacote no
+# endereço do guest, o que num live CD com NetworkManager pode nunca acontecer —
+# foi a rodada de 90 min sem sinal nenhum (47928349774).
+
+# Prova, do lado do guest, que o servidor VNC existe e ONDE ele escuta. Sem isto
+# a única evidência de falha era o timeout do harness no host, que não distingue
+# "o Calamares não abriu o VNC" de "abriu em 127.0.0.1 e o hostfwd do slirp
+# entrega em 10.0.2.15" (o caso que queimou 90 min na build 47928349774).
+vnc_listener_line() {
+    ss -ltn 2>/dev/null | awk -v p=":${VNC_PORT}" '$4 ~ p "$" { print; exit }'
+}
+
+report_vnc_state() {
+    local line
+    line="$(vnc_listener_line)"
+    if [[ -n "${line}" ]]; then
+        log "VNC :${VNC_PORT} escutando [${line}]; processos calamares: $(pgrep -c -x calamares 2>/dev/null || echo 0)"
+    else
+        log "VNC :${VNC_PORT} NÃO escutando; processos calamares: $(pgrep -c -x calamares 2>/dev/null || echo 0)"
+    fi
+}
+
 set +e
-calamares -d -c "${RUN_DIR}/calamares" >>"${RUN_DIR}/calamares-stdout.log" 2>&1
+calamares -d -c "${RUN_DIR}/calamares" >>"${RUN_DIR}/calamares-stdout.log" 2>&1 &
+CALAMARES_PID=$!
+set -e
+
+# Depois que o Qt inicializa o plugin VNC a porta passa a escutar. Se isso não
+# acontecer em ~3 min o harness nunca vai conseguir mandar o "Next" que o
+# Calamares 3.3.5 exige, então a instalação é impossível: falhe AGORA, com a
+# saída do processo, em vez de deixar o harness esperando o timeout de 90 min.
+VNC_GRACE_S=180
+vnc_ready=0
+for _ in $(seq 1 $(( VNC_GRACE_S / 2 ))); do
+    if [[ -n "$(vnc_listener_line)" ]]; then
+        vnc_ready=1
+        break
+    fi
+    if ! kill -0 "${CALAMARES_PID}" 2>/dev/null; then
+        break
+    fi
+    sleep 2
+done
+report_vnc_state
+
+if [[ "${vnc_ready}" -eq 0 ]]; then
+    # A saída do próprio Calamares (avisos do Qt, "Failed to initialize screen",
+    # plugin ausente) é a explicação; sem ela o motivo fica no guest.
+    collect_calamares_log
+    # Encerra o processo antes do poweroff para não deixar filho órfão.
+    kill "${CALAMARES_PID}" 2>/dev/null || true
+    wait "${CALAMARES_PID}" 2>/dev/null || true
+    die "Calamares não abriu o VNC :${VNC_PORT} em ${VNC_GRACE_S}s (sem ele o harness não consegue avançar a instalação)"
+fi
+
+# Quem aperta "Next" é o PRÓPRIO guest, por loopback. Antes isso vinha do host
+# via hostfwd do slirp, o que dependia da rede de usuário do QEMU entregar o
+# pacote no address do guest — e num live CD com NetworkManager isso pode nunca
+# acontecer (build 47928349774: 90 min de "VNC indisponível"). Loopback não
+# precisa de NIC nem de DHCP, então o único requisito que resta é o plugin VNC
+# do Qt, já verificado acima.
+ADVANCE=(python3 /usr/local/sbin/reims-vnc-advance --port "${VNC_PORT}")
+if [[ ! -x /usr/local/sbin/reims-vnc-advance && ! -f /usr/local/sbin/reims-vnc-advance ]]; then
+    log "aviso: reims-vnc-advance ausente; o Calamares não vai receber Enter"
+    ADVANCE=()
+fi
+
+if [[ "${#ADVANCE[@]}" -gt 0 ]]; then
+    log "avançando o Calamares por loopback (${ADVANCE[*]})"
+    set +e
+    "${ADVANCE[@]}" >>"${RUN_DIR}/calamares-advance.log" 2>&1 &
+    ADVANCE_PID=$!
+    set -e
+fi
+
+set +e
+wait "${CALAMARES_PID}"
 CALAMARES_RC=$?
 set -e
+# O avançador só serve enquanto o instalador existe; encerra para não deixar
+# processo pendurado atrás do poweroff.
+if [[ -n "${ADVANCE_PID:-}" ]]; then
+    kill "${ADVANCE_PID}" 2>/dev/null || true
+    wait "${ADVANCE_PID}" 2>/dev/null || true
+fi
 log "Calamares terminou com código ${CALAMARES_RC}"
+emit_tail "${RUN_DIR}/calamares-advance.log" "${RUN_DIR}/calamares-advance.log" 20
 if [[ "${CALAMARES_RC}" -ne 0 ]]; then
     collect_calamares_log
     die "Calamares retornou ${CALAMARES_RC} (instalação não concluída)"
