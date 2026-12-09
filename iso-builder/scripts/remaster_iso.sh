@@ -393,7 +393,12 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
 
     # Atualiza tema lubuntu-logo removendo os 200 frames do logo do Lubuntu e aplicando a identidade do Reims Desktop
     if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo" ]]; then
-        cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu_logo.png"
+        # O módulo `script` desenha lubuntu_logo.png em tamanho natural: o PNG
+        # de marca tem 1024x1024 e ficaria maior que a tela. Usa a versão
+        # 256x256 feita para o splash.
+        splash_logo="${CUSTOM_DIR}/plymouth/reims-logo-256.png"
+        [[ -f "${splash_logo}" ]] || splash_logo="${CUSTOM_DIR}/reims-logo.png"
+        cp -v "${splash_logo}" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu_logo.png"
         cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/watermark.png"
         if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner" ]]; then
             cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/watermark.png"
@@ -413,8 +418,34 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
             fi
         fi
 
+        # O tema vinha como `two-step` com UseFirmwareBackground=true. Em UEFI
+        # o Plymouth pintava o logo do FIRMWARE (a marca do notebook) como
+        # fundo, e do Reims só sobrava o watermark de rodapé — o logo grande
+        # nunca aparecia, nem no boot nem no desligamento. O módulo `script`
+        # desenha lubuntu_logo.png (já trocado pelo logo do Reims)
+        # centralizado, sem firmware background, e usa os progress dots que já
+        # vêm no pacote.
+        plymouth_theme="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.plymouth"
+        plymouth_script="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.script"
+        if [[ -f "${plymouth_theme}" ]]; then
+            sed -i 's/^ModuleName=two-step/ModuleName=script/' "${plymouth_theme}" || true
+            sed -i 's/^UseFirmwareBackground=true/UseFirmwareBackground=false/' \
+                "${plymouth_theme}" || true
+            if ! grep -q '^\[script\]' "${plymouth_theme}"; then
+                printf '\n[script]\nImageDir=/usr/share/plymouth/themes/lubuntu-logo\n' \
+                    >> "${plymouth_theme}"
+            fi
+        fi
+
+        # Fundo do script: azul do Lubuntu (0.00, 0.09, 0.17) -> #121418.
+        if [[ -f "${plymouth_script}" ]]; then
+            sed -i -E \
+                's/SetBackground(Top|Bottom)Color \([^)]*\)/SetBackground\1Color (0.071, 0.078, 0.094)/' \
+                "${plymouth_script}" || true
+        fi
+
         # Altera cores de fundo azul do Lubuntu para tema escuro do Reims Desktop (#121418)
-        sed -i 's/0x0078c2/0x121418/g' "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.plymouth" || true
+        sed -i 's/0x0078c2/0x121418/g' "${plymouth_theme}" || true
         if [[ -f "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/bgrt/bgrt.plymouth" ]]; then
             sed -i 's/0x0078c2/0x121418/g' "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/bgrt/bgrt.plymouth" || true
         fi
