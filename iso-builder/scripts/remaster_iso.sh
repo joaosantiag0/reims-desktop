@@ -393,55 +393,38 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
 
     # Atualiza tema lubuntu-logo removendo os 200 frames do logo do Lubuntu e aplicando a identidade do Reims Desktop
     if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo" ]]; then
-        # O módulo `script` desenha lubuntu_logo.png em tamanho natural: o PNG
-        # de marca tem 1024x1024 e ficaria maior que a tela. Usa a versão
-        # 256x256 feita para o splash.
+        # Logo em tamanho de splash (256x256): o PNG de marca tem 1024x1024 e
+        # aparece maior que a tela.
         splash_logo="${CUSTOM_DIR}/plymouth/reims-logo-256.png"
         [[ -f "${splash_logo}" ]] || splash_logo="${CUSTOM_DIR}/reims-logo.png"
         cp -v "${splash_logo}" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu_logo.png"
         cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/watermark.png"
         if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner" ]]; then
-            cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/watermark.png"
             cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/bgrt-fallback.png"
-            # NUNCA grave o logo (1024x1024, ~1 MB) em cada frame da animação:
-            # são ~460 frames (animation + throbber), o que inflava o initrd para
-            # ~485 MB e travava o boot na splash em VMs com pouca RAM (Hyper-V).
-            # Reaproveita os frames 32x32 (~1 KB) do tema spinner.
-            spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"
+            # O que a splash mostra é o THROBBER do `ImageDir`
+            # (.../lubuntu-logo/spinner/animation-*.png). Ele estava com os
+            # 32x32 do tema spinner — uma bolinha genérica — então o logo do
+            # Reims não aparecia em lugar nenhum do boot. Aqui ele recebe UM
+            # frame com o logo: a splash mostra a marca, parada.
+            #
+            # Continua valendo a regra do initrd: nunca gravar o logo
+            # 1024x1024 em cada frame (~460 frames = ~485 MB de initrd, boot
+            # travado em VMs com pouca RAM). Um frame 256x256 são ~76 KB.
             spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"
-            if compgen -G "${spinner_src}/animation-*.png" >/dev/null; then
-                rm -f "${spinner_dst}/animation-"*.png "${spinner_dst}/throbber-"*.png
-                cp -f "${spinner_src}/animation-"*.png "${spinner_dst}/"
-                cp -f "${spinner_src}/throbber-"*.png "${spinner_dst}/" 2>/dev/null || true
-            else
-                echo "AVISO: frames pequenos do tema spinner ausentes; mantendo a animação original do Lubuntu." >&2
-            fi
+            rm -f "${spinner_dst}/animation-"*.png "${spinner_dst}/throbber-"*.png
+            cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"
+            # watermark de 1024x1024 no rodapé: sai da tela e duplicaria o logo.
+            rm -f "${spinner_dst}/watermark.png"
         fi
 
         # O tema vinha como `two-step` com UseFirmwareBackground=true. Em UEFI
-        # o Plymouth pintava o logo do FIRMWARE (a marca do notebook) como
-        # fundo, e do Reims só sobrava o watermark de rodapé — o logo grande
-        # nunca aparecia, nem no boot nem no desligamento. O módulo `script`
-        # desenha lubuntu_logo.png (já trocado pelo logo do Reims)
-        # centralizado, sem firmware background, e usa os progress dots que já
-        # vêm no pacote.
+        # o Plymouth pintava a imagem BGRT do FIRMWARE (a marca do notebook)
+        # como fundo da splash, cobrindo o tema. O `two-step` é o caminho que o
+        # próprio Lubuntu testa, então fica; só o firmware background sai.
         plymouth_theme="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.plymouth"
-        plymouth_script="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.script"
         if [[ -f "${plymouth_theme}" ]]; then
-            sed -i 's/^ModuleName=two-step/ModuleName=script/' "${plymouth_theme}" || true
             sed -i 's/^UseFirmwareBackground=true/UseFirmwareBackground=false/' \
                 "${plymouth_theme}" || true
-            if ! grep -q '^\[script\]' "${plymouth_theme}"; then
-                printf '\n[script]\nImageDir=/usr/share/plymouth/themes/lubuntu-logo\n' \
-                    >> "${plymouth_theme}"
-            fi
-        fi
-
-        # Fundo do script: azul do Lubuntu (0.00, 0.09, 0.17) -> #121418.
-        if [[ -f "${plymouth_script}" ]]; then
-            sed -i -E \
-                's/SetBackground(Top|Bottom)Color \([^)]*\)/SetBackground\1Color (0.071, 0.078, 0.094)/' \
-                "${plymouth_script}" || true
         fi
 
         # Altera cores de fundo azul do Lubuntu para tema escuro do Reims Desktop (#121418)

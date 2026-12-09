@@ -435,8 +435,12 @@ if [[ -f "${TARGET_MNT}/etc/default/grub" ]]; then
     grep -q "console=ttyS0" "${GRUB_DEFAULT_FILE}" || need_console=1
     grep -q "reims.verify=1" "${GRUB_DEFAULT_FILE}" || need_console=1
     if [[ "${need_console}" -eq 1 ]]; then
-        extra=" console=ttyS0,115200 systemd.show_status=1"
-        grep -q "console=ttyS0" "${GRUB_DEFAULT_FILE}" && extra=" systemd.show_status=1"
+        # systemd.show_status=1 imprimia a lista de serviços na tela do
+        # usuário a cada boot e a cada desligamento ("um monte de letra") e
+        # ainda impedia a splash do Plymouth de aparecer. O console serial
+        # continua, que é o que o verificador do primeiro boot usa.
+        extra=" console=ttyS0,115200 systemd.show_status=0"
+        grep -q "console=ttyS0" "${GRUB_DEFAULT_FILE}" && extra=" systemd.show_status=0"
         grep -q "reims.verify=1" "${GRUB_DEFAULT_FILE}" || extra="${extra} reims.verify=1"
         sed -i "s/^GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\1${extra}\"/" \
             "${GRUB_DEFAULT_FILE}" || log "aviso: não foi possível editar GRUB_CMDLINE_LINUX_DEFAULT"

@@ -149,7 +149,7 @@ echo "==> GRUB: boot=casper, serial e marcador..."
 # O serial é o único canal que o harness de CI enxerga: com ele, um panic ou
 # uma falha do casper antes do userspace aparece no log de CI em vez de deixar
 # só a saída do OVMF — exatamente o que cegou a segunda build nightly.
-SERIAL_CONSOLE="console=ttyS0,115200 console=tty0"
+SERIAL_CONSOLE="console=ttyS0,115200 console=tty0 systemd.show_status=0"
 for cfg in "${TREE}/boot/grub/grub.cfg" "${TREE}/boot/grub/loopback.cfg"; do
     [[ -f "${cfg}" ]] || continue
     # Um token por vez, cada um só se faltar: reaplicar é seguro e nunca duplica.
