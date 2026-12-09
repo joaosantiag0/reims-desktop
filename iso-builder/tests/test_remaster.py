@@ -155,31 +155,51 @@ class TestIsoRemastering(unittest.TestCase):
 
         Fazer isso gravava ~460 PNGs de ~1 MB no initrd (~485 MB no total), o
         que estoura a RAM de VMs simples e trava o boot na splash (visto no
-        Hyper-V). Os frames devem vir do tema spinner, que tem 32x32 (~1 KB).
+        Hyper-V). A splash usa UM frame de 256x256 (~76 KB).
         """
         content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
-        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${anim}"', content)
-        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${throb}"', content)
-        self.assertIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
-        self.assertIn('spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"', content)
+        self.assertIn('rm -f "${spinner_dst}/animation-"*.png', content)
+        self.assertIn('cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"', content)
+        self.assertIn("reims-logo-256.png", content)
 
     def test_plymouth_does_not_use_the_firmware_logo(self):
         """O splash não pode mostrar o logo do firmware no lugar do Reims.
 
         O tema vinha como `two-step` + `UseFirmwareBackground=true`: em UEFI o
         Plymouth pintava a imagem BGRT do firmware (a marca do notebook) como
-        fundo e o logo do Reims só aparecia como watermark de rodapé. Trocar
-        para o módulo `script` (que desenha lubuntu_logo.png centralizado) e
-        desligar o firmware background é o que faz o logo aparecer no boot e no
-        desligamento.
+        fundo da splash. O módulo segue `two-step` (o caminho que o Lubuntu
+        testa); o firmware background é que sai.
         """
         content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
-        self.assertIn("s/^ModuleName=two-step/ModuleName=script/", content)
         self.assertIn("s/^UseFirmwareBackground=true/UseFirmwareBackground=false/", content)
-        self.assertIn("[script]", content)
-        # O fundo do script também sai do azul do Lubuntu para o #121418.
-        self.assertIn("SetBackground", content)
-        self.assertIn("0.071, 0.078, 0.094", content)
+
+    def test_plymouth_shows_the_logo_frame(self):
+        """O que a splash desenha é o frame do ImageDir, não o watermark.
+
+        Com os 32x32 do tema spinner o boot mostrava uma bolinha genérica e o
+        logo não aparecia em lugar nenhum. O frame central tem de ser o logo.
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn('cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"', content)
+        self.assertNotIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
+
+    def test_boot_does_not_dump_systemd_status_on_the_console(self):
+        """`systemd.show_status=1` imprimia os serviços na tela do usuário.
+
+        O `console=ttyS0` que o CI usa fazia o systemd despejar a lista de
+        serviços no console gráfico a cada boot e desligamento, escondendo a
+        splash. O serial continua ligado; o status verboso, não.
+        """
+        slim = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("systemd.show_status=0", slim)
+        self.assertIn("console=ttyS0,115200", slim)
+
+        autoinstall = (
+            self.repo_root / "iso-builder" / "live" / "autoinstall" / "reims-autoinstall.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("systemd.show_status=0", autoinstall)
+        # O valor que vai para o cmdline, não a menção em comentário.
+        self.assertNotIn('systemd.show_status=1"', autoinstall)
 
     def test_plymouth_logo_is_sized_for_the_splash(self):
         """O logo do splash não pode ser o PNG de marca 1024x1024.
