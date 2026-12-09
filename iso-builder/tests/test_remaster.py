@@ -163,6 +163,38 @@ class TestIsoRemastering(unittest.TestCase):
         self.assertIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
         self.assertIn('spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"', content)
 
+    def test_plymouth_does_not_use_the_firmware_logo(self):
+        """O splash não pode mostrar o logo do firmware no lugar do Reims.
+
+        O tema vinha como `two-step` + `UseFirmwareBackground=true`: em UEFI o
+        Plymouth pintava a imagem BGRT do firmware (a marca do notebook) como
+        fundo e o logo do Reims só aparecia como watermark de rodapé. Trocar
+        para o módulo `script` (que desenha lubuntu_logo.png centralizado) e
+        desligar o firmware background é o que faz o logo aparecer no boot e no
+        desligamento.
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("s/^ModuleName=two-step/ModuleName=script/", content)
+        self.assertIn("s/^UseFirmwareBackground=true/UseFirmwareBackground=false/", content)
+        self.assertIn("[script]", content)
+        # O fundo do script também sai do azul do Lubuntu para o #121418.
+        self.assertIn("SetBackground", content)
+        self.assertIn("0.071, 0.078, 0.094", content)
+
+    def test_plymouth_logo_is_sized_for_the_splash(self):
+        """O logo do splash não pode ser o PNG de marca 1024x1024.
+
+        O módulo `script` desenha a imagem em tamanho natural; 1024x1024 fica
+        maior que a tela. O remaster deve preferir a versão 256x256.
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("plymouth/reims-logo-256.png", content)
+        asset = (
+            self.repo_root / "iso-builder" / "customization" / "plymouth"
+            / "reims-logo-256.png"
+        )
+        self.assertTrue(asset.is_file(), f"asset ausente: {asset}")
+
     def test_slim_iso_rejects_oversized_initrd(self):
         """O slim deve falhar antes de publicar um ISO com initrd gigante."""
         content = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
