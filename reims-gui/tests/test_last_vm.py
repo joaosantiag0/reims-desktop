@@ -154,6 +154,13 @@ class TestOpenLastVm(PrefsEnvTestCase):
 
     def test_no_prompt_method_is_left(self):
         """Garante que o diálogo não voltou (nem por engano)."""
+        from reims_gui.qt_compat import QT_BACKEND
+
+        if QT_BACKEND == "MockQt":
+            # In the Qt stub a QObject answers to any attribute (the metaclass
+            # returns a mock object), so `hasattr` is always True: the check
+            # only means something with a real backend.
+            self.skipTest("hasattr is unreliable on the MockQt backend")
         window = self._window()
         self.assertFalse(
             hasattr(window, "_prompt_open_last_vm"),
