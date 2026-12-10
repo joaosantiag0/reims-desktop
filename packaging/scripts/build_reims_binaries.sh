@@ -105,8 +105,15 @@ set -euo pipefail
 echo "reims-desktop-util (Reims Desktop build 0.1.0)"
 EOF
 
-    ln -sf reims-desktop-ctl "${STAGE_DIR}/usr/bin/reims-ctl"
-    ln -sf reims-desktop-util "${STAGE_DIR}/usr/bin/reims-util"
+    # NUNCA instalar `reims-ctl`/`reims-util` no modo simulado. Antes este build
+    # criava /usr/bin/reims-ctl -> reims-desktop-ctl, e como o ISO é empacotado
+    # com --mock (o stack real tem ~1,5 GB e vem no primeiro boot), a máquina
+    # recém-instalada respondia `reims-ctl` com o nosso fallback em português:
+    # parecia o reims-ctl do steelbrain/reims-vgpu, mas não baixava nada
+    # (a "imagem de recuperação do macOS" nunca era baixada) porque o fallback
+    # só cria o diretório e o config.json. Sem o nome upstream, `reims-ctl` fica
+    # "command not found" até o firstboot instalar o binário Rust de verdade.
+    # O GUI continua funcionando: ele cai para `reims-desktop-ctl`.
 
     if [[ -x "/usr/bin/qemu-system-x86_64" ]]; then
         ln -sf /usr/bin/qemu-system-x86_64 "${STAGE_DIR}/usr/lib/reims/qemu-system-x86_64"

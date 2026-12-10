@@ -163,6 +163,23 @@ class TestKernelWiredIntoFirstbootAndIso(unittest.TestCase):
         # Best-effort: falhar o kernel não pode abortar o setup inteiro.
         self.assertNotRegex(fb, r"\n\s*/usr/bin/reims-install-kernel\s*\n\s*apt-get")
 
+    def test_firstboot_only_marks_done_with_the_upstream_ctl(self) -> None:
+        """A flag não pode ser gravada quando o stack real não está instalado.
+
+        O ISO é empacotado com o reims-vgpu simulado (um script bash) e o
+        firstboot baixa o binário Rust. Se o download/`dpkg -i` falhasse, o
+        script antigo marcava /var/lib/reims/firstboot-done do mesmo jeito e a
+        máquina ficava com o fallback para sempre: `reims-ctl` respondia com o
+        nosso programa e nunca baixava a recuperação do macOS.
+        """
+        fb = (REPO_ROOT / "packaging" / "templates" / "reims-core" / "usr" / "bin"
+              / "reims-firstboot-setup").read_text(encoding="utf-8")
+        self.assertIn("upstream_installed()", fb)
+        self.assertIn('grep -q "reims-vgpu"', fb)
+        touch_idx = fb.index('touch "${FLAG_FILE}"')
+        check_idx = fb.index("if ! upstream_installed")
+        self.assertLess(check_idx, touch_idx, "a checagem precisa vir antes do touch")
+
     def test_iso_installs_kernel_before_initramfs(self) -> None:
         remaster = (REPO_ROOT / "iso-builder" / "scripts" / "remaster_iso.sh").read_text(encoding="utf-8")
         self.assertIn("reims-install-kernel", remaster)
