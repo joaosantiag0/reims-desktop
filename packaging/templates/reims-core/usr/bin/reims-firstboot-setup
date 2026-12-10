@@ -14,6 +14,19 @@ TMP_DEB="/tmp/reims-vgpu-amd64.deb"
 
 log() { echo "[reims-firstboot] $*"; }
 
+# O stack upstream é o reims-ctl Rust (o mesmo de steelbrain/reims-vgpu). O
+# pacote simulado do ISO NÃO pode servir de prova: ele é um script bash que
+# nunca baixa imagem nenhuma. Sem esta checagem, um `dpkg -i` que falhava (ou um
+# download que caía no meio) ainda marcava /var/lib/reims/firstboot-done, e a
+# máquina ficava para sempre com o fallback — "reims-ctl exibe um programa
+# nosso" e "não baixa a imagem de recuperação do macOS".
+upstream_installed() {
+    [[ -x /usr/bin/reims-ctl ]] || return 1
+    # O help do Rust fala do projeto; o do fallback bash imprime "Uso:
+    # reims-desktop-ctl ..." e não contém a palavra.
+    /usr/bin/reims-ctl --help 2>/dev/null | grep -q "reims-vgpu"
+}
+
 # REIMS_FORCE=1 roda de novo mesmo depois do primeiro boot, para o botão
 # "Consertar" do Diagnóstico do Host (o guard de flag é só para o boot).
 if [[ -e "${FLAG_FILE}" && "${REIMS_FORCE:-0}" != "1" ]]; then
@@ -90,12 +103,15 @@ fi
 
 # 3. Instala o stack upstream e atualiza o restante pelo apt (assinado)
 log "Instalando reims-vgpu ..."
+export DEBIAN_FRONTEND=noninteractive
 if ! dpkg -i "${TMP_DEB}"; then
-    apt-get install -f -y
+    # O `dpkg -i` deixa o pacote descompactado; o apt termina dependências e a
+    # configuração. Se ainda assim falhar, a checagem abaixo impede a flag.
+    apt-get install -f -y || true
 fi
 
 log "Sincronizando o apt (reims-core, reims-gui, reims-web e sistema) ..."
-apt-get update
+apt-get update || true
 apt-get install -y reims-core reims-gui reims-web || true
 apt-get upgrade -y || true
 
@@ -128,5 +144,16 @@ if [[ -x /usr/bin/reims-ctl-env-setup ]]; then
 fi
 
 rm -f "${TMP_DEB}"
+
+# 4. Só marca como concluído quando o binário upstream está de fato no lugar.
+# Antes, um download/instalação que falhava ainda deixava a flag e o sistema
+# ficava para sempre com o fallback (sem baixar a recuperação do macOS).
+if ! upstream_installed; then
+    log "ERRO: /usr/bin/reims-ctl ainda não é o reims-ctl upstream (ou está ausente)."
+    log "      Nada foi marcado como concluído; o setup roda de novo no próximo boot."
+    log "      Para tentar agora: sudo REIMS_FORCE=1 /usr/bin/reims-firstboot-setup"
+    exit 1
+fi
+
 touch "${FLAG_FILE}"
 log "Stack upstream instalado com sucesso. Reinicie a sessão para a GUI usar o reims-ctl upstream."

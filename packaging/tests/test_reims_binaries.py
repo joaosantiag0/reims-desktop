@@ -59,8 +59,14 @@ class TestReimsBinariesPackaging(unittest.TestCase):
             tar_path.write_bytes(data_tar_bytes)
             with tarfile.open(tar_path, "r:gz") as tar:
                 names = tar.getnames()
-                self.assertTrue(any("usr/bin/reims-ctl" in n for n in names))
-                self.assertTrue(any("usr/bin/reims-util" in n for n in names))
+                # O modo simulado instala só os nossos nomes: `reims-ctl` é o
+                # binário Rust do upstream e chega no primeiro boot. Reservar o
+                # nome para o fallback bash fazia o terminal responder
+                # `reims-ctl` com "Uso: reims-desktop-ctl ..." e nada baixava.
+                self.assertTrue(any("usr/bin/reims-desktop-ctl" in n for n in names))
+                self.assertTrue(any("usr/bin/reims-desktop-util" in n for n in names))
+                self.assertFalse(any(n.rstrip("/").endswith("usr/bin/reims-ctl") for n in names))
+                self.assertFalse(any(n.rstrip("/").endswith("usr/bin/reims-util") for n in names))
                 self.assertTrue(any("usr/lib/reims/qemu-system-x86_64" in n for n in names))
 
     def test_reims_desktop_ctl_cli_operations(self):
