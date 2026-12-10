@@ -585,7 +585,20 @@ command -v update-grub &>/dev/null && update-grub || true
 
 # 7. Configura servidor OpenSSH com suporte a senha e firewall UFW liberado
 echo "==> Configurando servidor SSH e liberação de LAN..."
-apt-get install -y openssh-server ufw 2>/dev/null || true
+# The apt run here has failed in real builds ("You might want to run
+# 'apt --fix-broken install'", HWE headers with no candidate) and, behind
+# `2>/dev/null || true`, the ISO shipped without sshd and nobody noticed.
+# Repair dpkg first, then shout in the log if the package is really missing.
+if ! command -v sshd >/dev/null 2>&1 && ! dpkg -s openssh-server >/dev/null 2>&1; then
+    dpkg --configure -a >/dev/null 2>&1 || true
+    apt-get -f install -y >/dev/null 2>&1 || true
+    apt-get install -y openssh-server >/dev/null 2>&1 || true
+fi
+if ! command -v sshd >/dev/null 2>&1 && ! dpkg -s openssh-server >/dev/null 2>&1; then
+    echo "ERRO: openssh-server não está instalado no rootfs; o ISO sairá sem SSH." >&2
+fi
+# ufw is desired, not required.
+apt-get install -y ufw >/dev/null 2>&1 || true
 mkdir -p /etc/ssh/sshd_config.d
 cat << 'SSHEOF' > /etc/ssh/sshd_config.d/60-reims-ssh.conf
 # Reims Desktop LAN SSH Access
@@ -597,8 +610,14 @@ PubkeyAuthentication yes
 SSHEOF
 
 ssh-keygen -A 2>/dev/null || true
-systemctl enable ssh.socket 2>/dev/null || true
-systemctl enable ssh 2>/dev/null || true
+# Ubuntu 24.04 starts SSH by socket activation (ssh.socket): systemd owns port
+# 22 and `ssh.service` reports "inactive (dead)" until the first connection,
+# which reads as "the SSH server is not up". Turn the socket off and enable the
+# daemon so it really starts at boot.
+systemctl disable ssh.socket 2>/dev/null || true
+if ! systemctl enable ssh 2>/dev/null; then
+    echo "ERRO: não foi possível habilitar ssh.service no rootfs do ISO." >&2
+fi
 if command -v ufw &>/dev/null; then
     ufw allow 22/tcp comment 'Reims Desktop SSH' 2>/dev/null || true
 fi
