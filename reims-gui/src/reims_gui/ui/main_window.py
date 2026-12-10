@@ -2,6 +2,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -18,7 +19,7 @@ QScrollArea = QtWidgets.QScrollArea
 QVBoxLayout = QtWidgets.QVBoxLayout
 QWidget = QtWidgets.QWidget
 
-from reims_gui.core import prefs, power_settings
+from reims_gui.core import prefs, power_settings, setup_assistant
 from reims_gui.core.ctl_client import (
     DESKTOP_STATE_RUNNING,
     DESKTOP_STATE_SUSPENDED,
@@ -33,10 +34,12 @@ from reims_gui.qt_compat import QT_BACKEND, QtCore, QtGui, Qt, QTimer, QtWidgets
 from reims_gui.ui.dialogs.doctor_repair_dialog import DoctorRepairDialog
 from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
 from reims_gui.ui.dialogs.settings_dialog import SettingsDialog
+from reims_gui.ui.dialogs.setup_dialog import SetupDialog
 from reims_gui.ui.dialogs.vm_creation_dialog import VmCreationDialog
 from reims_gui.ui.dialogs.vm_settings_dialog import VmSettingsDialog
 from reims_gui.ui.widgets.doctor_bar import DoctorBar
 from reims_gui.ui.widgets.resource_chart import ResourceMonitorBar
+from reims_gui.ui.widgets.setup_bar import SetupBar
 from reims_gui.ui.widgets.vm_card import VmCard
 
 logger = logging.getLogger(__name__)
@@ -85,6 +88,8 @@ class MainWindow(QMainWindow):
         self._desktop_button_visible = False
         # CLI override: when True, start the last VM without prompting.
         self.open_last_vm_flag = bool(open_last_vm)
+        # Throttle for the "upstream stack missing" check (it spawns a process).
+        self._setup_checked_at: Optional[float] = None
 
         self.setWindowTitle(t("app.title"))
         self.resize(880, 620)
@@ -174,7 +179,12 @@ class MainWindow(QMainWindow):
         content_layout.setContentsMargins(20, 16, 20, 16)
         content_layout.setSpacing(16)
 
-        # Doctor Bar
+        # Banner: the ISO ships a fallback CLI and the upstream stack is
+        # downloaded later. Without this the user only found out through the
+        # terminal ("reims-ctl shows our program").
+        self.setup_bar = SetupBar()
+        self.setup_bar.install_requested.connect(self.open_setup_dialog)
+        content_layout.addWidget(self.setup_bar)        # Doctor Bar
         self.doctor_bar = DoctorBar()
         content_layout.addWidget(self.doctor_bar)
 
@@ -214,6 +224,9 @@ class MainWindow(QMainWindow):
         self._last_health = health
         self.doctor_bar.update_health(health)
         self._maybe_warn_doctor_health(health)
+
+        # 1b. Offer the upstream stack download when it is missing
+        self._check_setup_state()
 
         # 2. Update host CPU/RAM charts
         try:
@@ -359,6 +372,35 @@ class MainWindow(QMainWindow):
             entry += f"\n  {hint}"
             lines.append(entry)
         return t("doctor.warning_body", items="\n\n".join(lines))
+
+    # How often the "upstream stack missing" banner re-checks the binary: the
+    # check spawns `reims-ctl --help`, so it must not run on every 4s refresh.
+    SETUP_CHECK_SECONDS = 60.0
+
+    def _check_setup_state(self, force: bool = False) -> None:
+        """Show or hide the banner that offers to download the upstream stack."""
+        now = time.monotonic()
+        if (
+            not force
+            and self._setup_checked_at is not None
+            and now - self._setup_checked_at < self.SETUP_CHECK_SECONDS
+        ):
+            return
+        self._setup_checked_at = now
+        try:
+            needed = setup_assistant.setup_needed()
+        except Exception as e:  # noqa: BLE001 - a broken check must not crash the UI
+            logger.debug("setup check failed: %s", e)
+            needed = False
+        self.setup_bar.update_state(needed)
+
+    def open_setup_dialog(self) -> None:
+        """Open the Wi-Fi + download window offered by the setup banner."""
+        dialog = SetupDialog(parent=self)
+        dialog.exec()
+        # The binary may have appeared while the dialog was open.
+        self._setup_checked_at = None
+        self._check_setup_state(force=True)
 
     def _show_doctor_warning(self, health: DoctorHealth) -> None:
         """Display a warning dialog explaining failing ticks, with a
