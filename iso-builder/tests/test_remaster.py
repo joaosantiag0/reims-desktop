@@ -374,6 +374,67 @@ class TestIsoRemastering(unittest.TestCase):
         res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
 
+    # --- SSH must come up active ---------------------------------------------
+    #
+    # Symptom: on the installed system `systemctl status ssh` said inactive
+    # (dead). Ubuntu 24.04 starts SSH by socket activation (ssh.socket), so the
+    # daemon stays down until the first connection; and in the post-install hook
+    # an unguarded `systemctl enable` aborted the script before reaching SSH.
+    # These rules lock both fixes in.
+
+    def test_remaster_enables_ssh_daemon_and_disables_socket_activation(self):
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("systemctl disable ssh.socket", content)
+        self.assertIn("systemctl enable ssh", content)
+        self.assertNotIn("systemctl enable ssh.socket", content)
+        # A build without sshd must show up in the log, not vanish in `|| true`.
+        self.assertIn("openssh-server não está instalado", content)
+        self.assertIn("dpkg --configure -a", content)
+
+    def test_post_install_enables_ssh_through_a_guarded_helper(self):
+        hook = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "scripts"
+            / "reims-post-install.sh"
+        )
+        content = hook.read_text(encoding="utf-8")
+        self.assertIn("enable_unit()", content)
+        self.assertIn("enable_unit ssh.service", content)
+        self.assertIn("systemctl disable ssh.socket", content)
+        # No loose `systemctl enable`: a missing unit used to abort the whole
+        # hook (set -e) before SSH was enabled.
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("systemctl enable"):
+                self.fail(f"an enable must not abort the hook: {stripped}")
+        # SSH is the first service the hook enables.
+        self.assertLess(
+            content.index("enable_unit ssh.service"),
+            content.index("enable_unit sddm"),
+            "SSH must be enabled before any optional unit",
+        )
+
+    def test_core_postinst_does_not_reenable_ssh_socket(self):
+        postinst = (
+            self.repo_root
+            / "packaging"
+            / "templates"
+            / "reims-core"
+            / "DEBIAN"
+            / "postinst"
+        )
+        content = postinst.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "systemctl enable ssh.socket",
+            content,
+            "the postinst re-enabled the socket and left ssh.service inactive",
+        )
+        self.assertIn("systemctl disable ssh.socket", content)
+        self.assertIn("systemctl enable ssh", content)
+
 
 
 if __name__ == "__main__":
