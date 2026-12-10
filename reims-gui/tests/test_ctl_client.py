@@ -102,6 +102,38 @@ class TestUpstreamBackend(unittest.TestCase):
             run.return_value = mock.Mock(stdout="reims-desktop-ctl (Reims Desktop build 0.1.0)", stderr="")
             self.assertEqual(ctl_client.detect_ctl_backend("/fake/reims-ctl"), "desktop")
 
+    def test_detect_backend_by_create_flags_when_top_help_lacks_marker(self):
+        """A build whose `about` does not say "reims-vgpu" is still the Rust one.
+
+        Regression of the real error: the marker was absent from `--help`, the
+        backend fell back to "desktop" and every create died on `unexpected
+        argument '--memory-mib'`. The `create` flags answer the same question
+        without depending on the help wording.
+        """
+        from reims_gui.core import ctl_client
+        import unittest.mock as mock
+
+        top_help = mock.Mock(stdout="reims-ctl\n\nCreate, boot and manage macOS VMs on QEMU", stderr="")
+        create_help = mock.Mock(
+            stdout="Usage: reims-ctl create --cpus <CPUS> --memory <MEMORY> <NAME>\n"
+                   "      --macos <VERSION>  Download this macOS from Apple to install",
+            stderr="",
+        )
+        with mock.patch.object(ctl_client.subprocess, "run") as run:
+            run.side_effect = [top_help, create_help]
+            self.assertEqual(ctl_client.detect_ctl_backend("/fake/reims-ctl"), "upstream")
+
+    def test_detect_backend_keeps_the_bash_fallback(self):
+        """The bash `create --help` advertises no flags: still "desktop"."""
+        from reims_gui.core import ctl_client
+        import unittest.mock as mock
+
+        top_help = mock.Mock(stdout="Uso: reims-desktop-ctl {doctor|gpus|list|create}", stderr="")
+        create_help = mock.Mock(stdout="", stderr="Erro: Nome da máquina virtual não especificado.")
+        with mock.patch.object(ctl_client.subprocess, "run") as run:
+            run.side_effect = [top_help, create_help]
+            self.assertEqual(ctl_client.detect_ctl_backend("/fake/reims-ctl"), "desktop")
+
     def test_parse_upstream_doctor(self):
         output = "\n".join(
             [
@@ -640,6 +672,97 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             client = ReimsCtlClient.__new__(ReimsCtlClient)
             with mock.patch.object(ctl_client.Path, "home", return_value=home):
                 client._force_fullscreen("Does-Not-Exist")  # não pode levantar
+
+    # --- The reported bug: bash flags sent to the Rust reims-ctl --------------
+    #
+    # Reported symptom: "Erro ao criar máquina virtual / Falha ao criar máquina
+    # virtual" with `error: unexpected argument '--memory-mib' found`. The
+    # backend was detected as "desktop" and create sent `--memory-mib=` /
+    # `--disk-gb=` to the Rust binary. These rules guarantee the outcome is the
+    # created VM, not the flag error.
+
+    def _bare_client(self, backend: str = "desktop") -> ReimsCtlClient:
+        client = ReimsCtlClient.__new__(ReimsCtlClient)
+        client.binary_path = "/usr/bin/reims-ctl"
+        client.mock = False
+        client.backend = backend
+        client._show_cache = {}
+        client._qemu_links_attempt_at = None
+        return client
+
+    def test_create_vm_retries_with_upstream_flags_after_memory_mib_rejection(self):
+        req = NewVmRequest(
+            name="macOS-Tahoe",
+            macos_release="tahoe",
+            cpus=6,
+            memory_mib=8192,
+            disk_size_gb=100,
+        )
+        client = self._bare_client("desktop")
+        rejected = (
+            1,
+            "error: unexpected argument '--memory-mib' found\n"
+            "tip: a similar argument exists: '--memory'",
+        )
+        created = (0, "created macOS-Tahoe")
+
+        with mock.patch.object(
+            ReimsCtlClient,
+            "_stream_create_command",
+            side_effect=[rejected, created],
+        ) as stream, mock.patch.object(ReimsCtlClient, "_ensure_upstream_qemu_links"):
+            self.assertTrue(client.create_vm(req))
+
+        first_cmd = stream.call_args_list[0].args[0]
+        second_cmd = stream.call_args_list[1].args[0]
+        self.assertIn("--memory-mib=8192", first_cmd)
+        self.assertEqual(
+            second_cmd,
+            ctl_client.build_upstream_create_cmd("/usr/bin/reims-ctl", req),
+            "o retry precisa usar as flags do reims-ctl Rust",
+        )
+        self.assertIn("--memory", second_cmd)
+        self.assertEqual(client.backend, "upstream")
+
+    def test_create_vm_does_not_retry_unrelated_failures(self):
+        req = NewVmRequest(
+            name="macOS-Tahoe",
+            macos_release="tahoe",
+            cpus=6,
+            memory_mib=8192,
+            disk_size_gb=100,
+        )
+        client = self._bare_client("desktop")
+        with mock.patch.object(
+            ReimsCtlClient,
+            "_stream_create_command",
+            return_value=(1, "qemu-img is missing: reinstall with scripts/install-ctl.sh"),
+        ) as stream:
+            self.assertFalse(client.create_vm(req))
+        self.assertEqual(stream.call_count, 1)
+        self.assertEqual(client.backend, "desktop")
+
+    def test_list_gpus_reads_upstream_output_even_if_backend_says_desktop(self):
+        """No sample GPU: the real output is read, not replaced."""
+        client = self._bare_client("desktop")
+        with mock.patch.object(ctl_client.subprocess, "run") as run:
+            run.return_value = mock.Mock(
+                returncode=0,
+                stdout=" 1. NVIDIA GeForce RTX 4070  [10de:2786]  /icd/nv-vk64.json\n",
+                stderr="",
+            )
+            gpus = client.list_gpus()
+        self.assertEqual(len(gpus), 1)
+        self.assertEqual(gpus[0].name, "NVIDIA GeForce RTX 4070")
+        self.assertEqual(gpus[0].vendor_id, 0x10DE)
+        self.assertEqual(gpus[0].device_id, 0x2786)
+        self.assertTrue(gpus[0].is_default)
+
+    def test_list_gpus_returns_empty_instead_of_mock_on_error(self):
+        """`NVIDIA GeForce RTX 4070` was the mocked value; it must never leak."""
+        client = self._bare_client("desktop")
+        with mock.patch.object(ctl_client.subprocess, "run", side_effect=FileNotFoundError("no ctl")):
+            self.assertEqual(client.list_gpus(), [])
 
     def test_build_upstream_create_cmd_extended_flags(self):
         req = NewVmRequest(

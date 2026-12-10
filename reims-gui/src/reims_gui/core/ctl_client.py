@@ -32,6 +32,16 @@ logger = logging.getLogger(__name__)
 # whose CLI differs from the bundled `reims-desktop-ctl` bash fallback.
 UPSTREAM_HELP_MARKER = "reims-vgpu"
 
+# Flags each backend's `create` accepts. Read from `create --help` as a second
+# signal: the marker above is only present while upstream's top-level `about`
+# text mentions the project name, and a build that words it differently made
+# the GUI send `--memory-mib` to the Rust binary ("unexpected argument"). Asking
+# the CLI what it accepts is not tied to any version's help wording.
+UPSTREAM_CREATE_FLAGS = ("--macos", "--ipsw", "--disk-size", "--opencore", "--capture")
+DESKTOP_CREATE_FLAGS = ("--memory-mib", "--disk-gb")
+
+# What the Rust binary answers when it is handed the bash fallback's flags.
+UPSTREAM_REJECTS_DESKTOP_FLAGS = re.compile(r"unexpected argument '--(?:memory-mib|disk-gb)'")
 # GUI release names -> values upstream `create --macos` accepts (a name like
 # "tahoe", or a number: Sequoia is 15, Sonoma is 14, Ventura is 13).
 MACOS_RELEASE_MAP: Dict[str, str] = {
@@ -159,19 +169,38 @@ def ensure_desktop_restored() -> bool:
     return desktop_vm_mode_status() != DESKTOP_STATE_SUSPENDED
 
 
-def detect_ctl_backend(binary_path: str) -> str:
-    """Return "upstream" for the Rust reims-ctl, "desktop" for the bash fallback."""
+def _cli_help_text(binary_path: str, *args: str, timeout: float = 5.0) -> str:
+    """Return the combined stdout/stderr of `<binary> [args] --help`."""
     try:
         res = subprocess.run(
-            [binary_path, "--help"],
+            [binary_path, *args, "--help"],
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=timeout,
         )
-        out = (res.stdout or "") + (res.stderr or "")
-        return "upstream" if UPSTREAM_HELP_MARKER in out else "desktop"
     except Exception:
+        return ""
+    return (res.stdout or "") + (res.stderr or "")
+
+
+def detect_ctl_backend(binary_path: str) -> str:
+    """Return "upstream" for the Rust reims-ctl, "desktop" for the bash fallback.
+
+    Two signals, in order: the project marker in the top-level help, then the
+    flags `create` accepts. The second exists because builds whose `about` line
+    does not say "reims-vgpu" were silently treated as the bash fallback, and
+    every create then failed with `unexpected argument '--memory-mib'`.
+    """
+    top_help = _cli_help_text(binary_path)
+    if UPSTREAM_HELP_MARKER in top_help:
+        return "upstream"
+
+    create_help = _cli_help_text(binary_path, "create")
+    if any(flag in create_help for flag in DESKTOP_CREATE_FLAGS):
         return "desktop"
+    if any(flag in create_help for flag in UPSTREAM_CREATE_FLAGS):
+        return "upstream"
+    return "desktop"
 
 
 def _parse_mib(value: str) -> Optional[int]:
@@ -651,14 +680,25 @@ class ReimsCtlClient:
 
         try:
             res = subprocess.run([self.binary_path, "gpus"], capture_output=True, text=True, check=True, timeout=8)
-            if self.backend == "upstream":
-                gpus = parse_upstream_gpus(res.stdout)
-            else:
-                gpus = parse_desktop_gpus(res.stdout)
-            return gpus if gpus else self._mock_gpus
         except Exception as e:
             logger.error(f"Error listing GPUs: {e}")
-            return self._mock_gpus
+            # Never hand the sample GPUs to a real client: the window showed
+            # "NVIDIA GeForce RTX 4070" even on machines with another card (or
+            # none), as if that were real detection.
+            return []
+
+        output = res.stdout or ""
+        if self.backend == "upstream":
+            gpus = parse_upstream_gpus(output)
+        else:
+            gpus = parse_desktop_gpus(output)
+        if not gpus:
+            # Output of the other backend (detection may have missed on a
+            # version whose help is worded differently).
+            gpus = parse_desktop_gpus(output) if self.backend == "upstream" else parse_upstream_gpus(output)
+        if not gpus:
+            logger.warning("Could not parse GPU list from `%s gpus`; returning none", self.binary_path)
+        return gpus
 
     def _upstream_vm_runtime(self, name: str) -> Tuple[Optional[str], Optional[int]]:
         """Query `reims-ctl list --json` for a running upstream VM's dir and PID."""
@@ -982,6 +1022,73 @@ class ReimsCtlClient:
             logger.error(f"Failed to stop VM {name}: {e}")
             return False
 
+    def _stream_create_command(
+        self,
+        cmd: List[str],
+        req: NewVmRequest,
+        progress_callback: Optional[Callable[[int, str, str], None]],
+    ) -> Tuple[int, str]:
+        """Run a `create` command, streaming its output. Returns (rc, last line).
+
+        Split out of `create_vm` so the same streaming/progress code can be
+        reused for the retry with the upstream flags.
+        """
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        pct = 10
+        last_output = ""
+        try:
+            if proc.stdout:
+                for line in iter(proc.stdout.readline, ""):
+                    line_str = line.strip()
+                    if not line_str:
+                        continue
+                    last_output = line_str
+                    step_msg = None
+                    m = re.search(r"(\d{1,3})%", line_str)
+                    if self.backend == "upstream":
+                        # Upstream streams free-form progress; bucket it by content.
+                        low = line_str.lower()
+                        if m:
+                            pct = min(max(int(m.group(1)), pct), 99)
+                        elif "download" in low or "fetch" in low:
+                            pct = max(pct, 20)
+                        elif "disk" in low:
+                            pct = max(pct, 50)
+                        elif "opencore" in low:
+                            pct = max(pct, 70)
+                        elif "created" in low or "created vm" in low or low.startswith("created"):
+                            pct = 100
+                    elif "[1/4]" in line_str or "[1/5]" in line_str:
+                        pct = 25
+                        step_msg = t("wizard.creation.step_init")
+                    elif "[2/4]" in line_str or "[2/5]" in line_str:
+                        pct = 50
+                        step_msg = t("wizard.creation.step_disk", size=req.disk_size_gb)
+                    elif "[3/4]" in line_str or "[3/5]" in line_str:
+                        pct = 75
+                        step_msg = t("wizard.creation.step_config")
+                    elif "[4/4]" in line_str or "[5/5]" in line_str or "sucesso" in line_str.lower():
+                        pct = 100
+                        step_msg = t("wizard.creation.step_done")
+
+                    if step_msg is None:
+                        step_msg = line_str
+
+                    if progress_callback:
+                        progress_callback(pct, step_msg, line_str)
+
+            proc.wait(timeout=600)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+        return proc.returncode if proc.returncode is not None else -1, last_output
+
     def create_vm(
         self,
         req: NewVmRequest,
@@ -1031,63 +1138,27 @@ class ReimsCtlClient:
                 cmd.append(f"--macos={req.macos_release}")
 
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
-            pct = 10
-            _last_output = ""
-            if proc.stdout:
-                for line in iter(proc.stdout.readline, ""):
-                    line_str = line.strip()
-                    if not line_str:
-                        continue
-                    _last_output = line_str
-                    step_msg = None
-                    m = re.search(r"(\d{1,3})%", line_str)
-                    if self.backend == "upstream":
-                        # Upstream streams free-form progress; bucket it by content.
-                        low = line_str.lower()
-                        if m:
-                            pct = min(max(int(m.group(1)), pct), 99)
-                        elif "download" in low or "fetch" in low:
-                            pct = max(pct, 20)
-                        elif "disk" in low:
-                            pct = max(pct, 50)
-                        elif "opencore" in low:
-                            pct = max(pct, 70)
-                        elif "created" in low or "created vm" in low or low.startswith("created"):
-                            pct = 100
-                    elif "[1/4]" in line_str or "[1/5]" in line_str:
-                        pct = 25
-                        step_msg = t("wizard.creation.step_init")
-                    elif "[2/4]" in line_str or "[2/5]" in line_str:
-                        pct = 50
-                        step_msg = t("wizard.creation.step_disk", size=req.disk_size_gb)
-                    elif "[3/4]" in line_str or "[3/5]" in line_str:
-                        pct = 75
-                        step_msg = t("wizard.creation.step_config")
-                    elif "[4/4]" in line_str or "[5/5]" in line_str or "sucesso" in line_str.lower():
-                        pct = 100
-                        step_msg = t("wizard.creation.step_done")
-
-                    if step_msg is None:
-                        step_msg = line_str
-
-                    if progress_callback:
-                        progress_callback(pct, step_msg, line_str)
-
-            proc.wait(timeout=600)
-            if proc.returncode == 0:
+            rc, last_output = self._stream_create_command(cmd, req, progress_callback)
+            # Safety net for any reims-ctl build whose help did not identify the
+            # backend: the Rust binary rejects the bash flags ("unexpected
+            # argument '--memory-mib'") before creating anything, so retrying
+            # with the right flags cannot leave a half-built VM behind.
+            if rc != 0 and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(last_output):
+                logger.info(
+                    "reims-ctl rejected the fallback flags; switching to the upstream backend and retrying"
+                )
+                self.backend = "upstream"
+                self._ensure_upstream_qemu_links(force=True)
+                rc, last_output = self._stream_create_command(
+                    build_upstream_create_cmd(self.binary_path, req), req, progress_callback
+                )
+            if rc == 0:
                 return True
             # Erros comuns do upstream merecem mensagem amigável.
-            if "is not empty" in _last_output:
+            if "is not empty" in last_output:
                 err = t("wizard.creation.err_dir_not_empty", name=req.name)
                 if progress_callback:
-                    progress_callback(0, err, _last_output.strip())
+                    progress_callback(0, err, last_output.strip())
                 return False
             return False
         except Exception as e:
