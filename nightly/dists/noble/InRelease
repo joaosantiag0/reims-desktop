@@ -9,30 +9,30 @@ Version: 24.04
 Architectures: amd64 all
 Components: main
 Description: Official Reims Desktop APT Repository
-Date: Thu, 10 Dec 2026 06:56:40 UTC
+Date: Thu, 10 Dec 2026 08:15:37 UTC
 MD5Sum:
- 2957428441cf22e6518514b185047ee1 2336 main/binary-amd64/Packages
- 08be9e24c2aed2f2d12b7d664198e2a1 1077 main/binary-amd64/Packages.gz
- 2957428441cf22e6518514b185047ee1 2336 main/binary-all/Packages
- 08be9e24c2aed2f2d12b7d664198e2a1 1077 main/binary-all/Packages.gz
+ 8609490f1c2687b346ce5aec68b19b8c 2336 main/binary-amd64/Packages
+ 0c58aa33d70f505c814a287dbd621c26 1078 main/binary-amd64/Packages.gz
+ 8609490f1c2687b346ce5aec68b19b8c 2336 main/binary-all/Packages
+ 0c58aa33d70f505c814a287dbd621c26 1078 main/binary-all/Packages.gz
 SHA256:
- 4a2cf9c4d14480b8875cc6cb5a72bd0054f6c058d09e7db1ed99bf9922c5de16 2336 main/binary-amd64/Packages
- 1a809a9133cbb0c8d7ee3684960d94311cb0b0fd5c410a23c50c0b82775c402d 1077 main/binary-amd64/Packages.gz
- 4a2cf9c4d14480b8875cc6cb5a72bd0054f6c058d09e7db1ed99bf9922c5de16 2336 main/binary-all/Packages
- 1a809a9133cbb0c8d7ee3684960d94311cb0b0fd5c410a23c50c0b82775c402d 1077 main/binary-all/Packages.gz
+ 41d02702267a572f92b963dfb1777a7c8579e117368c54386ed3ab9c4178f2e4 2336 main/binary-amd64/Packages
+ 5cf9b5e42ebaf35ba581adfce4e782cef2739435679a8e2fd338d7c73355e985 1078 main/binary-amd64/Packages.gz
+ 41d02702267a572f92b963dfb1777a7c8579e117368c54386ed3ab9c4178f2e4 2336 main/binary-all/Packages
+ 5cf9b5e42ebaf35ba581adfce4e782cef2739435679a8e2fd338d7c73355e985 1078 main/binary-all/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsaTSkACgkQ3iA/ySEd
-mNUFtw//YR2brcB3z30GLro5yWYxgd1VDwewA7sDPUX+AlJtV/UaEyPPerffvTWk
-cRl+gnD/liLqEnP8E4pvjUB1Lu1/2Ve17eThORg2f9KX4kWUdFbyXNmyFrJ2++JP
-eLKP5SRF0mgC+ZLGqMxTJkfBvlWs2MAMUD0A4Q2H1EvkZUBTouH5/TAf/YozD/X/
-4NY8bwhPef8rIrVpvsQ2upK2lPOS8OOWMNALqanUuNfs3Nbn/NWa2yO6C56lDT1E
-NUwDPs+rKjj7e6upyop8WTHVZgKqAeoRkWwdMFOWhqduepRJanM4sVQ7jotJN3Rp
-VQ7E2dJ0sJW8H150pxqu7g+qwDQzqYBLaC8RbPkkbGTm4i+faJCvUcmCy6OVcNyi
-eYE3JPke18BzLkxTEr+DVkTw9QIeiMXpajbdAn08DbKEzHamK1Qllps22w1hJHAB
-Nn4PQzVdTeLw5AQemXFFu8bi5eone1cM3ZUQHBdBuGeBfIwxs/H8Akk5ucZBoou6
-qic12LEn972uqwzvuMpOJAKHSUuWCGD0EPjPg9w5AAuLcs6tJ0GECUuJxlJ9SOvh
-1OOQHflqZ/uSpUGF7xejHTT03iWPycdZI1m8uEYA8iyoqBvIek1GIfGBIt1vO+zQ
-WUrB600Xq12II/vb1ycVBm4mrKjHJYL0XfVbawYASiork24253s=
-=UFez
+iQIzBAEBCgAdFiEEPxAieEftYtUUlqJA3iA/ySEdmNUFAmsaX6kACgkQ3iA/ySEd
+mNXdaQ/+Iun9XYOneQkN6Is5DcSOOj8X4P3+7W5jwSa2nTp7u5GDERmMZRC/YJlF
+lWBvZEyQmvc+FladfrBjqxMJ19ju+yrSQdPNuM6Di7LIEWOHEWBmgQBj/1WIHFDj
+ONdgWlpJlZ0v2TfaQgKl5A6bPiRCUPzpinpfWFBC1HVLdp/hOJnn8QIT1Bm50lAT
+GNHzDZulHmMSoHlz8JfKQHoF8hhTu9BF4UEJMP2znkZvNA472EkE5wnA9LeOtJ4h
+G9kCLiIPu31DU6Rkr3n4sS1PbSBf3eHUCEPofm5x/Kyw9YD+CrEEiSu1SBNzITKj
+krw1LhztmeGAbpOQ9fOTDsJnYef1iMYjuYIWv9GEcIu1WvLmBGs0QioNAB5oFyrz
+E37WnTIo2I355vrEbv/D7AWEtfDEBRMg3+2mMfwV3PR9hQ6Lphp6RTWOrk0cccCA
+utxA1WN44DcjXxJASNWKJjpVdDd+r2sW+csHZJ3u5+XOdGzwcWSlfQ8REKx+ee0Y
+17tn/nWz/sgQvmFfT85BJX1CUQAlHYAKr8/wit86iJznRbtGss4ih9X8KXYQ/rl5
+HqEiI7caxF+cX9HRbKbfSUl2SRIYMopSxMTHfw3H38WoMKbzVAV3lThCIXcGsvKJ
+51BoOwwKIbHxGTTzyRwkD4AbnWWl9gyrrBK+1xu/t9JwTOUeRPs=
+=uE/v
 -----END PGP SIGNATURE-----
