@@ -25,7 +25,8 @@ class TestIsoSiteDeploy(unittest.TestCase):
 
         for expected in (
             "reims-desktop.stageapps.com.br",
-            "TS_AUTHKEY",
+            "TS_OAUTH_CLIENT_ID",
+            "TS_OAUTH_CLIENT_SECRET",
             "tailscale/github-action",
             "prod-deploy",
             "VPS_PUBLIC_IP",
@@ -51,7 +52,8 @@ class TestIsoSiteDeploy(unittest.TestCase):
             "MAX_ISO_BYTES",
             "steps.gh_limit.outputs.fits",
             "reims-desktop.stageapps.com.br",
-            "TS_AUTHKEY",
+            "TS_OAUTH_CLIENT_ID",
+            "TS_OAUTH_CLIENT_SECRET",
             "tailscale/github-action",
             "prod-deploy",
         ):
