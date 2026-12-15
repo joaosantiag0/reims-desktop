@@ -29,6 +29,14 @@ The system strips away bloatware, tunes the Linux kernel and graphics stack for 
 
 ---
 
+## 📸 Screenshots
+
+| Reims Desktop Control Center | Reims Web Console (`:8006`) |
+| :---: | :---: |
+| <img src="assets/screenshots/reims-desktop.png" alt="Reims Desktop Control Center" width="480" /> | <img src="assets/screenshots/reims-web.png" alt="Reims Web Console" width="480" /> |
+
+---
+
 ## 📥 Download
 
 | What | Where |

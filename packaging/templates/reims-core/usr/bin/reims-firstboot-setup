@@ -104,16 +104,24 @@ fi
 # 3. Instala o stack upstream e atualiza o restante pelo apt (assinado)
 log "Instalando reims-vgpu ..."
 export DEBIAN_FRONTEND=noninteractive
-if ! dpkg -i "${TMP_DEB}"; then
-    # O `dpkg -i` deixa o pacote descompactado; o apt termina dependências e a
-    # configuração. Se ainda assim falhar, a checagem abaixo impede a flag.
-    apt-get install -f -y || true
+# `dpkg -i` morre na hora quando outro processo segura o lock ("lock-frontend
+# is held by process N (apt-get)"). Isso já aconteceu no primeiro boot real, com
+# o unattended-upgrades rodando: o setup falhou e o usuário viu "erro ao
+# instalar". O apt sabe esperar pelo lock; use-o e deixe o dpkg como queda.
+LOCK_WAIT=600
+if ! apt-get install -y -o "DPkg::Lock::Timeout=${LOCK_WAIT}" "${TMP_DEB}"; then
+    log "apt-get falhou; tentando dpkg -i (sem espera por lock)"
+    if ! dpkg -i "${TMP_DEB}"; then
+        # O `dpkg -i` deixa o pacote descompactado; o apt termina dependências e
+        # a configuração.
+        apt-get install -f -y -o "DPkg::Lock::Timeout=${LOCK_WAIT}" || true
+    fi
 fi
 
 log "Sincronizando o apt (reims-core, reims-gui, reims-web e sistema) ..."
-apt-get update || true
-apt-get install -y reims-core reims-gui reims-web || true
-apt-get upgrade -y || true
+apt-get update -o "DPkg::Lock::Timeout=${LOCK_WAIT}" || true
+apt-get install -y -o "DPkg::Lock::Timeout=${LOCK_WAIT}" reims-core reims-gui reims-web || true
+apt-get upgrade -y -o "DPkg::Lock::Timeout=${LOCK_WAIT}" || true
 
 # Cria symlinks de QEMU em ~/.local/share/reims-ctl/qemu/current/bin/ para cada
 # usuário humano imediatamente, sem exigir logout/login após o firstboot.

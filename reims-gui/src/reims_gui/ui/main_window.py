@@ -397,8 +397,20 @@ class MainWindow(QMainWindow):
     def open_setup_dialog(self) -> None:
         """Open the Wi-Fi + download window offered by the setup banner."""
         dialog = SetupDialog(parent=self)
+        dialog.install_finished.connect(self._on_setup_install_finished)
         dialog.exec()
-        # The binary may have appeared while the dialog was open.
+        # The binary may have appeared while the dialog was open, even if the
+        # install finished in another process. Re-detect so this running window
+        # stops sending the bash flags to the Rust reims-ctl.
+        self.client.refresh_backend()
+        self._setup_checked_at = None
+        self._check_setup_state(force=True)
+
+    def _on_setup_install_finished(self, ok: bool) -> None:
+        """Adopt the freshly installed upstream CLI without restarting the app."""
+        if not ok:
+            return
+        self.client.refresh_backend()
         self._setup_checked_at = None
         self._check_setup_state(force=True)
 
