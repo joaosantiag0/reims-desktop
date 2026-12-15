@@ -183,6 +183,22 @@ def _cli_help_text(binary_path: str, *args: str, timeout: float = 5.0) -> str:
     return (res.stdout or "") + (res.stderr or "")
 
 
+_SET_HELP_CACHE: Dict[str, str] = {}
+
+
+def _set_help_text(binary_path: str) -> str:
+    """Return `<binary> set --help`, cached per binary path.
+
+    Upstream `reims-ctl set` does not accept `--capture`; older builds and
+    forks that do advertise it in their help. Checking the help lets the
+    settings dialog work with both instead of failing every save with
+    `unexpected argument '--capture'`.
+    """
+    if binary_path not in _SET_HELP_CACHE:
+        _SET_HELP_CACHE[binary_path] = _cli_help_text(binary_path, "set")
+    return _SET_HELP_CACHE[binary_path]
+
+
 def detect_ctl_backend(binary_path: str) -> str:
     """Return "upstream" for the Rust reims-ctl, "desktop" for the bash fallback.
 
@@ -476,7 +492,11 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
         cmd += ["--resolution", settings.resolution.strip()]
     # Sempre tela cheia (opção de janela removida).
     cmd += ["--borderless", "true"]
-    cmd += ["--capture", "true" if settings.capture else "false"]
+    # `capture` exists only in some builds; sending it to a CLI that lacks it
+    # makes every settings save fail before any option is applied.
+    set_help = _set_help_text(binary_path)
+    if not set_help or re.search(r"(?m)^\s*--capture\b", set_help):
+        cmd += ["--capture", "true" if settings.capture else "false"]
     cmd += ["--audio", "true" if settings.audio_enabled else "false"]
     if settings.audio_backend:
         cmd += ["--audio-backend", settings.audio_backend]

@@ -17,7 +17,7 @@ from typing import List, Optional
 from reims_gui.core import setup_assistant
 from reims_gui.core.setup_assistant import WifiNetwork
 from reims_gui.i18n.translator import t
-from reims_gui.qt_compat import QtCore, QtWidgets, Signal
+from reims_gui.qt_compat import QT_BACKEND, QtCore, QtWidgets, Signal
 
 QDialog = QtWidgets.QDialog
 QVBoxLayout = QtWidgets.QVBoxLayout
@@ -113,6 +113,7 @@ class SetupDialog(QDialog):
         self._setup_worker: Optional[SetupWorker] = None
         self._networks: List[WifiNetwork] = []
         self._installed = False
+        self._reboot_required = False
 
         self.setWindowTitle(t("setup.title"))
         self.resize(640, 620)
@@ -341,6 +342,8 @@ class SetupDialog(QDialog):
     def _append_log(self, line: str) -> None:
         if hasattr(self.log_view, "append"):
             self.log_view.append(line)
+        if setup_assistant.line_requires_reboot(line):
+            self._reboot_required = True
 
     def _on_finished(self, ok: bool, error: str) -> None:
         if hasattr(self.btn_install, "setEnabled"):
@@ -351,7 +354,11 @@ class SetupDialog(QDialog):
                 self.install_finished.emit(True)
             if hasattr(self.progress, "setValue"):
                 self.progress.setValue(100)
-            self.lbl_progress.setText(t("setup.download.done"))
+            if self._reboot_required:
+                self.lbl_progress.setText(t("setup.download.done_reboot"))
+                self._ask_reboot()
+            else:
+                self.lbl_progress.setText(t("setup.download.done"))
             self.btn_close.setText(t("setup.finish"))
         else:
             key = {
@@ -360,16 +367,41 @@ class SetupDialog(QDialog):
             }.get(error, "setup.error.failed")
             self.lbl_progress.setText(t(key))
 
+    def _ask_reboot(self) -> None:
+        """Avisa que o kernel/driver NVIDIA só vale depois de reiniciar."""
+        buttons = QMessageBox.StandardButton.Yes
+        if QT_BACKEND != "MockQt":
+            buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        answer = QMessageBox.question(
+            self,
+            t("setup.reboot.title"),
+            t("setup.reboot.message"),
+            buttons,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            if setup_assistant.reboot_system(mock=self.mock):
+                return
+            QMessageBox.warning(
+                self,
+                t("setup.reboot.title"),
+                t("setup.reboot.failed"),
+            )
+        self.lbl_progress.setText(t("setup.reboot.later"))
+
     def reject(self) -> None:
         """Avisa antes de fechar sem instalar: sem o stack o Reims não funciona."""
         if not self._installed:
             running = bool(self._setup_worker is not None and self._setup_worker.isRunning())
             key = "setup.confirm_close_running" if running else "setup.confirm_close"
+            buttons = QMessageBox.StandardButton.Yes
+            if QT_BACKEND != "MockQt":
+                buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             answer = QMessageBox.question(
                 self,
                 t("setup.confirm_close_title"),
                 t(key),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                buttons,
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:

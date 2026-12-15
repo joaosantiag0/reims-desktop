@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# reims-install-nvidia: instala o driver NVIDIA proprietario + Vulkan ICD
+# quando ha uma GPU NVIDIA no host.
+#
+# Por que: o nouveau/NVK do kernel 7.3.x derruba o canal do QEMU com
+# "gsp: mmu fault queued" / "channel 4 killed" durante o uso da VM, e o
+# reims-vgpu entao perde o dispositivo Vulkan (tela congela no ultimo frame).
+# O driver NVIDIA proprietario nao passa por esse caminho e expoe o ICD
+# /usr/share/vulkan/icd.d/nvidia_icd.json que o reims-ctl usa.
+#
+# Roda no firstboot (junto com o setup do reims-ctl), sem tocar em maquinas sem
+# GPU NVIDIA. E idempotente: se o driver proprietario ja esta instalado, sai 0.
+#
+# Uso:
+#   reims-install-nvidia
+#   REIMS_NVIDIA_DRY_RUN=1 reims-install-nvidia   # so detecta, nao instala
+#   REIMS_NVIDIA_DRIVER=nvidia-driver-620-open reims-install-nvidia
+# ==============================================================================
+set -euo pipefail
+
+SYSFS_PCI_DIR="${REIMS_NVIDIA_SYSFS_DIR:-/sys/bus/pci/devices}"
+MODULES_DIR="${REIMS_NVIDIA_MODULES_DIR:-/lib/modules}"
+DRY_RUN="${REIMS_NVIDIA_DRY_RUN:-0}"
+DEFAULT_DRIVER="${REIMS_NVIDIA_DRIVER:-nvidia-driver-620-open}"
+APT_LOCK_WAIT="${REIMS_NVIDIA_LOCK_WAIT:-600}"
+WORK_DIR="${REIMS_NVIDIA_WORK_DIR:-/var/cache/reims-nvidia}"
+MAINLINE_BASE="https://kernel.ubuntu.com/mainline"
+
+log() { echo "[reims-nvidia] $*"; }
+die() { echo "[reims-nvidia] ERRO: $*" >&2; exit 1; }
+
+# Existe uma GPU NVIDIA (classe VGA/3D, vendor 10de) no barramento PCI?
+nvidia_gpu_present() {
+    local dev vendor class
+    [ -d "${SYSFS_PCI_DIR}" ] || return 1
+    for dev in "${SYSFS_PCI_DIR}"/*; do
+        [ -r "${dev}/vendor" ] || continue
+        vendor="$(cat "${dev}/vendor" 2>/dev/null || true)"
+        class="$(cat "${dev}/class" 2>/dev/null || true)"
+        vendor="$(printf '%s' "${vendor}" | tr '[:upper:]' '[:lower:]')"
+        class="$(printf '%s' "${class}" | tr '[:upper:]' '[:lower:]')"
+        [[ "${vendor}" == "0x10de" ]] || continue
+        [[ "${class}" == 0x03* ]] && return 0
+    done
+    return 1
+}
+
+# O driver proprietario ja esta instalado (mesmo que ainda exija reboot)?
+proprietary_driver_installed() {
+    [ -f /usr/share/vulkan/icd.d/nvidia_icd.json ] || return 1
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+        return 0
+    fi
+    # Instalado mas ainda sem reboot: o modulo DKMS existe, o nvidia ainda nao
+    # carregou porque o nouveau esta ativo nesta sessao.
+    if command -v dkms >/dev/null 2>&1 && dkms status 2>/dev/null | grep -q '^nvidia/.*installed'; then
+        return 0
+    fi
+    return 1
+}
+
+# Kernel que vai iniciar depois do reboot: o mais novo em /lib/modules.
+target_kernel() {
+    local newest=""
+    if [ -d "${MODULES_DIR}" ]; then
+        newest="$(ls -1 "${MODULES_DIR}" 2>/dev/null | sort -V | tail -n 1 || true)"
+    fi
+    echo "${newest:-$(uname -r)}"
+}
+
+headers_ready() {
+    local rel="$1"
+    [ -f "${MODULES_DIR}/${rel}/build/Makefile" ] \
+        || [ -f "/usr/src/linux-headers-${rel}/Makefile" ]
+}
+
+apt_install() {
+    apt-get install -y --no-install-recommends \
+        -o "DPkg::Lock::Timeout=${APT_LOCK_WAIT}" "$@"
+}
+
+# Headers do kernel alvo. No mainline do 7.3.x o pacote depende de libssl4
+# (ausente no 24.04); extrair com dpkg-deb evita quebrar o apt do sistema.
+install_headers() {
+    local rel="$1" base abi_rel abi url index all_deb generic_deb name
+    if headers_ready "${rel}"; then
+        log "Headers do kernel ${rel} ja presentes."
+        return 0
+    fi
+
+    log "Instalando headers do kernel ${rel} ..."
+    # Caminho assinado (kernels do apt/HWE).
+    if apt_install "linux-headers-${rel}" >/dev/null 2>&1 && headers_ready "${rel}"; then
+        return 0
+    fi
+
+    # Fallback: headers do kernel mainline do kernel.ubuntu.com.
+    base="${rel%%-*}"                # 7.3.7
+    abi_rel="${rel#*-}"              # 070307-generic
+    abi="${abi_rel%%-*}"             # 070307
+    url="${MAINLINE_BASE}/v${base}/amd64"
+    mkdir -p "${WORK_DIR}"
+    index="${WORK_DIR}/index.html"
+    curl -fsSL --retry 2 --max-time 60 "${url}/" -o "${index}" \
+        || die "nao consegui listar os headers mainline em ${url}"
+
+    all_deb="$(grep -oE "href=\"[^\"]*linux-headers-${base}-${abi}_[^\"]*_all\.deb\"" "${index}" \
+        | sed -e 's/^href="//' -e 's/"$//' | head -n 1 || true)"
+    generic_deb="$(grep -oE "href=\"[^\"]*linux-headers-${base}-${abi}-generic_[^\"]*_amd64\.deb\"" "${index}" \
+        | sed -e 's/^href="//' -e 's/"$//' | head -n 1 || true)"
+    [ -n "${all_deb}" ] && [ -n "${generic_deb}" ] \
+        || die "headers mainline de ${rel} nao encontrados em ${url}"
+
+    for name in "${all_deb}" "${generic_deb}"; do
+        if [ ! -f "${WORK_DIR}/${name}" ]; then
+            log "Baixando ${name}"
+            curl -fL --retry 3 --max-time 900 -o "${WORK_DIR}/${name}" "${url}/${name}"
+        fi
+        dpkg-deb -x "${WORK_DIR}/${name}" /
+    done
+
+    if [ ! -f "${MODULES_DIR}/${rel}/build/Makefile" ]; then
+        mkdir -p "${MODULES_DIR}/${rel}"
+        ln -sfn "/usr/src/linux-headers-${rel}" "${MODULES_DIR}/${rel}/build"
+    fi
+    headers_ready "${rel}" || die "headers de ${rel} extraidos, mas ${MODULES_DIR}/${rel}/build/Makefile nao existe"
+}
+
+# O kernel 7.3.7 e compilado com -fmin-function-alignment=16, que o GCC 13 do
+# 24.04 nao aceita; o DKMS do NVIDIA usa o `cc` do sistema.
+ensure_compiler() {
+    if printf 'int x;\n' | cc -fmin-function-alignment=16 -x c -c -o /dev/null - >/dev/null 2>&1; then
+        return 0
+    fi
+    log "GCC atual nao aceita -fmin-function-alignment=16; instalando gcc-14 ..."
+    apt_install gcc-14 >/dev/null
+    if update-alternatives --query cc >/dev/null 2>&1; then
+        update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14 100 >/dev/null
+        update-alternatives --set cc /usr/bin/gcc-14 >/dev/null
+    else
+        ln -sfn /usr/bin/gcc-14 /usr/bin/cc
+    fi
+    if ! printf 'int x;\n' | cc -fmin-function-alignment=16 -x c -c -o /dev/null - >/dev/null 2>&1; then
+        die "cc (gcc-14) ainda nao suporta -fmin-function-alignment=16"
+    fi
+}
+
+# Prefere o driver recomendado pelo ubuntu-drivers; se nao houver, tenta o
+# padrao do projeto e por fim o primeiro nvidia-driver-* do apt.
+pick_driver_package() {
+    local cand=""
+    if [ -n "${REIMS_NVIDIA_DRIVER:-}" ]; then
+        echo "${REIMS_NVIDIA_DRIVER}"
+        return 0
+    fi
+    if command -v ubuntu-drivers >/dev/null 2>&1; then
+        cand="$(ubuntu-drivers devices 2>/dev/null \
+            | awk '/recommended/ { for (i = 1; i <= NF; i++) if ($i ~ /^nvidia-driver-/) { print $i; exit } }' \
+            || true)"
+    fi
+    if [ -z "${cand}" ] && command -v apt-cache >/dev/null 2>&1; then
+        if apt-cache show "${DEFAULT_DRIVER}" >/dev/null 2>&1; then
+            cand="${DEFAULT_DRIVER}"
+        else
+            cand="$(apt-cache search --names-only '^nvidia-driver-[0-9]+(-open)?$' 2>/dev/null \
+                | awk '{print $1}' | sort -V | tail -n 1 || true)"
+        fi
+    fi
+    echo "${cand:-${DEFAULT_DRIVER}}"
+}
+
+# Nao ha GPU NVIDIA no host: nada a fazer (inclusive em dry-run).
+if ! nvidia_gpu_present; then
+    log "Nenhuma GPU NVIDIA encontrada; driver proprietario nao e necessario."
+    exit 0
+fi
+
+if [ "${DRY_RUN}" = "1" ]; then
+    rel="$(target_kernel)"
+    pkg="$(pick_driver_package)"
+    log "[dry-run] GPU NVIDIA detectada; kernel alvo: ${rel}; driver: ${pkg}; headers: $(headers_ready "${rel}" && echo presentes || echo ausentes); nada foi alterado."
+    exit 0
+fi
+
+[[ "$(id -u)" -eq 0 ]] || die "precisa rodar como root"
+
+if proprietary_driver_installed; then
+    log "Driver NVIDIA proprietario ja instalado; nada a fazer."
+    exit 0
+fi
+
+TARGET_REL="$(target_kernel)"
+log "GPU NVIDIA detectada; preparando driver para o kernel ${TARGET_REL} ..."
+
+if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -qq -o "DPkg::Lock::Timeout=${APT_LOCK_WAIT}" >/dev/null 2>&1 || true
+fi
+
+install_headers "${TARGET_REL}"
+ensure_compiler
+DRIVER_PKG="$(pick_driver_package)"
+[ -n "${DRIVER_PKG}" ] || die "nenhum pacote nvidia-driver encontrado no apt"
+
+log "Instalando ${DRIVER_PKG} ..."
+if ! apt_install "${DRIVER_PKG}"; then
+    log "AVISO: apt-get falhou; tentando concluir dependencias com apt-get -f install ..."
+    apt-get -f install -y --no-install-recommends -o "DPkg::Lock::Timeout=${APT_LOCK_WAIT}" || true
+fi
+
+if [ ! -f /usr/share/vulkan/icd.d/nvidia_icd.json ]; then
+    die "driver instalado mas /usr/share/vulkan/icd.d/nvidia_icd.json nao existe"
+fi
+if command -v dkms >/dev/null 2>&1 && ! dkms status 2>/dev/null | grep -q '^nvidia/.*installed'; then
+    # Tenta reconstruir para o kernel alvo (a saida fica no log do primeiro boot).
+    dkms autoinstall -k "${TARGET_REL}" >/dev/null 2>&1 || true
+fi
+if command -v dkms >/dev/null 2>&1 && ! dkms status 2>/dev/null | grep -q '^nvidia/.*installed'; then
+    die "modulo nvidia nao foi instalado pelo DKMS para ${TARGET_REL}"
+fi
+
+log "Driver NVIDIA proprietario instalado (${DRIVER_PKG}). Reinicie o sistema para carregar os modulos nvidia e usar o Vulkan proprietario."

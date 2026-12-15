@@ -209,6 +209,7 @@ def connect_wifi(ssid: str, password: Optional[str] = None, mock: bool = False) 
 # window shows. Values are the point the bar reaches when that phase starts.
 SETUP_PHASES: Tuple[Tuple[str, int], ...] = (
     ("Verificando requisito de kernel", 10),
+    ("Verificando driver NVIDIA", 20),
     ("Baixando reims-vgpu", 35),
     ("Instalando reims-vgpu", 65),
     ("Sincronizando o apt", 85),
@@ -222,6 +223,38 @@ def progress_for_line(line: str) -> Optional[int]:
         if needle.lower() in line.lower():
             return pct
     return None
+
+
+# Lines printed only when the setup actually installed something that needs a
+# full reboot (a new kernel, or the proprietary NVIDIA driver). The final
+# "stack installed" line is not enough: a re-run with everything already in
+# place must not ask for a reboot.
+_REBOOT_REQUIRED_MARKERS = (
+    "reinicie o sistema para carregar os modulos nvidia",
+    "reinicie para ativá-lo",
+)
+
+
+def line_requires_reboot(line: str) -> bool:
+    """True when a setup log line says a reboot is required to apply changes."""
+    low = line.lower()
+    return any(marker in low for marker in _REBOOT_REQUIRED_MARKERS)
+
+
+def reboot_system(mock: bool = False) -> bool:
+    """Ask the running system to reboot now. Returns False if it could not."""
+    if mock:
+        return True
+    for cmd in (["systemctl", "reboot"], ["loginctl", "reboot"], ["pkexec", "systemctl", "reboot"]):
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            if res.returncode == 0:
+                return True
+        except Exception as e:  # noqa: BLE001 - try the next fallback
+            logger.debug("reboot via %s failed: %s", cmd, e)
+    return False
 
 
 def _privilege_prefix() -> Optional[List[str]]:
@@ -259,6 +292,7 @@ def run_setup(
         for line in (
             "== Reims Desktop: setup do host ==",
             "Verificando requisito de kernel (>= 7.2) para o reims-vgpu ...",
+            "Verificando driver NVIDIA ...",
             "Baixando reims-vgpu (upstream) ...",
             "Instalando reims-vgpu ...",
             "Sincronizando o apt ...",
