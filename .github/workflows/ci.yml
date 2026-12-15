@@ -127,6 +127,15 @@ jobs:
         run: |
           PYTHONPATH=reims-gui/src:reims-web/src python3 -m unittest discover -s reims-web/tests -p "test_*.py" -v
 
+      - name: Run ISO Remaster Tests
+        # Sempre, em toda PR/push — não só quando o filtro de paths detecta
+        # iso-builder/**. Estes testes são baratos (segundos) e são a única
+        # proteção contra regressão no remaster/slim, que só é exercitado de
+        # verdade no build da ISO. Rodar no job exigido pela proteção da main
+        # garante que o check apareça em qualquer PR que toque o diretório.
+        run: |
+          python3 -m unittest discover -s iso-builder/tests -p "test_*.py" -v
+
   packaging:
     name: packaging
     needs: changes

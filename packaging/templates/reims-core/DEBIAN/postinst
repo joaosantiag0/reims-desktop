@@ -96,9 +96,13 @@ if [ -d /usr/share/qemu ] || [ -d /usr/lib/ipxe/qemu ]; then
     fi
 fi
 if command -v systemctl >/dev/null 2>&1; then
-    systemctl enable ssh.socket >/dev/null 2>&1 || true
+    # Ubuntu 24.04 starts SSH by socket activation: with ssh.socket enabled,
+    # systemd owns port 22 and `ssh.service` reports "inactive (dead)" until the
+    # first connection, which reads as "the SSH server is off". This postinst
+    # used to re-enable the socket and undo the ISO/installer setting; now it
+    # enables the daemon and turns socket activation off.
+    systemctl disable ssh.socket >/dev/null 2>&1 || true
     systemctl enable ssh >/dev/null 2>&1 || true
-    systemctl restart ssh.socket >/dev/null 2>&1 || true
     systemctl restart ssh >/dev/null 2>&1 || true
 fi
 if command -v ufw >/dev/null 2>&1; then

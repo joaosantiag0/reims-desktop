@@ -29,6 +29,7 @@ class ReleaseAsset:
     size: int
     download_url: str
     content_type: str = "application/vnd.debian.binary-package"
+    updated_at: str = ""
 
 
 @dataclass
@@ -45,6 +46,69 @@ class ReleaseInfo:
     def deb_assets(self) -> List[ReleaseAsset]:
         """Retorna apenas os assets de pacotes Debian (.deb)."""
         return [a for a in self.assets if a.name.endswith(".deb")]
+
+
+REIMS_PACKAGES = ("reims-core", "reims-gui", "reims-web", "reims-vgpu")
+
+
+@dataclass
+class ComponentUpdate:
+    """Uma versão instalada comparada com a disponível para um pacote."""
+
+    package: str
+    installed: Optional[str]
+    available: Optional[str]
+    needs_update: bool
+    source: str = "apt"
+
+
+def parse_datetime(value: str) -> Optional[float]:
+    """Parse an ISO date from GitHub ("2026-12-15T04:00:00Z") to a timestamp."""
+    if not value:
+        return None
+    try:
+        from datetime import datetime
+
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def compare_debian_versions(remote: str, local: str) -> int:
+    """Compare two Debian-ish versions: -1, 0 or 1 (remote vs local).
+
+    The packages use ``0.1.0+build.<timestamp>+<commit>`` and releases use
+    ``v0.1.3``. ``parse_version`` reads every digit, so it compared the build
+    timestamp against the release patch number and a 2026 build looked newer
+    than ``0.1.3``. Here the base version decides first; build metadata only
+    breaks ties when the base is the same, which is what apt does.
+    """
+
+    def split(value: str) -> tuple[Tuple[int, ...], Tuple[int, ...], bool]:
+        clean = str(value).strip().lstrip("vV")
+        clean = clean.split(":", 1)[-1]
+        base, _, build = clean.partition("+")
+        base_nums = tuple(int(n) for n in re.findall(r"\d+", base))
+        build_nums = tuple(int(n) for n in re.findall(r"\d+", build))
+        return base_nums, build_nums, bool(build)
+
+    def padded(a: Tuple[int, ...], b: Tuple[int, ...]) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
+        width = max(len(a), len(b))
+        return a + (0,) * (width - len(a)), b + (0,) * (width - len(b))
+
+    r_base, r_build, r_has_build = split(remote)
+    l_base, l_build, l_has_build = split(local)
+    r_base, l_base = padded(r_base, l_base)
+    if r_base != l_base:
+        return 1 if r_base > l_base else -1
+    if r_has_build != l_has_build:
+        return 1 if r_has_build else -1
+    if not r_has_build:
+        return 0
+    r_build, l_build = padded(r_build, l_build)
+    if r_build == l_build:
+        return 0
+    return 1 if r_build > l_build else -1
 
 
 class SystemUpdater:
@@ -105,9 +169,124 @@ class SystemUpdater:
     def is_newer(self, remote_ver: str, local_ver: Optional[str] = None) -> bool:
         """Verifica se a versão remota é estritamente maior que a versão local."""
         local = local_ver or self.current_version
-        v_remote = self.parse_version(remote_ver)
-        v_local = self.parse_version(local)
-        return v_remote > v_local
+        return compare_debian_versions(remote_ver, local) > 0
+
+    def installed_packages(self, packages: Tuple[str, ...] = REIMS_PACKAGES) -> Dict[str, str]:
+        """Return {package: installed version} from dpkg; {} where dpkg is absent."""
+        try:
+            res = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Package} ${Version}\n", *packages],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except Exception as e:
+            logger.debug("dpkg-query unavailable: %s", e)
+            return {}
+        result: Dict[str, str] = {}
+        for line in (res.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                result[parts[0]] = parts[1]
+        return result
+
+    def apt_candidates(self, packages: Tuple[str, ...] = REIMS_PACKAGES) -> Dict[str, str]:
+        """Return {package: candidate version} from the local apt lists."""
+        try:
+            res = subprocess.run(
+                ["apt-cache", "policy", *packages],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+        except Exception as e:
+            logger.debug("apt-cache unavailable: %s", e)
+            return {}
+        candidates: Dict[str, str] = {}
+        current = ""
+        for raw in (res.stdout or "").splitlines():
+            if not raw.strip():
+                continue
+            if not raw.startswith((" ", "\t")):
+                name = raw.strip().rstrip(":")
+                if name in packages:
+                    current = name
+                continue
+            m = re.match(r"\s*Candidate:\s*(\S+)", raw)
+            if m and current:
+                candidates[current] = m.group(1)
+        return {p: v for p, v in candidates.items() if v and v != "(none)"}
+
+    @staticmethod
+    def _release_component_versions(release: Optional[ReleaseInfo]) -> Dict[str, str]:
+        """Read package versions from the release asset filenames.
+
+        ``reims-gui_0.1.3_all.deb`` names its version; the upstream vgpu asset
+        is normalized to ``reims-vgpu-amd64.deb`` and has no version in the
+        name, so it is handled by timestamp in ``check_component_updates``.
+        """
+        versions: Dict[str, str] = {}
+        if not release:
+            return versions
+        for asset in release.assets:
+            m = re.match(r"^(reims-(?:core|gui|web|vgpu))_(.+?)_(?:all|amd64|arm64)\.deb$", asset.name)
+            if m:
+                versions[m.group(1)] = m.group(2)
+        return versions
+
+    @staticmethod
+    def _package_installed_at(package: str) -> Optional[float]:
+        """When dpkg unpacked the package; used only for the versionless vgpu asset."""
+        try:
+            return Path(f"/var/lib/dpkg/info/{package}.list").stat().st_mtime
+        except OSError:
+            return None
+
+    def check_component_updates(
+        self,
+        release: Optional[ReleaseInfo] = None,
+    ) -> List[ComponentUpdate]:
+        """Compare installed reims-core/gui/web/vgpu with what is available.
+
+        Two sources: the apt lists (the same channel the machine tracks, so a
+        build published after the installed one is seen) and the GitHub release
+        assets. ``reims-vgpu`` is not in the apt repository (GitHub Pages'
+        100 MB limit); its normalized asset has no version in the name, so a
+        newer upload than the installed package's unpack time is an update.
+        """
+        installed = self.installed_packages()
+        candidates = self.apt_candidates()
+        release_versions = self._release_component_versions(release)
+
+        updates: List[ComponentUpdate] = []
+        for package in REIMS_PACKAGES:
+            current = installed.get(package)
+            available_candidates = [
+                v for v in (candidates.get(package), release_versions.get(package)) if v
+            ]
+            available = None
+            for candidate in available_candidates:
+                if available is None or compare_debian_versions(candidate, available) > 0:
+                    available = candidate
+            source = "apt"
+            if available is None and release and package == "reims-vgpu":
+                vgpu_assets = [a for a in release.assets if a.name == "reims-vgpu-amd64.deb"]
+                released_at = max((parse_datetime(a.updated_at) or 0 for a in vgpu_assets), default=0)
+                installed_at = self._package_installed_at(package)
+                if released_at and installed_at and released_at > installed_at + 60:
+                    available = release.tag_name
+                    source = "release"
+            needs = bool(current and available and compare_debian_versions(available, current) > 0)
+            updates.append(
+                ComponentUpdate(
+                    package=package,
+                    installed=current,
+                    available=available,
+                    needs_update=needs,
+                    source=source if available else "apt",
+                )
+            )
+        return updates
 
     def check_for_updates(self) -> Optional[ReleaseInfo]:
         """Consulta a API do GitHub Releases para verificar se há versão mais recente."""
@@ -169,6 +348,7 @@ class SystemUpdater:
                         size=asset.get("size", 0),
                         download_url=asset.get("browser_download_url", ""),
                         content_type=asset.get("content_type", ""),
+                        updated_at=asset.get("updated_at", ""),
                     )
                 )
 
@@ -262,7 +442,13 @@ class SystemUpdater:
             return True, f"Simulação de instalação bem-sucedida ({file_names})"
 
         file_paths = [str(p.resolve()) for p in deb_files]
-        cmd = ["apt-get", "install", "--reinstall", "-y"] + file_paths
+        # `-o DPkg::Lock::Timeout`: o unattended-upgrades costuma estar rodando
+        # logo depois do login e o apt/dpkg falha na hora com "Could not get
+        # lock /var/lib/dpkg/lock-frontend". Era o "erro ao instalar" da GUI.
+        cmd = [
+            "apt-get", "install", "--reinstall", "-y",
+            "-o", "DPkg::Lock::Timeout=600",
+        ] + file_paths
 
         # Se não for root, invoca via sudo
         if os.geteuid() != 0:
@@ -296,8 +482,8 @@ class SystemUpdater:
             logger.info("[MODO SIMULAÇÃO] Atualizando pacotes do sistema operacional via apt-get...")
             return True, "Simulação de atualização do sistema operacional concluída com sucesso!"
 
-        update_cmd = ["apt-get", "update"]
-        upgrade_cmd = ["apt-get", "dist-upgrade", "-y"]
+        update_cmd = ["apt-get", "update", "-o", "DPkg::Lock::Timeout=600"]
+        upgrade_cmd = ["apt-get", "dist-upgrade", "-y", "-o", "DPkg::Lock::Timeout=600"]
 
         if os.geteuid() != 0:
             update_cmd = ["sudo", "-E"] + update_cmd

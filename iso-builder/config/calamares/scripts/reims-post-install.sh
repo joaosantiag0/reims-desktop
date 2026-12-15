@@ -12,6 +12,34 @@
 # ==============================================================================
 set -euo pipefail
 
+log() { echo "[reims-post-install] $*"; }
+
+# No `systemctl enable` may take the hook down: under `set -e`, a unit missing
+# from the installed system (bluetooth on some bases, sddm absent, ...) aborted
+# the whole script, and SSH — enabled AFTER it — was never enabled. That was
+# the "ssh is not active" report on the installed system.
+enable_unit() {
+    local unit="$1"
+    if ! systemctl enable "$unit" >/dev/null 2>&1; then
+        log "aviso: não foi possível habilitar ${unit}"
+    fi
+}
+
+# --- SSH first: it is how the user gets into the machine ---------------------
+# openssh-server ships in the image; if a build ever comes without it, install
+# it here (offline when the package is cached) without failing the install.
+if ! command -v sshd >/dev/null 2>&1 && ! dpkg -s openssh-server >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server >/dev/null 2>&1 || \
+        log "aviso: openssh-server não pôde ser instalado; o SSH ficará indisponível"
+fi
+ssh-keygen -A 2>/dev/null || true
+# Ubuntu 24.04 ships socket activation: `ssh.service` stays "inactive (dead)"
+# while ssh.socket owns port 22. Disable the socket and enable the daemon so
+# `systemctl status ssh` shows the service active after boot.
+systemctl disable ssh.socket >/dev/null 2>&1 || true
+enable_unit ssh.service
+ufw allow 22/tcp comment 'Reims Desktop SSH' >/dev/null 2>&1 || true
+
 # Garante os grupos e adiciona todos os usuários humanos (UID >= 1000) um
 # grupo por vez: `usermod -aG a,b,c` aborta por inteiro se algum grupo faltar.
 for g in kvm render video; do
@@ -24,13 +52,9 @@ while IFS= read -r u; do
     done
 done < <(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 }' /etc/passwd)
 
-systemctl enable sddm
-systemctl enable NetworkManager
-systemctl enable bluetooth
-ssh-keygen -A 2>/dev/null || true
-systemctl enable ssh.socket 2>/dev/null || true
-systemctl enable ssh 2>/dev/null || true
-ufw allow 22/tcp comment 'Reims Desktop SSH' 2>/dev/null || true
+enable_unit sddm
+enable_unit NetworkManager
+enable_unit bluetooth
 
 # Remove bloatware e programas residuais do Lubuntu
 apt-get purge -y libreoffice-core libreoffice-common vlc vlc-bin vlc-data firefox thunderbird transmission-qt transmission-common 2048-qt gnome-mines aisleriot skanlite kcalc noblenote featherpad* qtpass* redshift* texinfo* info vim* picom* compton* imagemagick* lximage-qt* screengrab* 2>/dev/null || true

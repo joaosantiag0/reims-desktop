@@ -279,6 +279,38 @@ if [[ -d "${ROOTFS}/etc/calamares/branding/lubuntu" ]]; then
     sed -i 's/bootloaderEntryName: .*/bootloaderEntryName: Reims Desktop/' "${ROOTFS}/etc/calamares/branding/lubuntu/branding.desc" || true
 fi
 
+# Modo NÃO ASSISTIDO (só CI/QA). Copia os arquivos e habilita o unit, mas o
+# script só age quando o hypervisor passa `opt/reims/autoinstall=1` por fw_cfg
+# (que só existe em QEMU) e quando as guardas passam: senha obrigatória não
+# padrão, exatamente um disco e disco vazio. Não há gatilho por parâmetro de
+# kernel, então uma máquina real não consegue ativar o modo pelo GRUB.
+echo "==> Instalando o modo não assistido (smoke test de instalação)..."
+AI_DIR="${REPO_ROOT}/iso-builder/live/autoinstall"
+if [[ -d "${AI_DIR}" ]]; then
+    install -d "${ROOTFS}/etc/calamares/auto" "${ROOTFS}/usr/local/sbin"
+    for f in settings-auto.conf partition-auto.conf; do
+        [[ -f "${AI_DIR}/${f}" ]] || { echo "ERRO: ${AI_DIR}/${f} ausente" >&2; exit 1; }
+        install -m 0644 "${AI_DIR}/${f}" "${ROOTFS}/etc/calamares/auto/${f}"
+    done
+    install -m 0755 "${AI_DIR}/reims-autoinstall.sh" "${ROOTFS}/usr/local/sbin/reims-autoinstall"
+    # Avançador do wizard: aperta "Next" por loopback, dentro do guest. O
+    # Calamares 3.3.5 não tem autoProceed, e mandar a tecla do host exigia o
+    # hostfwd do slirp (dependência de rede que falhou na nightly 47928349774).
+    install -m 0755 "${AI_DIR}/reims-vnc-advance" "${ROOTFS}/usr/local/sbin/reims-vnc-advance"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/usr/local/sbin/reims-install-verify"
+    # O autoinstall lê estes dois para copiar no sistema alvo.
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/etc/calamares/auto/reims-install-verify"
+    install -m 0644 "${AI_DIR}/reims-install-verify.service" \
+        "${ROOTFS}/etc/calamares/auto/reims-install-verify.service"
+    install -m 0644 "${AI_DIR}/reims-autoinstall.service" \
+        "${ROOTFS}/etc/systemd/system/reims-autoinstall.service"
+    ln -sf /etc/systemd/system/reims-autoinstall.service \
+        "${ROOTFS}/etc/systemd/system/multi-user.target.wants/reims-autoinstall.service"
+else
+    echo "ERRO: ${AI_DIR} ausente (modo não assistido não injetado)" >&2
+    exit 1
+fi
+
 # Configura atalho do instalador do Reims Desktop (substituindo o lubuntu-calamares.desktop para evitar duplicatas)
 mkdir -p "${ROOTFS}/usr/share/applications"
 cat << 'EOF' > "${ROOTFS}/usr/share/applications/lubuntu-calamares.desktop"
@@ -361,28 +393,47 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
 
     # Atualiza tema lubuntu-logo removendo os 200 frames do logo do Lubuntu e aplicando a identidade do Reims Desktop
     if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo" ]]; then
-        cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu_logo.png"
+        # Logo em tamanho de splash (256x256): o PNG de marca tem 1024x1024 e
+        # aparece maior que a tela.
+        splash_logo="${CUSTOM_DIR}/plymouth/reims-logo-256.png"
+        [[ -f "${splash_logo}" ]] || splash_logo="${CUSTOM_DIR}/reims-logo.png"
+        cp -v "${splash_logo}" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu_logo.png"
         cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/watermark.png"
         if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner" ]]; then
-            cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/watermark.png"
             cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/bgrt-fallback.png"
-            # NUNCA grave o logo (1024x1024, ~1 MB) em cada frame da animação:
-            # são ~460 frames (animation + throbber), o que inflava o initrd para
-            # ~485 MB e travava o boot na splash em VMs com pouca RAM (Hyper-V).
-            # Reaproveita os frames 32x32 (~1 KB) do tema spinner.
-            spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"
+            # O que a splash mostra é o THROBBER do `ImageDir`
+            # (.../lubuntu-logo/spinner/throbber-*.png). Ele estava com os
+            # 32x32 do tema spinner — uma bolinha genérica — então o logo do
+            # Reims não aparecia em lugar nenhum do boot. Aqui ele recebe UM
+            # frame com o logo: a splash mostra a marca, parada.
+            #
+            # Continua valendo a regra do initrd: nunca gravar o logo
+            # 1024x1024 em cada frame (~460 frames = ~485 MB de initrd, boot
+            # travado em VMs com pouca RAM). Um frame 256x256 são ~76 KB.
             spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"
-            if compgen -G "${spinner_src}/animation-*.png" >/dev/null; then
-                rm -f "${spinner_dst}/animation-"*.png "${spinner_dst}/throbber-"*.png
-                cp -f "${spinner_src}/animation-"*.png "${spinner_dst}/"
-                cp -f "${spinner_src}/throbber-"*.png "${spinner_dst}/" 2>/dev/null || true
-            else
-                echo "AVISO: frames pequenos do tema spinner ausentes; mantendo a animação original do Lubuntu." >&2
-            fi
+            rm -f "${spinner_dst}/animation-"*.png "${spinner_dst}/throbber-"*.png
+            # O two-step desenha o THROBBER (throbber-*.png) no centro; o
+            # animation-*.png não aparece no boot. Verificado na VM: com o logo
+            # só no animation a splash ficava só com o fundo; movendo para
+            # throbber-0001.png o logo aparece centralizado.
+            cp -f "${splash_logo}" "${spinner_dst}/throbber-0001.png"
+            cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"
+            # watermark de 1024x1024 no rodapé: sai da tela e duplicaria o logo.
+            rm -f "${spinner_dst}/watermark.png"
+        fi
+
+        # O tema vinha como `two-step` com UseFirmwareBackground=true. Em UEFI
+        # o Plymouth pintava a imagem BGRT do FIRMWARE (a marca do notebook)
+        # como fundo da splash, cobrindo o tema. O `two-step` é o caminho que o
+        # próprio Lubuntu testa, então fica; só o firmware background sai.
+        plymouth_theme="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.plymouth"
+        if [[ -f "${plymouth_theme}" ]]; then
+            sed -i 's/^UseFirmwareBackground=true/UseFirmwareBackground=false/' \
+                "${plymouth_theme}" || true
         fi
 
         # Altera cores de fundo azul do Lubuntu para tema escuro do Reims Desktop (#121418)
-        sed -i 's/0x0078c2/0x121418/g' "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/lubuntu-logo.plymouth" || true
+        sed -i 's/0x0078c2/0x121418/g' "${plymouth_theme}" || true
         if [[ -f "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/bgrt/bgrt.plymouth" ]]; then
             sed -i 's/0x0078c2/0x121418/g' "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/bgrt/bgrt.plymouth" || true
         fi
@@ -539,7 +590,20 @@ command -v update-grub &>/dev/null && update-grub || true
 
 # 7. Configura servidor OpenSSH com suporte a senha e firewall UFW liberado
 echo "==> Configurando servidor SSH e liberação de LAN..."
-apt-get install -y openssh-server ufw 2>/dev/null || true
+# The apt run here has failed in real builds ("You might want to run
+# 'apt --fix-broken install'", HWE headers with no candidate) and, behind
+# `2>/dev/null || true`, the ISO shipped without sshd and nobody noticed.
+# Repair dpkg first, then shout in the log if the package is really missing.
+if ! command -v sshd >/dev/null 2>&1 && ! dpkg -s openssh-server >/dev/null 2>&1; then
+    dpkg --configure -a >/dev/null 2>&1 || true
+    apt-get -f install -y >/dev/null 2>&1 || true
+    apt-get install -y openssh-server >/dev/null 2>&1 || true
+fi
+if ! command -v sshd >/dev/null 2>&1 && ! dpkg -s openssh-server >/dev/null 2>&1; then
+    echo "ERRO: openssh-server não está instalado no rootfs; o ISO sairá sem SSH." >&2
+fi
+# ufw is desired, not required.
+apt-get install -y ufw >/dev/null 2>&1 || true
 mkdir -p /etc/ssh/sshd_config.d
 cat << 'SSHEOF' > /etc/ssh/sshd_config.d/60-reims-ssh.conf
 # Reims Desktop LAN SSH Access
@@ -551,8 +615,14 @@ PubkeyAuthentication yes
 SSHEOF
 
 ssh-keygen -A 2>/dev/null || true
-systemctl enable ssh.socket 2>/dev/null || true
-systemctl enable ssh 2>/dev/null || true
+# Ubuntu 24.04 starts SSH by socket activation (ssh.socket): systemd owns port
+# 22 and `ssh.service` reports "inactive (dead)" until the first connection,
+# which reads as "the SSH server is not up". Turn the socket off and enable the
+# daemon so it really starts at boot.
+systemctl disable ssh.socket 2>/dev/null || true
+if ! systemctl enable ssh 2>/dev/null; then
+    echo "ERRO: não foi possível habilitar ssh.service no rootfs do ISO." >&2
+fi
 if command -v ufw &>/dev/null; then
     ufw allow 22/tcp comment 'Reims Desktop SSH' 2>/dev/null || true
 fi
@@ -598,16 +668,21 @@ if [[ ! -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
                 cp -a "${host_path}" "${ROOTFS}/usr/sbin/${host_bin}"
             done
             echo "    GRUB EFI copiado do host de build"
-        else
-            echo "AVISO: /usr/lib/grub/x86_64-efi ausente no rootfs; o instalador vai exigir rede." >&2
-            echo "       Instale grub-efi-amd64-bin no host de build (o workflow já faz)." >&2
         fi
     fi
 fi
 if [[ -d "${ROOTFS}/usr/lib/grub/x86_64-efi" ]]; then
     echo "    ok: /usr/lib/grub/x86_64-efi presente no rootfs do ISO"
 else
-    echo "AVISO: instalação offline de UEFI vai falhar (módulos do GRUB ausentes)." >&2
+    # Fatal, não aviso: publicar assim é o bug do 0.4.0. Sem os módulos o
+    # grub-install do Calamares falha offline e a instalação só termina com
+    # internet (foi o que quebrou um notebook sem rede). O fail-fast aqui evita
+    # queimar a publicação inteira; o smoke test de instalação pega o caso em
+    # que os módulos existem mas o boot ainda falha.
+    echo "ERRO: /usr/lib/grub/x86_64-efi ausente no rootfs do ISO." >&2
+    echo "      A instalação offline de UEFI vai falhar. Instale" >&2
+    echo "      grub-efi-amd64-bin no host de build (o workflow já faz)." >&2
+    exit 1
 fi
 
 # Restaura resolv.conf original
@@ -636,22 +711,45 @@ if [[ -n "${KERNEL_VER}" && ! -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" && -f "$
     cp -f "${STAGE_DIR}/iso/casper/vmlinuz" "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}"
 fi
 
-# Sincroniza initrd e vmlinuz se um novo kernel/initrd real tiver sido gerado no chroot
-for candidate in "${ROOTFS}/boot/initrd.img-"*; do
-    if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
-        echo "==> Sincronizando novo initrd (${candidate}) com casper/initrd..."
-        cp -v "${candidate}" "${STAGE_DIR}/iso/casper/initrd"
-        break
+# Sincroniza initrd e vmlinuz se um novo kernel/initrd real tiver sido gerado no chroot.
+#
+# O glob é LEXICOGRÁFICO, então com mais de um kernel ele pegava o "primeiro" e
+# não o mais novo: na build de 2026-12-07 o rootfs tinha 7.0.0-44 e 7.3.7-070307,
+# e o casper/vmlinuz publicado saiu como 7.0.0-44 — enquanto o initrd e os
+# módulos eram do 7.3.7 que o reims-install-kernel instalou. Kernel e módulos
+# incompatíveis quebram o casper sem produzir nenhuma mensagem no console.
+# Escolhe explicitamente a maior versão (sort -V), que é a que o chroot acabou
+# de instalar.
+KERNEL_VER="$(ls -1 "${ROOTFS}/lib/modules" 2>/dev/null | sort -V | tail -n 1 || true)"
+if [[ -n "${KERNEL_VER}" \
+      && -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" \
+      && ! -L "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" ]]; then
+    echo "==> Sincronizando vmlinuz-${KERNEL_VER} com casper/vmlinuz..."
+    cp -v "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" "${STAGE_DIR}/iso/casper/vmlinuz"
+    if [[ -f "${ROOTFS}/boot/initrd.img-${KERNEL_VER}" \
+          && ! -L "${ROOTFS}/boot/initrd.img-${KERNEL_VER}" ]]; then
+        echo "==> Sincronizando initrd.img-${KERNEL_VER} com casper/initrd..."
+        cp -v "${ROOTFS}/boot/initrd.img-${KERNEL_VER}" "${STAGE_DIR}/iso/casper/initrd"
     fi
-done
-
-for candidate in "${ROOTFS}/boot/vmlinuz-"*; do
-    if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
-        echo "==> Sincronizando novo vmlinuz (${candidate}) com casper/vmlinuz..."
-        cp -v "${candidate}" "${STAGE_DIR}/iso/casper/vmlinuz"
-        break
-    fi
-done
+else
+    # Fallback: nenhuma versão casada com /lib/modules — mantém o comportamento
+    # antigo, mas avisando, para não publicar um casper silenciosamente errado.
+    echo "AVISO: kernel casado com /lib/modules não encontrado; usando o glob antigo." >&2
+    for candidate in "${ROOTFS}/boot/initrd.img-"*; do
+        if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
+            echo "==> Sincronizando novo initrd (${candidate}) com casper/initrd..."
+            cp -v "${candidate}" "${STAGE_DIR}/iso/casper/initrd"
+            break
+        fi
+    done
+    for candidate in "${ROOTFS}/boot/vmlinuz-"*; do
+        if [[ -f "${candidate}" ]] && [[ ! -L "${candidate}" ]]; then
+            echo "==> Sincronizando novo vmlinuz (${candidate}) com casper/vmlinuz..."
+            cp -v "${candidate}" "${STAGE_DIR}/iso/casper/vmlinuz"
+            break
+        fi
+    done
+fi
 
 # Desmonta chroot de forma limpa
 trap - EXIT INT TERM

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from reims_gui.qt_compat import Qt, QtCore, QtWidgets
 QDialog = QtWidgets.QDialog
@@ -15,7 +15,7 @@ QProgressBar = QtWidgets.QProgressBar
 QTextEdit = QtWidgets.QTextEdit
 QCheckBox = QtWidgets.QCheckBox
 
-from reims_gui.core.updater import ReleaseInfo, SystemUpdater
+from reims_gui.core.updater import ComponentUpdate, ReleaseInfo, SystemUpdater
 from reims_gui.i18n.translator import t
 
 logger = logging.getLogger(__name__)
@@ -29,10 +29,12 @@ class UpdateDialog(QDialog):
         release: ReleaseInfo,
         updater: SystemUpdater,
         parent=None,
+        components: Optional[List[ComponentUpdate]] = None,
     ) -> None:
         super().__init__(parent)
         self.release = release
         self.updater = updater
+        self.components = components or []
         self.setWindowTitle(t("update.dialog.title"))
         self.resize(520, 420)
 
@@ -69,6 +71,25 @@ class UpdateDialog(QDialog):
             "background-color: #0F172A; color: #CBD5E1; border: 1px solid #334155; border-radius: 6px; padding: 8px;"
         )
         layout.addWidget(self.txt_notes)
+
+        if self.components:
+            self.lbl_components = QLabel(
+                t("update.dialog.components_heading")
+                + "\n"
+                + "\n".join(
+                    t(
+                        "update.dialog.components_line",
+                        package=c.package,
+                        installed=c.installed or "—",
+                        available=c.available or "—",
+                    )
+                    for c in self.components
+                    if c.needs_update
+                )
+            )
+            self.lbl_components.setWordWrap(True)
+            self.lbl_components.setStyleSheet("color: #38BDF8; font-size: 12px;")
+            layout.addWidget(self.lbl_components)
 
         # 3. Opções Adicionais
         self.chk_system_update = QCheckBox(t("update.dialog.chk_system_update"))

@@ -599,18 +599,30 @@ def test_elevated_worker_forwards_progress_from_the_worker(
     payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": True})
     events: list[FlashProgress] = []
 
+    def wait_until_published(stage: FlashStage) -> None:
+        """Hold the fake worker at a stage until the parent has relayed it.
+
+        The relay polls every PROGRESS_POLL_SECONDS, so a fixed sleep lets a loaded
+        CI runner skip a stage entirely and fail the assertion for the wrong reason.
+        """
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if any(event.stage is stage for event in list(events)):
+                return
+            time.sleep(0.01)
+
     def fake_run(cmd: list[str], **kwargs: object) -> object:
         progress_arg = Path(cmd[cmd.index("--progress-file") + 1])
         progress_arg.write_text(
             json.dumps({"stage": "unmounting", "bytes_done": 0, "bytes_total": 4}),
             encoding="utf-8",
         )
-        time.sleep(0.3)
+        wait_until_published(FlashStage.UNMOUNTING)
         progress_arg.write_text(
             json.dumps({"stage": "writing", "bytes_done": 2, "bytes_total": 4, "speed_bps": 12.0}),
             encoding="utf-8",
         )
-        time.sleep(0.3)
+        wait_until_published(FlashStage.WRITING)
         progress_arg.write_text(
             json.dumps({"stage": "done", "bytes_done": 4, "bytes_total": 4}),
             encoding="utf-8",
@@ -627,6 +639,38 @@ def test_elevated_worker_forwards_progress_from_the_worker(
     stages = [event.stage for event in events]
     assert FlashStage.WRITING in stages
     assert stages[-1] is FlashStage.DONE
+    assert events[-1].percent == 100
+
+
+def test_elevated_progress_flushes_the_final_stage_of_a_fast_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A worker that exits right after publishing DONE must still relay it.
+
+    The poller can be stopped mid-wait, so the parent flushes the progress file
+    once more after the elevated run returns; otherwise the bar stops below 100%.
+    """
+    iso_path = tmp_path / "a.iso"
+    iso_path.write_bytes(b"1234")
+    payload = json.dumps({"success": True, "bytes_written": 4, "sha256": "abcd", "verified": True})
+    events: list[FlashProgress] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> object:
+        progress_arg = Path(cmd[cmd.index("--progress-file") + 1])
+        progress_arg.write_text(
+            json.dumps({"stage": "done", "bytes_done": 4, "bytes_total": 4}),
+            encoding="utf-8",
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{RESULT_MARKER}{payload}\n", stderr="")
+
+    monkeypatch.setattr("subprocess.run", fake_run)
+
+    res = ImageFlasher(system_name="linux")._run_elevated_worker(
+        iso_path, _drive(), verify=True, progress_cb=events.append
+    )
+
+    assert res.success is True
+    assert [event.stage for event in events] == [FlashStage.DONE]
     assert events[-1].percent == 100
 
 

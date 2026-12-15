@@ -1,6 +1,15 @@
 name: Reims Desktop Release
 
 # Stable releases are cut from main only; nightly builds live in nightly.yml.
+#
+# Before publishing anything, one gate runs:
+#   verify-release-path -> a tag v* must be an ancestor of main AND its commit
+#      must have gone through a recent successful nightly (see
+#      scripts/promotion_gate.py). A tag cut outside development -> nightly ->
+#      main fails the workflow before any artifact is produced.
+#
+# The install smoke test (test-install.yml) no longer gates the release; it is
+# an optional manual workflow now.
 on:
   push:
     tags:
@@ -14,15 +23,14 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
-  build-and-release:
-    name: Build Packages & Publish Release
+  verify-release-path:
+    name: verify-release-path
     # Stable releases only come from main (= production).
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    env:
-      QT_QPA_PLATFORM: offscreen
 
     steps:
       - name: Resolve release tag
@@ -31,6 +39,60 @@ jobs:
           # Em workflow_dispatch, github.ref_name é a branch (main), não a tag:
           # sem isso a entrada tag_name era ignorada e a release saía como
           # "main". Em push de tag, ref_name já é a tag.
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=${{ inputs.tag_name }}" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve the release commit
+        id: commit
+        # GITHUB_SHA num push de tag é o commit apontado pela tag, mas em
+        # workflow_dispatch é o da branch. Resolver explicitamente evita validar
+        # o commit errado (o gate checaria a main em vez da tag).
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse HEAD)"
+          echo "sha=${commit}" >> "$GITHUB_OUTPUT"
+          echo "Release commit: ${commit}"
+
+      - name: Ensure the tag is on main and went through nightly
+        # O gate: a tag só publica se (a) for ancestral da main e (b) o commit
+        # já passou por um nightly recente e bem-sucedido. É a trava
+        # development -> nightly -> main -> tag, checada antes de qualquer
+        # artefato. Mesma checagem existe em build-iso-lubuntu.yml.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/promotion_gate.py release \
+            --tag "${{ steps.ref.outputs.tag }}" \
+            --commit "${{ steps.commit.outputs.sha }}"
+
+  build-and-release:
+    name: Build Packages & Publish Release
+    needs: verify-release-path
+    runs-on: ubuntu-24.04
+    env:
+      QT_QPA_PLATFORM: offscreen
+
+    steps:
+      - name: Resolve release tag
+        id: ref
+        run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else

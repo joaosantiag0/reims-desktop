@@ -163,6 +163,45 @@ class TestKernelWiredIntoFirstbootAndIso(unittest.TestCase):
         # Best-effort: falhar o kernel não pode abortar o setup inteiro.
         self.assertNotRegex(fb, r"\n\s*/usr/bin/reims-install-kernel\s*\n\s*apt-get")
 
+    def test_firstboot_and_kernel_wait_for_the_dpkg_lock(self) -> None:
+        """O primeiro boot real falhou com o lock do dpkg na mão do apt-get.
+
+        O unattended-upgrades estava rodando às 06:29 e o `dpkg -i` morreu com
+        "lock-frontend is held by process 8473 (apt-get)": o usuário viu "erro
+        ao instalar" e ficou sem o stack. O apt sabe esperar; o dpkg precisa de
+        retry.
+        """
+        fb = (REPO_ROOT / "packaging" / "templates" / "reims-core" / "usr" / "bin"
+              / "reims-firstboot-setup").read_text(encoding="utf-8")
+        self.assertIn("DPkg::Lock::Timeout=", fb)
+        # O dpkg puro continua como queda, mas o caminho principal espera.
+        install_line = next(l for l in fb.splitlines() if "apt-get install" in l and "TMP_DEB" in l)
+        self.assertIn("DPkg::Lock::Timeout=", install_line)
+
+        kernel = (REPO_ROOT / "packaging" / "templates" / "reims-core" / "usr" / "bin"
+                  / "reims-install-kernel").read_text(encoding="utf-8")
+        self.assertIn("install_deb_waiting()", kernel)
+        self.assertIn('install_deb_waiting "${WORK_DIR}/${MODULES}"', kernel)
+        self.assertIn('install_deb_waiting "${WORK_DIR}/${IMAGE}"', kernel)
+        self.assertIn("DPkg::Lock::Timeout=", kernel)
+
+    def test_firstboot_only_marks_done_with_the_upstream_ctl(self) -> None:
+        """A flag não pode ser gravada quando o stack real não está instalado.
+
+        O ISO é empacotado com o reims-vgpu simulado (um script bash) e o
+        firstboot baixa o binário Rust. Se o download/`dpkg -i` falhasse, o
+        script antigo marcava /var/lib/reims/firstboot-done do mesmo jeito e a
+        máquina ficava com o fallback para sempre: `reims-ctl` respondia com o
+        nosso programa e nunca baixava a recuperação do macOS.
+        """
+        fb = (REPO_ROOT / "packaging" / "templates" / "reims-core" / "usr" / "bin"
+              / "reims-firstboot-setup").read_text(encoding="utf-8")
+        self.assertIn("upstream_installed()", fb)
+        self.assertIn('grep -q "reims-vgpu"', fb)
+        touch_idx = fb.index('touch "${FLAG_FILE}"')
+        check_idx = fb.index("if ! upstream_installed")
+        self.assertLess(check_idx, touch_idx, "a checagem precisa vir antes do touch")
+
     def test_iso_installs_kernel_before_initramfs(self) -> None:
         remaster = (REPO_ROOT / "iso-builder" / "scripts" / "remaster_iso.sh").read_text(encoding="utf-8")
         self.assertIn("reims-install-kernel", remaster)

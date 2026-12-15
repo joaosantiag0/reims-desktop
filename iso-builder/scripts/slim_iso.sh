@@ -93,6 +93,31 @@ for branding in "${ROOTFS}/etc/calamares/branding/reims" "${ROOTFS}/etc/calamare
     [[ -f "${branding}/show.qml" ]] || cp -f "${BRANDING_DIR}/show.qml" "${branding}/show.qml"
 done
 
+# Modo não assistido (CI/QA): re-garante os arquivos na ISO final. O remaster
+# já os injeta, mas o slim é quem remonta a imagem publicada — repetir aqui
+# custa ~10 KB e elimina a chance de a ISO publicada perder o smoke test.
+echo "==> Garantindo o modo não assistido (smoke test) na ISO final..."
+AI_DIR="${REPO_ROOT}/iso-builder/live/autoinstall"
+if [[ -d "${AI_DIR}" ]]; then
+    install -d "${ROOTFS}/etc/calamares/auto" "${ROOTFS}/usr/local/sbin"
+    for f in settings-auto.conf partition-auto.conf; do
+        [[ -f "${AI_DIR}/${f}" ]] || die "modo não assistido incompleto: ${AI_DIR}/${f} ausente"
+        install -m 0644 "${AI_DIR}/${f}" "${ROOTFS}/etc/calamares/auto/${f}"
+    done
+    install -m 0755 "${AI_DIR}/reims-autoinstall.sh" "${ROOTFS}/usr/local/sbin/reims-autoinstall"
+    install -m 0755 "${AI_DIR}/reims-vnc-advance" "${ROOTFS}/usr/local/sbin/reims-vnc-advance"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/usr/local/sbin/reims-install-verify"
+    install -m 0755 "${AI_DIR}/reims-install-verify" "${ROOTFS}/etc/calamares/auto/reims-install-verify"
+    install -m 0644 "${AI_DIR}/reims-install-verify.service" \
+        "${ROOTFS}/etc/calamares/auto/reims-install-verify.service"
+    install -m 0644 "${AI_DIR}/reims-autoinstall.service" \
+        "${ROOTFS}/etc/systemd/system/reims-autoinstall.service"
+    ln -sf /etc/systemd/system/reims-autoinstall.service \
+        "${ROOTFS}/etc/systemd/system/multi-user.target.wants/reims-autoinstall.service"
+else
+    die "modo não assistido ausente: ${AI_DIR}"
+fi
+
 echo "==> Garantindo o kernel em /boot..."
 KERNEL_VER="$(ls -1 "${ROOTFS}/lib/modules" 2>/dev/null | sort -V | tail -n 1 || true)"
 if [[ -n "${KERNEL_VER}" && ! -f "${ROOTFS}/boot/vmlinuz-${KERNEL_VER}" && -f "${TREE}/casper/vmlinuz" ]]; then
@@ -112,10 +137,29 @@ rm -rf "${ROOTFS}"/var/lib/snapd/snaps/* "${ROOTFS}"/var/lib/snapd/cache/* \
 find "${ROOTFS}/usr/share/locale" -mindepth 1 -maxdepth 1 \
      ! -name 'pt*' ! -name 'en*' ! -name 'es*' -exec rm -rf {} + 2>/dev/null || true
 
-echo "==> GRUB: boot=casper + marcador..."
+echo "==> GRUB: boot=casper, serial e marcador..."
+# A ORDEM importa e já foi corrigida uma vez: o kernel dá /dev/console ao
+# ÚLTIMO `console=`, não ao primeiro. Com `console=tty0 console=ttyS0` o
+# /dev/console virava o serial, e a sessão live normal (getty, mensagens na
+# tela) mudava de canal — justamente o que não pode acontecer. Com o serial
+# PRIMEIRO e `tty0` por ÚLTIMO, /dev/console continua sendo o VGA e o serial
+# recebe uma cópia do log do kernel de qualquer forma (verificado: ~458 linhas
+# de boot chegam ao `-serial file:...`).
+#
+# Nada de `console=ttyS0` aqui: verificado na VM com a ISO real que um console
+# serial na cmdline faz o Plymouth NÃO assumir a tela — o boot mostra o texto do
+# systemd em vez da splash. O harness continua lendo o serial porque o guest
+# escreve direto em /dev/ttyS0 (reims-autoinstall e reims-install-verify).
+SERIAL_CONSOLE="systemd.show_status=0"
 for cfg in "${TREE}/boot/grub/grub.cfg" "${TREE}/boot/grub/loopback.cfg"; do
     [[ -f "${cfg}" ]] || continue
-    sed -i -E 's#(linux[[:space:]]+/casper/vmlinuz)([[:space:]]+)#\1 boot=casper\2#' "${cfg}"
+    # Um token por vez, cada um só se faltar: reaplicar é seguro e nunca duplica.
+    if ! grep -q "boot=casper" "${cfg}"; then
+        sed -i -E 's#(linux[[:space:]]+/casper/vmlinuz)([[:space:]]+)#\1 boot=casper\2#' "${cfg}"
+    fi
+    if ! grep -q "systemd.show_status=0" "${cfg}"; then
+        sed -i -E "s#^(.*linux[[:space:]]+/casper/vmlinuz)#\1 ${SERIAL_CONSOLE}#" "${cfg}"
+    fi
 done
 mkdir -p "${TREE}/.disk"
 printf 'reims-iso:lubuntu-remaster\n' > "${TREE}/.disk/reims-iso.marker"

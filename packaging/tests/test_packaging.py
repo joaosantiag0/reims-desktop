@@ -183,7 +183,18 @@ class TestDebianPackaging(unittest.TestCase):
             with tarfile.open(data_tar, "r:gz") as tar:
                 names = tar.getnames()
                 self.assertTrue(any("usr/bin/reims-desktop-ctl" in n for n in names))
-                self.assertTrue(any("usr/bin/reims-ctl" in n for n in names))
+                # O build --mock vai para o ISO (o stack real vem no primeiro
+                # boot). Ele não pode ocupar o nome `reims-ctl`: o fallback bash
+                # não baixa a recuperação do macOS e o usuário achava que estava
+                # usando o reims-ctl do steelbrain/reims-vgpu.
+                self.assertFalse(
+                    any(n.rstrip("/").endswith("usr/bin/reims-ctl") for n in names),
+                    "o pacote simulado não pode instalar /usr/bin/reims-ctl",
+                )
+                self.assertFalse(
+                    any(n.rstrip("/").endswith("usr/bin/reims-util") for n in names),
+                    "o pacote simulado não pode instalar /usr/bin/reims-util",
+                )
 
     def test_build_version_override(self):
         """REIMS_VERSION deve trocar Version do control e o nome do .deb."""

@@ -45,6 +45,13 @@ env:
 jobs:
   publish:
     name: Sync ISOs and route the domain
+    # O build da ISO também roda em push para `nightly` (para o smoke test
+    # validar o commit da nightly), mas esse build NÃO deve publicar no site: a
+    # página de downloads é produção. Ignoramos explicitamente a nightly em vez
+    # de tentar casar o nome da tag por prefixo (frágil).
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch != 'nightly')
     runs-on: ubuntu-24.04
     steps:
       - name: Validate deploy secrets

@@ -29,6 +29,98 @@ class TestSystemUpdater(unittest.TestCase):
         self.assertFalse(self.updater.is_newer("0.1.0", "0.1.0"))
         self.assertFalse(self.updater.is_newer("0.0.9", "0.1.0"))
 
+    def test_release_version_beats_a_build_stamped_local_version(self):
+        """0.1.0+build.<timestamp> não pode parecer mais novo que a release 0.1.3."""
+        self.assertTrue(
+            self.updater.is_newer("v0.1.3", "0.1.0+build.20261215120000+abcdef123456")
+        )
+        self.assertFalse(
+            self.updater.is_newer(
+                "0.1.0+build.20261206024213+abcdef",
+                "0.1.0+build.20261215120000+123456",
+            )
+        )
+        self.assertTrue(
+            self.updater.is_newer(
+                "0.1.0+build.20261215120000+123456",
+                "0.1.0+build.20261206024213+abcdef",
+            )
+        )
+
+    def _release_with_components(self) -> ReleaseInfo:
+        return ReleaseInfo(
+            tag_name="v0.1.3",
+            version="0.1.3",
+            name="Reims Desktop v0.1.3",
+            body="",
+            published_at="2026-12-15T04:00:00Z",
+            html_url="",
+            assets=[
+                ReleaseAsset("reims-gui_0.1.3_all.deb", 10, "https://example/gui.deb"),
+                ReleaseAsset(
+                    "reims-vgpu-amd64.deb",
+                    20,
+                    "https://example/vgpu.deb",
+                    updated_at="2026-12-15T04:00:00Z",
+                ),
+            ],
+        )
+
+    def test_component_check_flags_the_gui_and_the_upstream_vgpu(self):
+        from unittest import mock
+
+        installed = {
+            "reims-core": "0.1.0+build.20261206024213+abc",
+            "reims-gui": "0.1.0+build.20261206024213+abc",
+            "reims-web": "0.1.0+build.20261206024213+abc",
+            "reims-vgpu": "0.1.0+upstream.96c94aad15d8",
+        }
+        release = self._release_with_components()
+        import reims_gui.core.updater as updater_mod
+        released_at = updater_mod.parse_datetime("2026-12-15T04:00:00Z")
+        with mock.patch.object(self.updater, "installed_packages", return_value=installed), \
+             mock.patch.object(self.updater, "apt_candidates", return_value={}), \
+             mock.patch.object(self.updater, "_package_installed_at", return_value=released_at - 3600):
+            updates = {u.package: u for u in self.updater.check_component_updates(release)}
+
+        self.assertTrue(updates["reims-gui"].needs_update)
+        self.assertEqual(updates["reims-gui"].available, "0.1.3")
+        self.assertTrue(updates["reims-vgpu"].needs_update, "asset mais novo que o pacote instalado")
+        self.assertEqual(updates["reims-vgpu"].source, "release")
+        self.assertFalse(updates["reims-core"].needs_update)
+
+    def test_component_check_uses_the_apt_candidate(self):
+        from unittest import mock
+
+        installed = {"reims-gui": "0.1.0+build.20261206024213+abc"}
+        with mock.patch.object(self.updater, "installed_packages", return_value=installed), \
+             mock.patch.object(
+                 self.updater,
+                 "apt_candidates",
+                 return_value={"reims-gui": "0.1.0+build.20261215120000+def456"},
+             ):
+            updates = {u.package: u for u in self.updater.check_component_updates()}
+        self.assertTrue(updates["reims-gui"].needs_update)
+        self.assertEqual(updates["reims-gui"].source, "apt")
+
+    def test_component_check_reports_nothing_when_vgpu_is_current(self):
+        from unittest import mock
+
+        release = self._release_with_components()
+        installed = {
+            "reims-core": "0.1.3",
+            "reims-gui": "0.1.3",
+            "reims-web": "0.1.3",
+            "reims-vgpu": "0.1.0+upstream.96c94aad15d8",
+        }
+        import reims_gui.core.updater as updater_mod
+        released_at = updater_mod.parse_datetime("2026-12-15T04:00:00Z")
+        with mock.patch.object(self.updater, "installed_packages", return_value=installed), \
+             mock.patch.object(self.updater, "apt_candidates", return_value={}), \
+             mock.patch.object(self.updater, "_package_installed_at", return_value=released_at + 3600):
+            pending = [u for u in self.updater.check_component_updates(release) if u.needs_update]
+        self.assertEqual(pending, [])
+
     def test_mock_check_for_updates(self):
         os.environ["REIMS_MOCK_UPDATER"] = "1"
         os.environ["REIMS_MOCK_TAG"] = "v0.2.0"
@@ -62,6 +154,26 @@ class TestSystemUpdater(unittest.TestCase):
                 self.assertGreater(len(progress_calls), 0)
         finally:
             os.environ.pop("REIMS_MOCK_UPDATER", None)
+
+    def test_install_debs_waits_for_the_dpkg_lock(self):
+        """Um upgrade/instalação não pode morrer com o unattended-upgrades ativo.
+
+        Isso aconteceu no primeiro boot real: `dpkg -i`/`apt` responderam
+        "Could not get lock /var/lib/dpkg/lock-frontend" e a instalação falhou.
+        """
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_deb = Path(tmpdir) / "reims-core_0.2.0_all.deb"
+            fake_deb.write_bytes(b"TEST")
+            with mock.patch("reims_gui.core.updater.subprocess.run") as run, \
+                 mock.patch("reims_gui.core.updater.os.geteuid", return_value=0):
+                run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+                ok, _msg = self.updater.install_debs([fake_deb])
+            self.assertTrue(ok)
+            cmd = run.call_args.args[0]
+            self.assertIn("-o", cmd)
+            self.assertIn("DPkg::Lock::Timeout=600", cmd)
 
     def test_mock_install_debs(self):
         os.environ["REIMS_MOCK_UPDATER"] = "1"
@@ -191,14 +303,22 @@ class TestSystemUpdater(unittest.TestCase):
             # Simula clique no botão de atualizar
             dlg._handle_update()
             status_text = dlg.lbl_status.text() if callable(getattr(dlg.lbl_status, "text", None)) else dlg.lbl_status.text
-            self.assertIn("sucesso", str(status_text).lower())
+            # A mensagem é traduzida: o idioma ativo depende do ambiente (o
+            # teste roda em en_US numa máquina sem LANG pt_BR).
+            self.assertTrue(
+                any(word in str(status_text).lower() for word in ("sucesso", "success")),
+                f"status inesperado: {status_text!r}",
+            )
 
             # Testa com checkbox de atualização do sistema marcado
             if hasattr(dlg.chk_system_update, "setChecked"):
                 dlg.chk_system_update.setChecked(True)
             dlg._handle_update()
             status_text2 = dlg.lbl_status.text() if callable(getattr(dlg.lbl_status, "text", None)) else dlg.lbl_status.text
-            self.assertIn("sucesso", str(status_text2).lower())
+            self.assertTrue(
+                any(word in str(status_text2).lower() for word in ("sucesso", "success")),
+                f"status inesperado: {status_text2!r}",
+            )
             if hasattr(dlg, "close"):
                 dlg.close()
         finally:

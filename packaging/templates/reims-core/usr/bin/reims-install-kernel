@@ -33,6 +33,31 @@ RUN_PARTS_REAL="/usr/bin/run-parts.reims-real"
 log()  { echo "[reims-kernel] $*"; }
 die()  { echo "[reims-kernel] ERRO: $*" >&2; exit 1; }
 
+# `dpkg -i` não espera pelo lock: com o unattended-upgrades rodando ele aborta
+# com "lock-frontend is held by process N (apt-get)" e o primeiro boot fica sem
+# kernel. Aqui o retry só acontece quando a mensagem é de lock, então um .deb
+# realmente quebrado ainda falha na hora.
+install_deb_waiting() {
+    local deb="$1" attempt=0 out
+    while :; do
+        if out="$(dpkg -i "${deb}" 2>&1)"; then
+            printf '%s\n' "${out}"
+            return 0
+        fi
+        printf '%s\n' "${out}"
+        if printf '%s' "${out}" | grep -qi "locked by another process\|lock-frontend\|Could not get lock"; then
+            if (( attempt >= 30 )); then
+                return 1
+            fi
+            attempt=$((attempt + 1))
+            log "dpkg travado por outro processo; aguardando 10s (${attempt}/30)"
+            sleep 10
+            continue
+        fi
+        return 1
+    done
+}
+
 kernel_ok() {
     # Aceita "7.3.7-070307-generic" ou "7.3.7".
     local rel="${1%%-*}"
@@ -67,8 +92,8 @@ if command -v apt-cache >/dev/null 2>&1; then
         | awk '{print $1}' | sed 's/^linux-image-//' | sort -V | tail -n 1 || true)"
     if [[ -n "${APT_BEST}" ]] && kernel_ok "${APT_BEST}"; then
         log "o apt já oferece ${APT_BEST} (>= ${MIN_MAJOR}.${MIN_MINOR}); usando o pacote assinado."
-        apt-get install -y "linux-image-${APT_BEST}" "linux-modules-${APT_BEST}" "linux-modules-extra-${APT_BEST}" \
-            || apt-get install -y "linux-image-${APT_BEST}" "linux-modules-${APT_BEST}"
+         apt-get install -y -o "DPkg::Lock::Timeout=600" "linux-image-${APT_BEST}" "linux-modules-${APT_BEST}" "linux-modules-extra-${APT_BEST}" \
+            || apt-get install -y -o "DPkg::Lock::Timeout=600" "linux-image-${APT_BEST}" "linux-modules-${APT_BEST}"
         update-initramfs -u -k "${APT_BEST}" 2>/dev/null || true
         command -v update-grub >/dev/null 2>&1 && update-grub || true
         log "kernel ${APT_BEST} instalado via apt."
@@ -184,9 +209,9 @@ WRAPPER
 fi
 
 log "instalando modules"
-dpkg -i "${WORK_DIR}/${MODULES}"
+install_deb_waiting "${WORK_DIR}/${MODULES}"
 log "instalando image"
-dpkg -i "${WORK_DIR}/${IMAGE}"
+install_deb_waiting "${WORK_DIR}/${IMAGE}"
 
 # --- Workaround 2: headers exigem libssl4 (ausente no 24.04) ----------------
 # Headers não são necessários para rodar o kernel nem o reims-vgpu. Instalá-los

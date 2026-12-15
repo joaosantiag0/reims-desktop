@@ -177,9 +177,31 @@ class SettingsDialog(QtWidgets.QDialog):
     def _handle_check_updates(self) -> None:
         logger.info("Verificando atualizações no GitHub...")
         release = self.updater.check_for_updates()
+        components = self.updater.check_component_updates(release)
+        pending = [c for c in components if c.needs_update]
         if release:
-            dlg = UpdateDialog(release=release, updater=self.updater, parent=self)
+            dlg = UpdateDialog(
+                release=release,
+                updater=self.updater,
+                parent=self,
+                components=pending,
+            )
             dlg.exec()
+        elif pending:
+            lines = "\n".join(
+                t(
+                    "update.dialog.components_line",
+                    package=c.package,
+                    installed=c.installed or "—",
+                    available=c.available or "—",
+                )
+                for c in pending
+            )
+            QtWidgets.QMessageBox.information(
+                self,
+                t("update.dialog.components_title"),
+                t("update.dialog.components_available", items=lines),
+            )
         else:
             QtWidgets.QMessageBox.information(
                 self,

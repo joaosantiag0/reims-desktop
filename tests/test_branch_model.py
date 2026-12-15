@@ -67,6 +67,64 @@ class TestBranchTriggers(unittest.TestCase):
         self.assertEqual(set(_triggers(doc)["push"]["branches"]), {"main", "nightly"})
 
 
+class TestNightlyRunsOnSchedule(unittest.TestCase):
+    """The nightly cron fires from `main`, not from `nightly`.
+
+    `schedule` always uses the repository's default branch as the event ref, and
+    the default is `main`. Gating on `github.ref == 'refs/heads/nightly'` made
+    every scheduled run end as "skipped" (run 47855359327), so the daily nightly
+    simply did not exist — only the push to `nightly` ran.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = _workflow("nightly.yml")
+        cls.job = cls.doc["jobs"]["nightly"]
+        cls.nightly_text = (WORKFLOWS / "nightly.yml").read_text(encoding="utf-8")
+
+    def test_schedule_trigger_still_exists(self):
+        self.assertIn("schedule", _triggers(self.doc))
+
+    def test_job_gate_admits_the_schedule_event(self):
+        condition = self.job["if"]
+        self.assertIn("github.event_name == 'schedule'", condition)
+        # A push from `nightly` is still accepted.
+        self.assertIn("github.ref == 'refs/heads/nightly'", condition)
+
+    def test_work_is_checked_out_from_nightly_not_the_event_ref(self):
+        checkout = next(
+            step for step in self.job["steps"]
+            if str(step.get("uses", "")).startswith("actions/checkout")
+        )
+        self.assertEqual(checkout["with"]["ref"], "nightly")
+
+    def test_release_tag_targets_the_checked_out_commit(self):
+        """On `schedule`, github.sha/github.ref_name belong to main.
+
+        The `nightly-build` tag and the pre-release body must point at the HEAD
+        the checkout brought (the nightly), otherwise the nightly Release would
+        publish main's packages.
+        """
+        resolve = next(
+            step for step in self.job["steps"] if step.get("id") == "target"
+        )
+        self.assertIn("git rev-parse HEAD", resolve["run"])
+
+        tag_step = next(
+            step for step in self.job["steps"]
+            if "refs/tags/nightly-build" in str(step.get("run", ""))
+        )
+        self.assertIn("${{ steps.target.outputs.sha }}", tag_step["run"])
+        self.assertNotIn("$GITHUB_SHA", tag_step["run"])
+
+        release = next(
+            step for step in self.job["steps"]
+            if "action-gh-release" in str(step.get("uses", ""))
+        )
+        self.assertIn("${{ steps.target.outputs.sha }}", release["with"]["body"])
+        self.assertNotIn("${{ github.sha }}", release["with"]["body"])
+
+
 class TestNightlyChannelIsolation(unittest.TestCase):
     """Nightly must publish under /nightly, never over the stable root."""
 
@@ -145,12 +203,34 @@ class TestNightlyChannelIsolation(unittest.TestCase):
 
 class TestStableReleaseGuard(unittest.TestCase):
 
-    def test_release_only_from_main_or_tags(self):
-        doc = _workflow("release.yml")
-        condition = doc["jobs"]["build-and-release"]["if"]
+    @classmethod
+    def setUpClass(cls):
+        cls.doc = _workflow("release.yml")
+        cls.release_text = (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+
+    def test_release_is_gated_on_main_or_tags(self):
+        """A release só existe para main/tags; a checagem fica no job de gate.
+
+        O `if` saiu do job de build: o primeiro job agora é o gate de caminho
+        (verify-release-path), que carrega a condição. O contrato continua o
+        mesmo — nightly nunca publica estável.
+        """
+        condition = self.doc["jobs"]["verify-release-path"]["if"]
         self.assertIn("refs/heads/main", condition)
         self.assertIn("refs/tags/v", condition)
         self.assertNotIn("nightly", condition)
+
+    def test_build_job_depends_on_the_path_gate(self):
+        self.assertEqual(
+            self.doc["jobs"]["build-and-release"]["needs"], "verify-release-path"
+        )
+
+    def test_release_rejects_tags_outside_the_promotion_path(self):
+        """development -> nightly -> main -> tag, checado antes de artefatos."""
+        gate_job = self.doc["jobs"]["verify-release-path"]
+        runs = "\n".join(step.get("run", "") for step in gate_job["steps"])
+        self.assertIn("promotion_gate.py release", runs)
+        self.assertNotIn("smoke_validated_on_nightly", runs)
 
     def test_release_workflow_has_no_branch_push_trigger(self):
         push = _triggers(_workflow("release.yml")).get("push") or {}
@@ -169,8 +249,12 @@ class TestReadmeMatchesBranchModel(unittest.TestCase):
         self.assertIn("**`main`**", self.text)
         self.assertIn("**`nightly`**", self.text)
 
-    def test_readme_says_master_and_development_retired(self):
-        self.assertIn("`master` and `development` were retired", self.text)
+    def test_readme_says_master_retired_and_development_is_staging(self):
+        # `development` NÃO está aposentado: é o estágio de integração do fluxo
+        # feature/* -> development -> nightly -> main. Só `master` foi retirado.
+        self.assertIn("`master` is retired", self.text)
+        self.assertIn("`development` is a staging branch", self.text)
+        self.assertNotIn("`master` and `development` were retired", self.text)
 
     def test_readme_no_longer_tells_users_to_use_development(self):
         self.assertNotIn("--branch development", self.text)

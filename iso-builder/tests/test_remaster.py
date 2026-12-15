@@ -155,13 +155,70 @@ class TestIsoRemastering(unittest.TestCase):
 
         Fazer isso gravava ~460 PNGs de ~1 MB no initrd (~485 MB no total), o
         que estoura a RAM de VMs simples e trava o boot na splash (visto no
-        Hyper-V). Os frames devem vir do tema spinner, que tem 32x32 (~1 KB).
+        Hyper-V). A splash usa UM frame de 256x256 (~76 KB).
         """
         content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
-        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${anim}"', content)
-        self.assertNotIn('cp -f "${CUSTOM_DIR}/reims-logo.png" "${throb}"', content)
-        self.assertIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
-        self.assertIn('spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"', content)
+        self.assertIn('rm -f "${spinner_dst}/animation-"*.png', content)
+        self.assertIn('cp -f "${splash_logo}" "${spinner_dst}/throbber-0001.png"', content)
+        self.assertIn("reims-logo-256.png", content)
+
+    def test_plymouth_does_not_use_the_firmware_logo(self):
+        """O splash não pode mostrar o logo do firmware no lugar do Reims.
+
+        O tema vinha como `two-step` + `UseFirmwareBackground=true`: em UEFI o
+        Plymouth pintava a imagem BGRT do firmware (a marca do notebook) como
+        fundo da splash. O módulo segue `two-step` (o caminho que o Lubuntu
+        testa); o firmware background é que sai.
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("s/^UseFirmwareBackground=true/UseFirmwareBackground=false/", content)
+
+    def test_plymouth_shows_the_logo_frame(self):
+        """O que a splash desenha é o frame do ImageDir, não o watermark.
+
+        Com os 32x32 do tema spinner o boot mostrava uma bolinha genérica e o
+        logo não aparecia em lugar nenhum. O frame central tem de ser o logo.
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn('cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"', content)
+        self.assertNotIn('spinner_src="${ROOTFS}/usr/share/plymouth/themes/spinner"', content)
+
+    def test_boot_does_not_dump_systemd_status_on_the_console(self):
+        """`systemd.show_status=1` imprimia os serviços na tela do usuário.
+
+        O `console=ttyS0` que o CI usa fazia o systemd despejar a lista de
+        serviços no console gráfico a cada boot e desligamento, escondendo a
+        splash. O serial continua ligado; o status verboso, não.
+        """
+        slim = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("systemd.show_status=0", slim)
+        # A linha que injeta tokens no GRUB não pode carregar console=ttyS0
+        # (comentários podem citar por quê).
+        line = next(
+            ln for ln in slim.splitlines() if ln.startswith("SERIAL_CONSOLE=")
+        )
+        self.assertNotIn("console=", line)
+
+        autoinstall = (
+            self.repo_root / "iso-builder" / "live" / "autoinstall" / "reims-autoinstall.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("systemd.show_status=0", autoinstall)
+        # O valor que vai para o cmdline, não a menção em comentário.
+        self.assertNotIn('systemd.show_status=1"', autoinstall)
+
+    def test_plymouth_logo_is_sized_for_the_splash(self):
+        """O logo do splash não pode ser o PNG de marca 1024x1024.
+
+        O módulo `script` desenha a imagem em tamanho natural; 1024x1024 fica
+        maior que a tela. O remaster deve preferir a versão 256x256.
+        """
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("plymouth/reims-logo-256.png", content)
+        asset = (
+            self.repo_root / "iso-builder" / "customization" / "plymouth"
+            / "reims-logo-256.png"
+        )
+        self.assertTrue(asset.is_file(), f"asset ausente: {asset}")
 
     def test_slim_iso_rejects_oversized_initrd(self):
         """O slim deve falhar antes de publicar um ISO com initrd gigante."""
@@ -321,6 +378,67 @@ class TestIsoRemastering(unittest.TestCase):
         script = self.scripts_dir / "remaster_iso.sh"
         res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
+
+    # --- SSH must come up active ---------------------------------------------
+    #
+    # Symptom: on the installed system `systemctl status ssh` said inactive
+    # (dead). Ubuntu 24.04 starts SSH by socket activation (ssh.socket), so the
+    # daemon stays down until the first connection; and in the post-install hook
+    # an unguarded `systemctl enable` aborted the script before reaching SSH.
+    # These rules lock both fixes in.
+
+    def test_remaster_enables_ssh_daemon_and_disables_socket_activation(self):
+        content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
+        self.assertIn("systemctl disable ssh.socket", content)
+        self.assertIn("systemctl enable ssh", content)
+        self.assertNotIn("systemctl enable ssh.socket", content)
+        # A build without sshd must show up in the log, not vanish in `|| true`.
+        self.assertIn("openssh-server não está instalado", content)
+        self.assertIn("dpkg --configure -a", content)
+
+    def test_post_install_enables_ssh_through_a_guarded_helper(self):
+        hook = (
+            self.repo_root
+            / "iso-builder"
+            / "config"
+            / "calamares"
+            / "scripts"
+            / "reims-post-install.sh"
+        )
+        content = hook.read_text(encoding="utf-8")
+        self.assertIn("enable_unit()", content)
+        self.assertIn("enable_unit ssh.service", content)
+        self.assertIn("systemctl disable ssh.socket", content)
+        # No loose `systemctl enable`: a missing unit used to abort the whole
+        # hook (set -e) before SSH was enabled.
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("systemctl enable"):
+                self.fail(f"an enable must not abort the hook: {stripped}")
+        # SSH is the first service the hook enables.
+        self.assertLess(
+            content.index("enable_unit ssh.service"),
+            content.index("enable_unit sddm"),
+            "SSH must be enabled before any optional unit",
+        )
+
+    def test_core_postinst_does_not_reenable_ssh_socket(self):
+        postinst = (
+            self.repo_root
+            / "packaging"
+            / "templates"
+            / "reims-core"
+            / "DEBIAN"
+            / "postinst"
+        )
+        content = postinst.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "systemctl enable ssh.socket",
+            content,
+            "the postinst re-enabled the socket and left ssh.service inactive",
+        )
+        self.assertIn("systemctl disable ssh.socket", content)
+        self.assertIn("systemctl enable ssh", content)
 
 
 

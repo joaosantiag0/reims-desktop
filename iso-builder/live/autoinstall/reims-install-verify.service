@@ -1,0 +1,23 @@
+[Unit]
+Description=Reims Desktop installed-system verification (CI/QA only)
+Documentation=https://github.com/joaosantiag0/reims-desktop/blob/main/CONTRIBUTING.md
+# Escrito no sistema alvo apenas pelo modo não assistido. Roda uma vez no
+# primeiro boot do disco instalado e desliga a VM.
+#
+# `Before=multi-user.target` + `WantedBy=multi-user.target` é o padrão correto
+# (roda antes de o target ser alcançado). NÃO usar `After=multi-user.target`
+# junto disso: seria um ciclo de ordenação.
+ConditionKernelCommandLine=reims.verify=1
+After=local-fs.target
+Before=multi-user.target
+FailureAction=poweroff-force
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/reims-install-verify
+StandardOutput=journal+console
+StandardError=journal+console
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target
