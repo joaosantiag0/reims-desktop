@@ -51,7 +51,7 @@ class TestIsoSiteDeploy(unittest.TestCase):
             "MAX_ISO_BYTES",
             "steps.gh_limit.outputs.fits",
             "reims-desktop.stageapps.com.br",
-            "TS_OAUTH_CLIENT_ID",
+            "TS_AUTHKEY",
             "tailscale/github-action",
             "prod-deploy",
         ):
