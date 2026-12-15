@@ -147,6 +147,33 @@ class TestProgressMapping(unittest.TestCase):
             self.assertIn(needle, script, f"o script não imprime mais '{needle}'")
 
 
+class TestRebootDetection(unittest.TestCase):
+    def test_nvidia_install_line_requires_reboot(self):
+        line = "[reims-nvidia] Driver NVIDIA proprietario instalado. Reinicie o sistema para carregar os modulos nvidia e usar o Vulkan proprietario."
+        self.assertTrue(setup_assistant.line_requires_reboot(line))
+
+    def test_new_kernel_line_requires_reboot(self):
+        line = "[reims-kernel] kernel 7.3.7-070307-generic instalado; reinicie para ativá-lo."
+        self.assertTrue(setup_assistant.line_requires_reboot(line))
+
+    def test_noop_and_success_lines_do_not_require_reboot(self):
+        for line in (
+            "[reims-nvidia] Driver NVIDIA proprietario ja instalado; nada a fazer.",
+            "[reims-nvidia] Nenhuma GPU NVIDIA encontrada; driver proprietario nao e necessario.",
+            "[reims-firstboot] Stack upstream instalado com sucesso. Reinicie a sessão para a GUI usar o reims-ctl upstream.",
+            "linha qualquer",
+        ):
+            with self.subTest(line=line):
+                self.assertFalse(setup_assistant.line_requires_reboot(line))
+
+    def test_reboot_system_mock_and_command_fallback(self):
+        self.assertTrue(setup_assistant.reboot_system(mock=True))
+        with mock.patch.object(setup_assistant.shutil, "which", return_value="/usr/bin/systemctl"), \
+             mock.patch.object(setup_assistant.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.assertTrue(setup_assistant.reboot_system())
+        run.assert_called_once_with(["systemctl", "reboot"], capture_output=True, text=True, timeout=15)
+
+
 class TestConnectAndSetup(unittest.TestCase):
     def test_connect_wifi_without_ssid_fails_fast(self):
         self.assertFalse(setup_assistant.connect_wifi("")[0])
@@ -168,7 +195,7 @@ class TestConnectAndSetup(unittest.TestCase):
             on_progress=seen.append, on_log=logs.append, mock=True
         )
         self.assertTrue(result.ok)
-        self.assertEqual(seen, [10, 35, 65, 85, 100])
+        self.assertEqual(seen, [10, 20, 35, 65, 85, 100])
         self.assertTrue(any("Baixando" in line for line in logs))
 
     def test_run_setup_without_the_script_reports_no_script(self):
