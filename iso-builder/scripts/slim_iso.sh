@@ -146,17 +146,18 @@ echo "==> GRUB: boot=casper, serial e marcador..."
 # recebe uma cópia do log do kernel de qualquer forma (verificado: ~458 linhas
 # de boot chegam ao `-serial file:...`).
 #
-# O serial é o único canal que o harness de CI enxerga: com ele, um panic ou
-# uma falha do casper antes do userspace aparece no log de CI em vez de deixar
-# só a saída do OVMF — exatamente o que cegou a segunda build nightly.
-SERIAL_CONSOLE="console=ttyS0,115200 console=tty0 systemd.show_status=0"
+# Nada de `console=ttyS0` aqui: verificado na VM com a ISO real que um console
+# serial na cmdline faz o Plymouth NÃO assumir a tela — o boot mostra o texto do
+# systemd em vez da splash. O harness continua lendo o serial porque o guest
+# escreve direto em /dev/ttyS0 (reims-autoinstall e reims-install-verify).
+SERIAL_CONSOLE="systemd.show_status=0"
 for cfg in "${TREE}/boot/grub/grub.cfg" "${TREE}/boot/grub/loopback.cfg"; do
     [[ -f "${cfg}" ]] || continue
     # Um token por vez, cada um só se faltar: reaplicar é seguro e nunca duplica.
     if ! grep -q "boot=casper" "${cfg}"; then
         sed -i -E 's#(linux[[:space:]]+/casper/vmlinuz)([[:space:]]+)#\1 boot=casper\2#' "${cfg}"
     fi
-    if ! grep -q "console=ttyS0" "${cfg}"; then
+    if ! grep -q "systemd.show_status=0" "${cfg}"; then
         sed -i -E "s#^(.*linux[[:space:]]+/casper/vmlinuz)#\1 ${SERIAL_CONSOLE}#" "${cfg}"
     fi
 done
