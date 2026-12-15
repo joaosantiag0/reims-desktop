@@ -19,7 +19,14 @@ set -uo pipefail
 CONSOLE="/dev/console"
 FAILED=0
 
-say() { printf '%s\n' "$*" | tee -a "${CONSOLE}" 2>/dev/null || printf '%s\n' "$*"; }
+say() {
+    printf '%s\n' "$*" | tee -a "${CONSOLE}" 2>/dev/null || printf '%s\n' "$*"
+    # O GRUB de produção não leva `console=ttyS0` (quebra a splash); o harness
+    # lê o serial, então o relatório vai direto para o ttyS0.
+    if [[ -w /dev/ttyS0 ]]; then
+        printf '%s\n' "$*" >> /dev/ttyS0 2>/dev/null || true
+    fi
+}
 ok()   { say "REIMS-VERIFY OK   $*"; }
 bad()  { say "REIMS-VERIFY FAIL $*"; FAILED=$((FAILED + 1)); }
 info() { say "REIMS-VERIFY INFO $*"; }

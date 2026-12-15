@@ -402,7 +402,7 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
         if [[ -d "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner" ]]; then
             cp -v "${CUSTOM_DIR}/reims-logo.png" "${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner/bgrt-fallback.png"
             # O que a splash mostra é o THROBBER do `ImageDir`
-            # (.../lubuntu-logo/spinner/animation-*.png). Ele estava com os
+            # (.../lubuntu-logo/spinner/throbber-*.png). Ele estava com os
             # 32x32 do tema spinner — uma bolinha genérica — então o logo do
             # Reims não aparecia em lugar nenhum do boot. Aqui ele recebe UM
             # frame com o logo: a splash mostra a marca, parada.
@@ -412,6 +412,11 @@ if [[ -f "${CUSTOM_DIR}/reims-logo.png" ]]; then
             # travado em VMs com pouca RAM). Um frame 256x256 são ~76 KB.
             spinner_dst="${ROOTFS}/usr/share/plymouth/themes/lubuntu-logo/spinner"
             rm -f "${spinner_dst}/animation-"*.png "${spinner_dst}/throbber-"*.png
+            # O two-step desenha o THROBBER (throbber-*.png) no centro; o
+            # animation-*.png não aparece no boot. Verificado na VM: com o logo
+            # só no animation a splash ficava só com o fundo; movendo para
+            # throbber-0001.png o logo aparece centralizado.
+            cp -f "${splash_logo}" "${spinner_dst}/throbber-0001.png"
             cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"
             # watermark de 1024x1024 no rodapé: sai da tela e duplicaria o logo.
             rm -f "${spinner_dst}/watermark.png"
