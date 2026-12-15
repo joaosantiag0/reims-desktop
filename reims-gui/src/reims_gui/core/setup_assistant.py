@@ -71,8 +71,11 @@ def upstream_installed(ctl_path: str = UPSTREAM_CTL) -> bool:
     """True when ``ctl_path`` is the Rust reims-ctl, not our bash fallback."""
     if not (os.path.isfile(ctl_path) and os.access(ctl_path, os.X_OK)):
         return False
-    if os.path.islink(ctl_path) and os.path.basename(os.readlink(ctl_path)).startswith("reims-desktop-"):
-        return False
+    # The real upstream package ships this exact layout:
+    #   /usr/bin/reims-ctl -> reims-desktop-ctl   (ELF Rust binary)
+    # so a symlink named ``reims-desktop-*`` is NOT evidence of the fallback.
+    # The bash fallback has the same target name; it is rejected below because
+    # it is a script (not ELF) and its --help does not name reims-vgpu.
     try:
         with open(ctl_path, "rb") as fh:
             is_elf = fh.read(4) == b"\x7fELF"

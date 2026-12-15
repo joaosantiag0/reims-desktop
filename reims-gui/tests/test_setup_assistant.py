@@ -81,6 +81,25 @@ class TestUpstreamDetection(unittest.TestCase):
             link.symlink_to("reims-desktop-ctl")
             self.assertFalse(setup_assistant.upstream_installed(str(link)))
 
+    def test_symlink_to_the_real_upstream_binary_is_upstream(self):
+        """O pacote upstream de verdade é /usr/bin/reims-ctl -> reims-desktop-ctl.
+
+        Essa é a mesma estrutura que o fallback bash usa, então o nome do alvo
+        não pode decidir: o teste tem que olhar o conteúdo (ELF + help).
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "reims-desktop-ctl"
+            target.write_bytes(b"\x7fELFrest")
+            target.chmod(0o755)
+            link = Path(tmp) / "reims-ctl"
+            link.symlink_to("reims-desktop-ctl")
+            with mock.patch.object(
+                setup_assistant,
+                "_run",
+                return_value=(0, "Create, boot and manage macOS VMs on QEMU with reims-vgpu."),
+            ):
+                self.assertTrue(setup_assistant.upstream_installed(str(link)))
+
     def test_a_script_is_not_upstream(self):
         """O fallback bash não é ELF, mesmo que responda ao --help."""
         with tempfile.TemporaryDirectory() as tmp:

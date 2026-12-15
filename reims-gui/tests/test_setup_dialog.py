@@ -69,6 +69,46 @@ class TestSetupDialog(unittest.TestCase):
         dialog.start_install()
         self.assertIsNotNone(dialog._setup_worker)
 
+    def test_password_visibility_toggle(self):
+        dialog = SetupDialog(mock=True)
+        dialog._on_wifi_scanned(
+            [WifiNetwork(ssid="Casa", signal=80, security="WPA2")]
+        )
+        dialog._on_network_selected(0)
+        self.assertTrue(dialog.btn_toggle_password.isEnabled())
+        dialog.btn_toggle_password.setChecked(True)
+        self.assertEqual(dialog.txt_password.echoMode(), dialog.txt_password.EchoMode.Normal)
+        dialog.btn_toggle_password.setChecked(False)
+        self.assertFalse(dialog.btn_toggle_password.isChecked())
+        self.assertEqual(dialog.txt_password.echoMode(), dialog.txt_password.EchoMode.Password)
+
+    def test_connecting_starts_the_download_automatically(self):
+        dialog = SetupDialog(mock=True)
+        with mock.patch.object(dialog, "start_install") as start:
+            dialog._on_wifi_connected(True, "Casa", "ok")
+        start.assert_called_once_with()
+
+    def test_success_emits_install_finished_so_the_app_refreshes_its_backend(self):
+        dialog = SetupDialog(mock=True)
+        seen = []
+        dialog.install_finished.connect(lambda ok: seen.append(ok))
+        dialog._on_finished(True, "")
+        self.assertEqual(seen, [True])
+
+    def test_closing_before_installing_asks_for_confirmation(self):
+        from reims_gui.qt_compat import QtWidgets
+
+        dialog = SetupDialog(mock=True)
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as question:
+            question.return_value = QtWidgets.QMessageBox.StandardButton.No
+            dialog.reject()
+        question.assert_called_once()
+
+        dialog._installed = True
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as question:
+            dialog.reject()
+        question.assert_not_called()
+
 
 class TestMainWindowBanner(unittest.TestCase):
     def setUp(self):
@@ -96,6 +136,21 @@ class TestMainWindowBanner(unittest.TestCase):
              mock.patch.object(window.setup_bar, "update_state") as update:
             window._setup_checked_at = None
             window._check_setup_state(force=True)
+        update.assert_called_once_with(False)
+
+    def test_install_finished_hides_the_banner_without_reopening_the_app(self):
+        from reims_gui.ui.main_window import MainWindow
+
+        client = ReimsCtlClient(mock=True)
+        window = MainWindow(client=client)
+        self.addCleanup(window.close)
+
+        with mock.patch.object(window.client, "refresh_backend") as refresh, \
+             mock.patch.object(setup_assistant, "setup_needed", return_value=False), \
+             mock.patch.object(window.setup_bar, "update_state") as update:
+            window._on_setup_install_finished(True)
+
+        refresh.assert_called_once_with()
         update.assert_called_once_with(False)
 
     def test_the_check_is_throttled(self):
