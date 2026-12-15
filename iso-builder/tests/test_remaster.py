@@ -159,7 +159,7 @@ class TestIsoRemastering(unittest.TestCase):
         """
         content = (self.scripts_dir / "remaster_iso.sh").read_text(encoding="utf-8")
         self.assertIn('rm -f "${spinner_dst}/animation-"*.png', content)
-        self.assertIn('cp -f "${splash_logo}" "${spinner_dst}/animation-0001.png"', content)
+        self.assertIn('cp -f "${splash_logo}" "${spinner_dst}/throbber-0001.png"', content)
         self.assertIn("reims-logo-256.png", content)
 
     def test_plymouth_does_not_use_the_firmware_logo(self):
@@ -192,7 +192,12 @@ class TestIsoRemastering(unittest.TestCase):
         """
         slim = (self.scripts_dir / "slim_iso.sh").read_text(encoding="utf-8")
         self.assertIn("systemd.show_status=0", slim)
-        self.assertIn("console=ttyS0,115200", slim)
+        # A linha que injeta tokens no GRUB não pode carregar console=ttyS0
+        # (comentários podem citar por quê).
+        line = next(
+            ln for ln in slim.splitlines() if ln.startswith("SERIAL_CONSOLE=")
+        )
+        self.assertNotIn("console=", line)
 
         autoinstall = (
             self.repo_root / "iso-builder" / "live" / "autoinstall" / "reims-autoinstall.sh"

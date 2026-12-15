@@ -376,11 +376,16 @@ class TestGuestReportsVncState(unittest.TestCase):
         self.assertLessEqual(value, 300)
 
 
-class TestLiveGrubGetsSerialConsole(unittest.TestCase):
-    """A ISO live precisa de console=ttyS0 para o harness ver o kernel.
+class TestLiveGrubDoesNotBreakTheSplash(unittest.TestCase):
+    """O GRUB live NÃO pode levar console=ttyS0.
 
-    No sistema instalado o script já adicionava console=ttyS0, mas o GRUB do
-    live não tinha: um panic do casper antes do userspace ficava invisível.
+    Verificado na VM com a ISO real: com `console=ttyS0,115200 console=tty0`
+    na cmdline o Plymouth não assume a tela — aparece o texto do systemd em
+    vez da splash. Sem o `console=ttyS0` a splash aparece com o logo.
+
+    O harness continua lendo o serial porque o próprio guest escreve no
+    /dev/ttyS0 direto (autoinstall e reims-install-verify), sem depender de
+    um `console=` na linha de comando.
     """
 
     @classmethod
@@ -389,42 +394,31 @@ class TestLiveGrubGetsSerialConsole(unittest.TestCase):
             encoding="utf-8"
         )
 
-    def test_adds_serial_console_to_the_live_grub(self):
-        self.assertIn("console=ttyS0,115200", self.slim)
-
-    def test_graphical_console_comes_last_so_live_boot_is_unchanged(self):
-        # O kernel dá /dev/console ao ÚLTIMO console=, então `tty0` precisa vir
-        # por último: o gráfico continua sendo /dev/console e o serial só
-        # recebe uma cópia. A ordem inversa mandava a sessão live para o serial.
-        # (O comentário acima do código cita a ordem errada de propósito, então
-        # a checagem olha só a linha de atribuição.)
+    def test_does_not_inject_a_serial_console(self):
         line = next(
             ln for ln in self.slim.splitlines() if ln.startswith("SERIAL_CONSOLE=")
         )
-        self.assertIn("console=ttyS0,115200 console=tty0", line)
-        self.assertNotIn("console=tty0 console=ttyS0", line)
+        self.assertNotIn("console=", line)
 
-    def test_last_console_token_is_always_the_graphical_one(self):
-        """Invariante, não a string exata: o último console= tem de ser tty0.
-
-        O kernel entrega /dev/console ao último `console=`; inverter a ordem
-        (como já aconteceu nesta correção) move a sessão live para o serial
-        sem quebrar nenhum outro teste. Esta é a checagem que impede isso.
-        """
-        import re
-
-        line = next(
-            ln for ln in self.slim.splitlines() if ln.startswith("SERIAL_CONSOLE=")
-        )
-        value = line.split("=", 1)[1].strip().strip('"')
-        consoles = re.findall(r"console=([^,\s]+)", value)
-        self.assertEqual(consoles[-1], "tty0", f"último console= não é tty0: {value}")
-        self.assertIn("ttyS0", consoles, f"serial ausente: {value}")
+    def test_keeps_the_boot_token(self):
+        self.assertIn("boot=casper", self.slim)
 
     def test_is_idempotent(self):
-        # Reaplicar não pode duplicar os tokens.
-        self.assertIn('grep -q "console=ttyS0"', self.slim)
         self.assertIn('grep -q "boot=casper"', self.slim)
+        self.assertIn("SERIAL_CONSOLE=", self.slim)
+
+    def test_verifier_writes_directly_to_the_serial_port(self):
+        verify = (
+            REPO_ROOT / "iso-builder" / "live" / "autoinstall" / "reims-install-verify"
+        ).read_text(encoding="utf-8")
+        self.assertIn("/dev/ttyS0", verify)
+
+    def test_installed_grub_has_no_serial_console(self):
+        autoinstall = (
+            REPO_ROOT / "iso-builder" / "live" / "autoinstall" / "reims-autoinstall.sh"
+        ).read_text(encoding="utf-8")
+        block = autoinstall.split("GRUB_DEFAULT_FILE", 2)[1]
+        self.assertNotIn("console=ttyS0,115200", block)
 
 
 class TestCasperKernelSelection(unittest.TestCase):
