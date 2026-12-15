@@ -620,6 +620,18 @@ class ReimsCtlClient:
             {"name": "tahoe-26.0", "size": "1.2 GB", "what": "macOS 26 Tahoe Recovery"},
         ]
 
+    def refresh_backend(self) -> None:
+        """Re-detect the CLI after the setup window installs the upstream stack.
+
+        The backend is chosen once in ``__init__``. A window opened while the
+        fallback was still in place kept sending the bash flags (``--memory-mib``)
+        to the Rust binary even after the install succeeded; re-detecting here
+        means the user never has to close and reopen the app.
+        """
+        if self.mock:
+            return
+        self.backend = detect_ctl_backend(self.binary_path)
+
     def is_available(self) -> bool:
         if self.mock:
             return True
@@ -1042,6 +1054,7 @@ class ReimsCtlClient:
         )
         pct = 10
         last_output = ""
+        output_lines: List[str] = []
         try:
             if proc.stdout:
                 for line in iter(proc.stdout.readline, ""):
@@ -1049,6 +1062,7 @@ class ReimsCtlClient:
                     if not line_str:
                         continue
                     last_output = line_str
+                    output_lines.append(line_str)
                     step_msg = None
                     m = re.search(r"(\d{1,3})%", line_str)
                     if self.backend == "upstream":
@@ -1087,6 +1101,7 @@ class ReimsCtlClient:
         finally:
             if proc.poll() is None:
                 proc.kill()
+        self._last_create_output = "\n".join(output_lines)
         return proc.returncode if proc.returncode is not None else -1, last_output
 
     def create_vm(
@@ -1138,12 +1153,19 @@ class ReimsCtlClient:
                 cmd.append(f"--macos={req.macos_release}")
 
         try:
+            self._last_create_output = ""
             rc, last_output = self._stream_create_command(cmd, req, progress_callback)
             # Safety net for any reims-ctl build whose help did not identify the
             # backend: the Rust binary rejects the bash flags ("unexpected
             # argument '--memory-mib'") before creating anything, so retrying
             # with the right flags cannot leave a half-built VM behind.
-            if rc != 0 and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(last_output):
+            # Use the whole output, not just the last line: the real error is
+            # followed by a tip, the usage and "For more information...", so
+            # matching only `last_output` never saw the rejection.
+            combined_output = "\n".join(
+                part for part in (getattr(self, "_last_create_output", ""), last_output) if part
+            )
+            if rc != 0 and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(combined_output):
                 logger.info(
                     "reims-ctl rejected the fallback flags; switching to the upstream backend and retrying"
                 )

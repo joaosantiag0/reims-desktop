@@ -123,6 +123,23 @@ class TestUpstreamBackend(unittest.TestCase):
             run.side_effect = [top_help, create_help]
             self.assertEqual(ctl_client.detect_ctl_backend("/fake/reims-ctl"), "upstream")
 
+    def test_refresh_backend_sees_the_newly_installed_upstream_cli(self):
+        """A GUI aberta antes do setup passa a usar o upstream sem reiniciar."""
+        from reims_gui.core import ctl_client
+
+        client = ReimsCtlClient.__new__(ReimsCtlClient)
+        client.binary_path = "/usr/bin/reims-ctl"
+        client.mock = False
+        client.backend = "desktop"
+        with mock.patch.object(ctl_client, "detect_ctl_backend", return_value="upstream"):
+            client.refresh_backend()
+        self.assertEqual(client.backend, "upstream")
+
+    def test_refresh_backend_keeps_mock_untouched(self):
+        client = ReimsCtlClient(mock=True)
+        client.refresh_backend()
+        self.assertEqual(client.backend, "mock")
+
     def test_detect_backend_keeps_the_bash_fallback(self):
         """The bash `create --help` advertises no flags: still "desktop"."""
         from reims_gui.core import ctl_client
@@ -722,6 +739,38 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             "o retry precisa usar as flags do reims-ctl Rust",
         )
         self.assertIn("--memory", second_cmd)
+        self.assertEqual(client.backend, "upstream")
+
+    def test_create_vm_retries_when_the_rejection_is_not_the_last_line(self):
+        """O erro real vem seguido de tip/usage/for more info; o último line era só o aviso."""
+        req = NewVmRequest(
+            name="macOS-Tahoe",
+            macos_release="tahoe",
+            cpus=6,
+            memory_mib=8192,
+            disk_size_gb=100,
+        )
+        client = self._bare_client("desktop")
+        full_error = (
+            "error: unexpected argument '--memory-mib' found\n"
+            "tip: a similar argument exists: '--memory'\n"
+            "Usage: reims-desktop-ctl create --cpus <CPUS> --memory <MEMORY> [NAME]\n"
+            "For more information, try '--help'."
+        )
+        last_line = "For more information, try '--help'."
+        calls = []
+
+        def fake_stream(cmd, req, progress_callback):
+            calls.append(cmd)
+            if len(calls) == 1:
+                client._last_create_output = full_error
+                return 1, last_line
+            return 0, "created macOS-Tahoe"
+
+        with mock.patch.object(ReimsCtlClient, "_stream_create_command", side_effect=fake_stream), \
+             mock.patch.object(ReimsCtlClient, "_ensure_upstream_qemu_links"):
+            self.assertTrue(client.create_vm(req))
+        self.assertEqual(len(calls), 2)
         self.assertEqual(client.backend, "upstream")
 
     def test_create_vm_does_not_retry_unrelated_failures(self):

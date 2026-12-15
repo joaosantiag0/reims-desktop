@@ -61,7 +61,11 @@ class TestReimsCoreShipsBootAssets(unittest.TestCase):
     def test_firstboot_setup_installs_reims_web(self):
         setup = CORE_TEMPLATE / "usr" / "bin" / "reims-firstboot-setup"
         text = setup.read_text(encoding="utf-8")
-        self.assertIn("apt-get install -y reims-core reims-gui reims-web", text)
+        install_lines = [l for l in text.splitlines() if "apt-get install" in l]
+        self.assertTrue(
+            any(all(p in l for p in ("reims-core", "reims-gui", "reims-web")) for l in install_lines),
+            "firstboot setup must install reims-core, reims-gui and reims-web",
+        )
 
 
 class TestVerifyIsoCommit(unittest.TestCase):

@@ -30,6 +30,7 @@ QListWidget = QtWidgets.QListWidget
 QLineEdit = QtWidgets.QLineEdit
 QListWidgetItem = QtWidgets.QListWidgetItem
 QFrame = QtWidgets.QFrame
+QMessageBox = QtWidgets.QMessageBox
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,8 @@ class WifiConnectWorker(QtCore.QThread):
 class SetupDialog(QDialog):
     """Wi-Fi + download window shown when the upstream stack is missing."""
 
+    install_finished = Signal(bool)
+
     def __init__(self, parent=None, mock: bool = False):
         super().__init__(parent)
         self.mock = mock
@@ -109,6 +112,7 @@ class SetupDialog(QDialog):
         self._connect_worker: Optional[WifiConnectWorker] = None
         self._setup_worker: Optional[SetupWorker] = None
         self._networks: List[WifiNetwork] = []
+        self._installed = False
 
         self.setWindowTitle(t("setup.title"))
         self.resize(640, 620)
@@ -160,6 +164,12 @@ class SetupDialog(QDialog):
         self.txt_password.setPlaceholderText(t("setup.wifi.password_placeholder"))
         self.txt_password.setEnabled(False)
         pass_row.addWidget(self.txt_password, 1)
+        self.btn_toggle_password = QPushButton(t("setup.wifi.show_password"))
+        self.btn_toggle_password.setCheckable(True)
+        self.btn_toggle_password.setEnabled(False)
+        self.btn_toggle_password.setToolTip(t("setup.wifi.show_password_tooltip"))
+        self.btn_toggle_password.toggled.connect(self._toggle_password_visibility)
+        pass_row.addWidget(self.btn_toggle_password)
         self.btn_connect = QPushButton(t("setup.wifi.connect"))
         self.btn_connect.clicked.connect(self._connect_selected)
         self.btn_connect.setEnabled(False)
@@ -215,6 +225,16 @@ class SetupDialog(QDialog):
         footer.addWidget(self.btn_close)
         layout.addLayout(footer)
 
+    def _toggle_password_visibility(self, visible: bool) -> None:
+        if hasattr(self.txt_password, "setEchoMode"):
+            self.txt_password.setEchoMode(
+                QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password
+            )
+        if hasattr(self.btn_toggle_password, "setText"):
+            self.btn_toggle_password.setText(
+                t("setup.wifi.hide_password") if visible else t("setup.wifi.show_password")
+            )
+
     # -- Wi-Fi --------------------------------------------------------------
     def refresh_wifi(self) -> None:
         self.lbl_net_status.setText(t("setup.wifi.checking"))
@@ -235,9 +255,12 @@ class SetupDialog(QDialog):
             self.list_wifi.addItem(item)
         if hasattr(self.btn_rescan, "setEnabled"):
             self.btn_rescan.setEnabled(True)
+        online = setup_assistant.is_online(mock=self.mock)
+        if hasattr(self.btn_install, "setEnabled"):
+            self.btn_install.setEnabled(online and not self._installed)
         if not self._networks:
             self.lbl_net_status.setText(t("setup.wifi.none"))
-        elif setup_assistant.is_online(mock=self.mock):
+        elif online:
             self.lbl_net_status.setText(t("setup.wifi.online"))
         else:
             self.lbl_net_status.setText(t("setup.wifi.select"))
@@ -246,12 +269,21 @@ class SetupDialog(QDialog):
         if row < 0 or row >= len(self._networks):
             if hasattr(self.txt_password, "setEnabled"):
                 self.txt_password.setEnabled(False)
+            if hasattr(self.btn_toggle_password, "setEnabled"):
+                self.btn_toggle_password.setEnabled(False)
             if hasattr(self.btn_connect, "setEnabled"):
                 self.btn_connect.setEnabled(False)
             return
         net = self._networks[row]
+        password_enabled = net.secured and not net.in_use
         if hasattr(self.txt_password, "setEnabled"):
-            self.txt_password.setEnabled(net.secured and not net.in_use)
+            self.txt_password.setEnabled(password_enabled)
+        if hasattr(self.btn_toggle_password, "setEnabled"):
+            self.btn_toggle_password.setEnabled(password_enabled)
+        if hasattr(self.btn_toggle_password, "setChecked"):
+            self.btn_toggle_password.setChecked(False)
+        if hasattr(self.txt_password, "setEchoMode"):
+            self.txt_password.setEchoMode(QLineEdit.EchoMode.Password)
         if hasattr(self.txt_password, "setText"):
             self.txt_password.setText("")
         if hasattr(self.btn_connect, "setEnabled"):
@@ -274,9 +306,12 @@ class SetupDialog(QDialog):
         if hasattr(self.btn_connect, "setEnabled"):
             self.btn_connect.setEnabled(True)
         if ok:
-            self.lbl_net_status.setText(t("setup.wifi.connected", ssid=ssid))
+            self.lbl_net_status.setText(t("setup.wifi.connected_starting", ssid=ssid))
             if hasattr(self.btn_install, "setEnabled"):
                 self.btn_install.setEnabled(True)
+            # Depois de conectar, o download começa sozinho: sem o stack
+            # upstream o Reims não baixa a recuperação do macOS nem inicia VMs.
+            self.start_install()
         else:
             self.lbl_net_status.setText(t("setup.wifi.failed", message=message[-300:]))
 
@@ -309,8 +344,11 @@ class SetupDialog(QDialog):
 
     def _on_finished(self, ok: bool, error: str) -> None:
         if hasattr(self.btn_install, "setEnabled"):
-            self.btn_install.setEnabled(True)
+            self.btn_install.setEnabled(not ok and setup_assistant.is_online(mock=self.mock))
         if ok:
+            self._installed = True
+            if hasattr(self.install_finished, "emit"):
+                self.install_finished.emit(True)
             if hasattr(self.progress, "setValue"):
                 self.progress.setValue(100)
             self.lbl_progress.setText(t("setup.download.done"))
@@ -321,3 +359,20 @@ class SetupDialog(QDialog):
                 "no_script": "setup.error.no_script",
             }.get(error, "setup.error.failed")
             self.lbl_progress.setText(t(key))
+
+    def reject(self) -> None:
+        """Avisa antes de fechar sem instalar: sem o stack o Reims não funciona."""
+        if not self._installed:
+            running = bool(self._setup_worker is not None and self._setup_worker.isRunning())
+            key = "setup.confirm_close_running" if running else "setup.confirm_close"
+            answer = QMessageBox.question(
+                self,
+                t("setup.confirm_close_title"),
+                t(key),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        if hasattr(super(), "reject"):
+            super().reject()

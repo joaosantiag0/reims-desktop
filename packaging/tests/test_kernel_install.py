@@ -163,6 +163,28 @@ class TestKernelWiredIntoFirstbootAndIso(unittest.TestCase):
         # Best-effort: falhar o kernel não pode abortar o setup inteiro.
         self.assertNotRegex(fb, r"\n\s*/usr/bin/reims-install-kernel\s*\n\s*apt-get")
 
+    def test_firstboot_and_kernel_wait_for_the_dpkg_lock(self) -> None:
+        """O primeiro boot real falhou com o lock do dpkg na mão do apt-get.
+
+        O unattended-upgrades estava rodando às 06:29 e o `dpkg -i` morreu com
+        "lock-frontend is held by process 8473 (apt-get)": o usuário viu "erro
+        ao instalar" e ficou sem o stack. O apt sabe esperar; o dpkg precisa de
+        retry.
+        """
+        fb = (REPO_ROOT / "packaging" / "templates" / "reims-core" / "usr" / "bin"
+              / "reims-firstboot-setup").read_text(encoding="utf-8")
+        self.assertIn("DPkg::Lock::Timeout=", fb)
+        # O dpkg puro continua como queda, mas o caminho principal espera.
+        install_line = next(l for l in fb.splitlines() if "apt-get install" in l and "TMP_DEB" in l)
+        self.assertIn("DPkg::Lock::Timeout=", install_line)
+
+        kernel = (REPO_ROOT / "packaging" / "templates" / "reims-core" / "usr" / "bin"
+                  / "reims-install-kernel").read_text(encoding="utf-8")
+        self.assertIn("install_deb_waiting()", kernel)
+        self.assertIn('install_deb_waiting "${WORK_DIR}/${MODULES}"', kernel)
+        self.assertIn('install_deb_waiting "${WORK_DIR}/${IMAGE}"', kernel)
+        self.assertIn("DPkg::Lock::Timeout=", kernel)
+
     def test_firstboot_only_marks_done_with_the_upstream_ctl(self) -> None:
         """A flag não pode ser gravada quando o stack real não está instalado.
 
