@@ -25,8 +25,7 @@ class TestIsoSiteDeploy(unittest.TestCase):
 
         for expected in (
             "reims-desktop.stageapps.com.br",
-            "TS_OAUTH_CLIENT_ID",
-            "TS_OAUTH_CLIENT_SECRET",
+            "TS_AUTHKEY",
             "tailscale/github-action",
             "prod-deploy",
             "VPS_PUBLIC_IP",

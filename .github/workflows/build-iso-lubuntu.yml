@@ -50,8 +50,7 @@ env:
   VPS_HOST: ${{ secrets.VPS_HOST }}
   VPS_USER: ${{ secrets.VPS_USER }}
   VPS_PUBLIC_IP: ${{ secrets.VPS_PUBLIC_IP }}
-  TS_OAUTH_CLIENT_ID: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-  TS_OAUTH_CLIENT_SECRET: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
+  TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
 
 jobs:
   build-iso:
@@ -223,12 +222,12 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for name in TS_OAUTH_CLIENT_ID TS_OAUTH_CLIENT_SECRET VPS_HOST VPS_USER; do
+          for name in TS_AUTHKEY VPS_HOST VPS_USER; do
             [ -n "${!name:-}" ] || missing+=("$name")
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing secrets: ${missing[*]}" >&2
-            echo "Configure in Settings -> Secrets and variables -> Actions: TS_OAUTH_CLIENT_ID, TS_OAUTH_CLIENT_SECRET, VPS_HOST, VPS_USER" >&2
+            echo "Configure in Settings -> Secrets and variables -> Actions: TS_AUTHKEY, VPS_HOST, VPS_USER" >&2
             exit 1
           fi
           if [ "${VPS_USER}" = "root" ]; then
@@ -242,9 +241,7 @@ jobs:
       - name: Connect to Tailscale
         uses: tailscale/github-action@v4
         with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_CLIENT_SECRET }}
-          tags: tag:ci
+          authkey: ${{ secrets.TS_AUTHKEY }}
           ping: ${{ env.VPS_HOST }}
           version: latest
 
