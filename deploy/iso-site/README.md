@@ -44,8 +44,8 @@ reads that metadata, ensures the `.sha256` sidecar and atomically writes
 |---|---|
 | `VPS_HOST` | VPS SSH host |
 | `VPS_USER` | SSH user (must be in the `docker` group) |
-| `VPS_SSH_KEY` | private key |
-| `VPS_KNOWN_HOSTS` | known_hosts (`ssh-keyscan`) |
+| `TS_OAUTH_CLIENT_ID` | Tailscale OAuth client do CI (`tag:ci`) |
+| `TS_OAUTH_CLIENT_SECRET` | secret do mesmo OAuth client |
 | `VPS_PUBLIC_IP` | IP used as the Traefik target |
 | `TRAEFIK_API_KEY` | nameserver API key |
 | `TRAEFIK_PROJECT_ID` | nameserver project |

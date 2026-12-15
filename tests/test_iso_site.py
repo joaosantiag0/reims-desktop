@@ -25,7 +25,10 @@ class TestIsoSiteDeploy(unittest.TestCase):
 
         for expected in (
             "reims-desktop.stageapps.com.br",
-            "VPS_SSH_KEY",
+            "TS_OAUTH_CLIENT_ID",
+            "TS_OAUTH_CLIENT_SECRET",
+            "tailscale/github-action",
+            "prod-deploy",
             "VPS_PUBLIC_IP",
             "TRAEFIK_API_KEY",
             "register_domain",
@@ -35,6 +38,7 @@ class TestIsoSiteDeploy(unittest.TestCase):
             "workflow_run",
         ):
             self.assertIn(expected, content, f"deploy-isos.yml sem '{expected}'")
+        self.assertNotIn("VPS_SSH_KEY", content)
 
     def test_lubuntu_workflow_publishes_to_the_site(self) -> None:
         """O ISO de 2,7 GiB não cabe no Release: precisa ir para a VPS."""
@@ -48,8 +52,12 @@ class TestIsoSiteDeploy(unittest.TestCase):
             "MAX_ISO_BYTES",
             "steps.gh_limit.outputs.fits",
             "reims-desktop.stageapps.com.br",
+            "TS_OAUTH_CLIENT_ID",
+            "tailscale/github-action",
+            "prod-deploy",
         ):
             self.assertIn(expected, content, f"build-iso-lubuntu.yml sem '{expected}'")
+        self.assertNotIn("VPS_SSH_KEY", content)
 
     def test_deploy_scripts_are_valid_shell(self) -> None:
         for name in (
