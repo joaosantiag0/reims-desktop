@@ -880,7 +880,10 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertEqual(settings.stop_timeout_secs, 45)
         self.assertEqual(settings.extra_env, {"REIMS_VGPU_WINDOW": "0"})
 
-        cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        with mock.patch.object(
+            ctl_client, "_set_help_text", return_value="  --capture [<CAPTURE>]"
+        ):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
         self.assertIn("--displays", cmd)
         self.assertIn("3", cmd)
         self.assertIn("--capture", cmd)
@@ -893,6 +896,46 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertIn("--extra-args", cmd)
         self.assertIn("--env", cmd)
         self.assertIn("REIMS_VGPU_WINDOW=0", cmd)
+
+    def test_build_upstream_set_cmd_omits_capture_when_the_cli_lacks_it(self):
+        """Current upstream `reims-ctl set` has no `--capture`.
+
+        Sending it made every save fail with
+        `error: unexpected argument '--capture' found`, and no setting was
+        applied. The command must follow the flags the CLI advertises.
+        """
+        settings = ctl_client.parse_vm_toml_data(
+            {
+                "cpus": 6,
+                "memory_mib": 12288,
+                "graphics": "reims-vgpu",
+                "display": {"count": 1, "resolution": "1920x1080", "capture": False},
+            }
+        )
+        help_without_capture = (
+            "Usage: reims-ctl set [OPTIONS] <NAME>\n"
+            "      --cpus <CPUS>\n"
+            "      --memory <MEMORY>\n"
+            "      --audio [<AUDIO>]\n"
+        )
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_without_capture):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        self.assertNotIn("--capture", cmd)
+        self.assertIn("--cpus", cmd)
+        self.assertIn("--audio", cmd)
+
+    def test_build_upstream_set_cmd_ignores_capture_in_descriptions(self):
+        """A help sentence mentioning capture is not the `--capture` option."""
+        settings = ctl_client.parse_vm_toml_data({"cpus": 4, "memory_mib": 8192})
+        help_text = (
+            "Usage: reims-ctl set [OPTIONS] <NAME>\n"
+            "      --cpus <CPUS>\n"
+            "The display's capture mode is not an option here.\n"
+        )
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        self.assertNotIn("--capture", cmd)
+
 
     def test_mock_maintenance_and_passthrough_methods(self):
         client = ReimsCtlClient(mock=True)
