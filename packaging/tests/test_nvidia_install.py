@@ -106,6 +106,26 @@ class TestNvidiaInstallerScript(unittest.TestCase):
         self.assertIn("gcc-14", text)
         self.assertIn("update-alternatives", text)
 
+    def test_installs_gcc_meta_before_switching_cc(self) -> None:
+        """O gcc-13 chega como dependência do driver e recria /usr/bin/cc.
+
+        No firstboot, instalar só o gcc-14 e depois o nvidia-driver fazia o
+        postinst do gcc-13 apontar /usr/bin/cc para o gcc-13 no meio do build
+        do DKMS, que falhava com -fmin-function-alignment=16. O gcc meta precisa
+        entrar na mesma transação antes do update-alternatives.
+        """
+        text = _read()
+        self.assertIn("apt_install gcc gcc-14", text)
+        self.assertLess(
+            text.index("apt_install gcc gcc-14"),
+            text.index("update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14"),
+        )
+        self.assertIn("dpkg --configure -a", text)
+
+    def test_already_installed_requires_the_target_kernel_module(self) -> None:
+        text = _read()
+        self.assertIn('grep -qE "^nvidia/.*, ${rel}, .*installed"', text)
+
     def test_uses_proprietary_vulkan_icd_and_requires_reboot_message(self) -> None:
         text = _read()
         self.assertIn("nvidia_icd.json", text)
