@@ -52,9 +52,11 @@ proprietary_driver_installed() {
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
         return 0
     fi
-    # Instalado mas ainda sem reboot: o modulo DKMS existe, o nvidia ainda nao
-    # carregou porque o nouveau esta ativo nesta sessao.
-    if command -v dkms >/dev/null 2>&1 && dkms status 2>/dev/null | grep -q '^nvidia/.*installed'; then
+    # Instalado mas ainda sem reboot: o modulo DKMS existe para o kernel alvo,
+    # o nvidia ainda nao carregou porque o nouveau esta ativo nesta sessao.
+    local rel
+    rel="$(target_kernel)"
+    if command -v dkms >/dev/null 2>&1 && dkms status 2>/dev/null | grep -qE "^nvidia/.*, ${rel}, .*installed"; then
         return 0
     fi
     return 1
@@ -133,8 +135,14 @@ ensure_compiler() {
     if printf 'int x;\n' | cc -fmin-function-alignment=16 -x c -c -o /dev/null - >/dev/null 2>&1; then
         return 0
     fi
-    log "GCC atual nao aceita -fmin-function-alignment=16; instalando gcc-14 ..."
-    apt_install gcc-14 >/dev/null
+    # Instala o `gcc` antes do `gcc-14`: no firstboot o gcc-13 chega como
+    # dependencia do proprio driver NVIDIA, e o postinst dele recria
+    # /usr/bin/cc -> gcc-13 no meio do build do DKMS (que entao falha com
+    # "-fmin-function-alignment=16"). Com o gcc ja instalado, o
+    # update-alternatives abaixo deixa o cc apontando para o gcc-14 e o
+    # apt do driver nao mexe mais nele.
+    log "GCC atual nao aceita -fmin-function-alignment=16; instalando gcc e gcc-14 ..."
+    apt_install gcc gcc-14 >/dev/null
     if update-alternatives --query cc >/dev/null 2>&1; then
         update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-14 100 >/dev/null
         update-alternatives --set cc /usr/bin/gcc-14 >/dev/null
@@ -199,6 +207,9 @@ fi
 
 install_headers "${TARGET_REL}"
 ensure_compiler
+# Se uma tentativa anterior deixou o nvidia-dkms meio-configurado, termina
+# agora com o cc certo antes de pedir o pacote de novo.
+dpkg --configure -a >/dev/null 2>&1 || true
 DRIVER_PKG="$(pick_driver_package)"
 [ -n "${DRIVER_PKG}" ] || die "nenhum pacote nvidia-driver encontrado no apt"
 

@@ -110,7 +110,18 @@ jobs:
         # --mock empacota o reims-vgpu simulado (sem QEMU embutido): o stack real
         # tem ~1,5 GB. O firstboot do sistema instalado baixa o reims-vgpu real
         # da Release.
-        run: ./packaging/scripts/build_all.sh --mock
+        #
+        # A versão dos pacotes do ISO precisa ser >= a do APT publicado
+        # (0.1.0+build.<UTC>+<sha>), senão o firstboot roda `apt-get install
+        # reims-core reims-gui reims-web` e troca os pacotes NOVOS do ISO pelos
+        # antigos do repositório estável — foi assim que um ISO novo perdeu o
+        # firstboot que instala a NVIDIA. Mesmo formato e timestamp do
+        # apt-repo.yml; builds futuros do APT continuam sendo upgrade.
+        run: |
+          set -euo pipefail
+          export REIMS_VERSION="0.1.0+build.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"
+          echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
+          ./packaging/scripts/build_all.sh --mock
 
       - name: Download Lubuntu 24.04 base ISO
         run: |
