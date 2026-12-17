@@ -1,9 +1,9 @@
 """Runs the frontend language-detection unit tests with Node's test runner.
 
-The web console must follow the OS/browser language, so the mapping from
-``navigator.language`` tags to a shipped locale is covered on the JavaScript
-side too. The suite lives in ``frontend/tests/language.test.mjs`` and relies on
-Node's built-in TypeScript type stripping (Node >= 22.6).
+The web console follows the host OS language (browser as fallback), so the
+mapping from system/navigator tags to a shipped locale is covered on the
+JavaScript side too. The suite lives in ``frontend/tests/language.test.mjs``
+and relies on Node's built-in TypeScript type stripping (Node >= 22.6).
 """
 from __future__ import annotations
 

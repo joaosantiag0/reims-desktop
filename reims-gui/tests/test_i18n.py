@@ -130,6 +130,35 @@ class TestDetectSystemLanguage(unittest.TestCase):
             detect_system_language({}, system_locale="es_MX.UTF-8"), "es_ES"
         )
 
+    def test_message_locale_is_read_not_lc_ctype(self):
+        # Regression: LC_CTYPE=pt_BR on an English desktop (keyboard/session
+        # default) must not turn the UI Portuguese when message locale is en.
+        import locale as _locale
+
+        seen = []
+
+        def fake_getlocale(category=None):
+            seen.append(category)
+            if category == getattr(_locale, "LC_MESSAGES", None):
+                return ("en_US", "UTF-8")
+            return ("pt_BR", "UTF-8")
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch(
+                "reims_gui.i18n.translator.locale.getlocale",
+                side_effect=fake_getlocale,
+            ):
+                self.assertEqual(detect_system_language(), "en_US")
+        self.assertIn(getattr(_locale, "LC_MESSAGES", None), seen)
+
+    def test_lang_wins_over_lc_ctype(self):
+        self.assertEqual(
+            detect_system_language(
+                {"LANG": "en_US.UTF-8", "LC_CTYPE": "pt_BR.UTF-8"}
+            ),
+            "en_US",
+        )
+
     def test_unsupported_language_falls_back_to_english(self):
         self.assertEqual(
             detect_system_language({"LANG": "fr_FR.UTF-8"}, system_locale=None),

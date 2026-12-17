@@ -20,8 +20,12 @@ from pathlib import Path
 def create_tar_gz_bytes(source_dir: Path, base_tar_dir: str = "./") -> bytes:
     """Creates a tar.gz archive in memory with normalized metadata."""
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    # GNU_FORMAT avoids PAX extended headers ('x'), which some dpkg versions
+    # reject as unsupported. Bytecode caches are build artifacts and must never
+    # ship in the package (they also create very long paths).
+    with tarfile.open(fileobj=buf, mode="w:gz", format=tarfile.GNU_FORMAT) as tar:
         for root, dirs, files in os.walk(source_dir):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
             rel_root = os.path.relpath(root, source_dir)
             tar_root = "." if rel_root == "." else f"./{rel_root}"
 
@@ -38,6 +42,8 @@ def create_tar_gz_bytes(source_dir: Path, base_tar_dir: str = "./") -> bytes:
                 tar.addfile(ti)
 
             for f in sorted(files):
+                if f.endswith((".pyc", ".pyo")):
+                    continue
                 file_path = Path(root) / f
                 rel_file = f if rel_root == "." else f"{rel_root}/{f}"
                 tar_name = f"./{rel_file}"

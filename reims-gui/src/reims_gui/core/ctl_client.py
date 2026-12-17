@@ -604,10 +604,22 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
     if settings.log_level.strip():
         cmd += ["--log-level", settings.log_level.strip()]
     cmd += ["--stop-timeout", str(max(0, int(settings.stop_timeout_secs)))]
-    if settings.extra_args is not None:
+    user_extra = (settings.extra_args or "").strip()
+    extra_tokens: List[str] = []
+    if user_extra:
         # Validate quoting locally before passing to CLI.
-        shlex.split(settings.extra_args)
-        cmd += ["--extra-args", settings.extra_args.strip()]
+        extra_tokens = shlex.split(user_extra)
+    shared_folder = str(getattr(settings, "shared_folder", "") or "").strip()
+    if shared_folder:
+        # Drop a previous generated copy if one came through extra_args.
+        _, extra_tokens = extract_shared_folder_args(extra_tokens)
+        extra_tokens.extend(build_shared_folder_extra_args(shared_folder))
+    if extra_tokens:
+        cmd += ["--extra-args", " ".join(shlex.quote(tok) for tok in extra_tokens)]
+    elif settings.extra_args is not None:
+        # Explicit empty value clears previously saved extra args (and shared
+        # folder args) in the VM config.
+        cmd += ["--extra-args", ""]
     for key, val in settings.extra_env.items():
         k = key.strip()
         if k:
@@ -656,8 +668,65 @@ def _format_forward(raw: Any) -> Optional[str]:
     return f"{protocol}:{bind}:{host_port}-{guest}"
 
 
+SHARED_FOLDER_DRIVE_ID = "reims-shared-folder"
+
+
+def build_shared_folder_extra_args(folder: str) -> List[str]:
+    """Return QEMU args exposing a host folder as a USB FAT drive (vvfat).
+
+    macOS has no virtio-9p/virtiofs driver under QEMU, so a vvfat block drive
+    behind usb-storage is used instead: macOS mounts it natively (read/write)
+    as an external USB volume without installing any guest driver.
+    """
+    folder = str(folder or "").strip()
+    if not folder:
+        return []
+    drive = (
+        f"file=fat:rw:{folder},format=raw,if=none,id={SHARED_FOLDER_DRIVE_ID}"
+    )
+    device = f"usb-storage,drive={SHARED_FOLDER_DRIVE_ID},bus=xhci.0"
+    return ["-drive", drive, "-device", device]
+
+
+def extract_shared_folder_args(tokens: List[str]) -> Tuple[str, List[str]]:
+    """Split generated shared-folder QEMU args out of an extra_args token list."""
+    folder = ""
+    remaining: List[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "-drive" and i + 1 < len(tokens):
+            value = str(tokens[i + 1])
+            m = re.search(
+                rf"file=fat:rw:(.*?),format=raw,if=none,id={re.escape(SHARED_FOLDER_DRIVE_ID)}(?:,|$)",
+                value,
+            )
+            if m:
+                folder = m.group(1)
+                i += 2
+                if (
+                    i + 1 < len(tokens)
+                    and tokens[i] == "-device"
+                    and f"drive={SHARED_FOLDER_DRIVE_ID}" in str(tokens[i + 1])
+                ):
+                    i += 2
+                continue
+        if (
+            token == "-device"
+            and i + 1 < len(tokens)
+            and f"drive={SHARED_FOLDER_DRIVE_ID}" in str(tokens[i + 1])
+        ):
+            i += 2
+            continue
+        remaining.append(token)
+        i += 1
+    return folder, remaining
+
+
 def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmSettings:
     """Parse a loaded `vm.toml` dictionary into a VmSettings object."""
+    import shlex
+
     display = data.get("display", {})
     gpu = data.get("gpu", {})
     audio = data.get("audio", {})
@@ -673,10 +742,18 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
                 forwards.append(formatted)
     raw_extra_args = data.get("extra_args") or []
     if isinstance(raw_extra_args, list):
-        import shlex
-        extra_args_str = " ".join(shlex.quote(str(x)) for x in raw_extra_args)
+        tokens = [str(x) for x in raw_extra_args]
     else:
-        extra_args_str = str(raw_extra_args)
+        try:
+            tokens = shlex.split(str(raw_extra_args))
+        except ValueError:
+            tokens = str(raw_extra_args).split()
+    shared_folder, remaining_tokens = extract_shared_folder_args(tokens)
+    extra_args_str = (
+        " ".join(shlex.quote(tok) for tok in remaining_tokens)
+        if remaining_tokens
+        else ""
+    )
     raw_env = data.get("extra_env") or {}
     extra_env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
     return VmSettings(
@@ -700,6 +777,7 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
         log_level=str(logs.get("level", "info")),
         stop_timeout_secs=int(data.get("stop_timeout_secs", 90)),
         extra_args=extra_args_str,
+        shared_folder=shared_folder,
         extra_env=extra_env,
     )
 
@@ -725,6 +803,8 @@ class ReimsCtlClient:
         self.mock = mock or not os.path.exists(self.binary_path)
         self.backend = "mock" if self.mock else detect_ctl_backend(self.binary_path)
         self._show_cache: Dict[str, Dict[str, str]] = {}
+        # Human-readable reason from the last failed start (shown by the GUI).
+        self.last_start_error: str = ""
         # Throttle `reims-ctl-env-setup`: doctor health is refreshed every few
         # seconds, so retrying on every call would spawn a subprocess (up to 5s)
         # repeatedly and freeze the UI when the QEMU links cannot be created.
@@ -810,13 +890,13 @@ class ReimsCtlClient:
         if self.mock:
             return DoctorHealth(
                 kvm_ok=True,
-                kvm_details="/dev/kvm disponível e acessível (grupo kvm)",
+                kvm_details="/dev/kvm available and accessible (kvm group)",
                 udmabuf_ok=True,
-                udmabuf_details="/dev/udmabuf carregado com sucesso",
+                udmabuf_details="/dev/udmabuf loaded successfully",
                 vulkan_ok=True,
-                vulkan_details="Vulkan 1.3 ativo (NVIDIA 550.54 / Mesa 24.0)",
+                vulkan_details="Vulkan 1.3 active (NVIDIA 550.54 / Mesa 24.0)",
                 qemu_ok=True,
-                qemu_details="qemu-reims-vgpu instalado em /usr/lib/reims/",
+                qemu_details="qemu-reims-vgpu installed in /usr/lib/reims/",
                 all_ok=True,
             )
 
@@ -1078,6 +1158,7 @@ class ReimsCtlClient:
             logger.debug("Não foi possível forçar fullscreen em %s: %s", vm_toml, e)
 
     def start_vm(self, name: str) -> bool:
+        self.last_start_error = ""
         if self.mock:
             for vm in self._mock_vms:
                 if vm.name == name:
@@ -1126,6 +1207,7 @@ class ReimsCtlClient:
                         err_detail = ""
                         if log_path and log_path.is_file():
                             err_detail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+                        self.last_start_error = err_detail
                         logger.error("reims-ctl start %s failed (rc=%s): %s", name, code, err_detail)
                 except subprocess.TimeoutExpired:
                     # Still attached: the VM window is running, so this is success.
@@ -1172,6 +1254,15 @@ class ReimsCtlClient:
             logger.info("start_vm output: %s", res.stdout)
             return True
         except Exception as e:
+            detail = (
+                getattr(e, "stderr", "")
+                or getattr(e, "stdout", "")
+                or str(e)
+                or ""
+            )
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", errors="replace")
+            self.last_start_error = str(detail).strip() or type(e).__name__
             logger.error(f"Failed to start VM {name}: {e}")
             # VM mode: the VM did not start, so give the desktop back.
             resume_desktop_after_vm()
@@ -1280,10 +1371,14 @@ class ReimsCtlClient:
     ) -> bool:
         if self.mock:
             if progress_callback:
-                progress_callback(25, t("wizard.creation.step_init"), f"==> [1/4] Inicializando diretório da VM '{req.name}'...")
-                progress_callback(50, t("wizard.creation.step_disk", size=format_disk_size(req.disk_size_gb)), f"==> [2/4] Alocando disco virtual QCOW2 ({format_disk_size(req.disk_size_gb)} GB)...")
-                progress_callback(75, t("wizard.creation.step_config"), f"==> [3/4] Configurando perfil de hardware e bootloader EFI...")
-                progress_callback(100, t("wizard.creation.step_done"), f"==> [4/4] Máquina virtual '{req.name}' criada com sucesso!")
+                step_init = t("wizard.creation.step_init")
+                step_disk = t("wizard.creation.step_disk", size=format_disk_size(req.disk_size_gb))
+                step_config = t("wizard.creation.step_config")
+                step_done = t("wizard.creation.step_done")
+                progress_callback(25, step_init, f"==> [1/4] {step_init} ({req.name})")
+                progress_callback(50, step_disk, f"==> [2/4] {step_disk}")
+                progress_callback(75, step_config, f"==> [3/4] {step_config}")
+                progress_callback(100, step_done, f"==> [4/4] {step_done} ({req.name})")
 
             new_vm = VmInfo(
                 name=req.name,

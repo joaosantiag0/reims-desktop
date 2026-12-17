@@ -129,6 +129,64 @@ class TestUpstreamNetworkAndDisplayOptions(unittest.TestCase):
         self.assertNotIn("--refresh-rate", cmd)
         self.assertNotIn("--forward", cmd)
 
+    def test_shared_folder_renders_to_extra_args_and_roundtrips(self):
+        import shlex
+
+        settings = VmSettings(
+            extra_args="-device virtio-rng-pci",
+            shared_folder="/home/user/Minha Pasta",
+        )
+        help_text = "Usage: reims-ctl set\n  --capture [<CAPTURE>]\n"
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        self.assertIn("--extra-args", cmd)
+        extra_value = cmd[cmd.index("--extra-args") + 1]
+        tokens = shlex.split(extra_value)
+        self.assertIn("-device", tokens)
+        self.assertIn("virtio-rng-pci", tokens)
+        self.assertIn("-drive", tokens)
+        drive = tokens[tokens.index("-drive") + 1]
+        self.assertIn("file=fat:rw:/home/user/Minha Pasta", drive)
+        self.assertIn("format=raw", drive)
+        self.assertIn("id=reims-shared-folder", drive)
+        self.assertIn("usb-storage,drive=reims-shared-folder,bus=xhci.0", tokens)
+
+        parsed = ctl_client.parse_vm_toml_data(
+            {"cpus": 4, "memory_mib": 8192, "extra_args": tokens}
+        )
+        self.assertEqual(parsed.shared_folder, "/home/user/Minha Pasta")
+        self.assertEqual(parsed.extra_args, "-device virtio-rng-pci")
+
+        # Removing the shared folder removes the generated QEMU args.
+        settings.shared_folder = ""
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            cleared = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        cleared_tokens = shlex.split(cleared[cleared.index("--extra-args") + 1])
+        self.assertEqual(cleared_tokens, ["-device", "virtio-rng-pci"])
+
+        # No user args and no shared folder sends an explicit empty value.
+        empty_settings = VmSettings(extra_args="", shared_folder="")
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            empty_cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", empty_settings)
+        self.assertEqual(empty_cmd[empty_cmd.index("--extra-args") + 1], "")
+
+    def test_shared_folder_does_not_duplicate_previously_saved_args(self):
+        import shlex
+
+        settings = VmSettings(
+            extra_args="",
+            shared_folder="/srv/share",
+        )
+        help_text = "Usage: reims-ctl set\n  --capture [<CAPTURE>]\n"
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            cmd1 = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        tokens1 = shlex.split(cmd1[cmd1.index("--extra-args") + 1])
+        settings.extra_args = " ".join(shlex.quote(tok) for tok in tokens1)
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            cmd2 = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        tokens2 = shlex.split(cmd2[cmd2.index("--extra-args") + 1])
+        self.assertEqual(tokens1, tokens2)
+
     def test_mock_settings_roundtrip_forwards_and_refresh_rate(self):
         client = ReimsCtlClient(mock=True)
         settings = client.get_vm_settings("macOS-Tahoe-Dev")
@@ -227,6 +285,21 @@ class TestDesktopDialogsExtras(unittest.TestCase):
         self.assertGreaterEqual(len(dlg._host_disks), 1)
         dlg._handle_disk_toggle()
         self.assertTrue(client.list_host_disks("macOS-Tahoe-Dev")[0]["attached"])
+
+        # Shared folder field roundtrip + validation.
+        dlg.txt_shared_folder.setText("/tmp")
+        result = dlg.get_settings()
+        self.assertEqual(result.shared_folder, "/tmp")
+        self.assertTrue(dlg._shared_folder_is_valid())
+
+        with mock.patch("reims_gui.ui.dialogs.vm_settings_dialog.QMessageBox") as box:
+            dlg.txt_shared_folder.setText("relative/path")
+            self.assertFalse(dlg._shared_folder_is_valid())
+            self.assertTrue(box.warning.called)
+            dlg.txt_shared_folder.setText("/tmp/with,comma")
+            self.assertFalse(dlg._shared_folder_is_valid())
+            dlg.txt_shared_folder.setText("")
+            self.assertTrue(dlg._shared_folder_is_valid())
         dlg.close()
 
     def test_snapshots_and_downloads_dialogs_build(self):

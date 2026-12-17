@@ -76,6 +76,7 @@ Release assets.
 - **Live VM dashboard** with per-VM status (running, stopped, error), vCPUs, RAM and assigned vGPU.
 - **New VM wizard:** macOS release selector (26 Tahoe, 15 Sequoia, 14 Sonoma, 13 Ventura), real host limits for CPU/RAM/disk (with MB/GB input and one-click maximums), GPU picker, optional USB passthrough, and in-app Apple recovery installer downloads.
 - **Home dashboard:** live VM summary, host health/usage cards, and an integrated USB panel for attaching devices without opening VM settings.
+- **Tabbed VM settings:** organized resources, display/audio, network, devices, advanced and maintenance tabs, including USB/host-disk passthrough and a shared host folder exposed to macOS as a QEMU vvfat USB drive.
 - **Doctor panel** with live host health checks and actionable warnings.
 - **Quick actions:** start (dedicated accelerated window), graceful ACPI shutdown, force stop, and VM configuration edits (including OpenCore updates).
 - **Update dialog** that reads GitHub Releases notes and installs packages in one click, optionally including OS patches.

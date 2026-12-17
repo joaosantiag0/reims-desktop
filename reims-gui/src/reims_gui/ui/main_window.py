@@ -632,8 +632,14 @@ class MainWindow(QMainWindow):
                 self.showMinimized()
         else:
             logger.error(f"Failed to start VM: {name}")
+            detail = str(getattr(self.client, "last_start_error", "") or "").strip()
             if hasattr(self, "parent") and QT_BACKEND != "MockQt":
-                QMessageBox.warning(self, t("vm.actions.start"), t("vm.start.failed", name=name))
+                message = (
+                    t("vm.start.failed_detail", name=name, detail=detail)
+                    if detail
+                    else t("vm.start.failed", name=name)
+                )
+                QMessageBox.warning(self, t("vm.actions.start"), message)
 
     def _apply_starting_state(self):
         """Propagate the current 'starting' state to the visible VM cards.

@@ -11,7 +11,12 @@ from reims_gui.core.prefs import (
 )
 from reims_gui.core import prefs
 from reims_gui.core.updater import SystemUpdater
-from reims_gui.i18n.translator import Translator, normalize_language_tag, t
+from reims_gui.i18n.translator import (
+    Translator,
+    detect_system_language,
+    normalize_language_tag,
+    t,
+)
 from reims_gui.qt_compat import QtCore, QtWidgets
 from reims_gui.ui.dialogs.downloads_dialog import DownloadsDialog
 from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsPanel
@@ -59,10 +64,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.grp_lang = QtWidgets.QGroupBox(t("settings.dialog.language_group"))
         lang_layout = QtWidgets.QVBoxLayout(self.grp_lang)
         self.cmb_lang = QtWidgets.QComboBox()
+        self.cmb_lang.addItem(t("settings.dialog.language_system"), "system")
         self.cmb_lang.addItem("🇧🇷 Português (BR)", "pt_BR")
         self.cmb_lang.addItem("🇺🇸 English (US)", "en_US")
         self.cmb_lang.addItem("🇪🇸 Español", "es_ES")
-        curr_idx = self.cmb_lang.findData(self.translator.current_language)
+        stored = normalize_language_tag(prefs.get_language() or "")
+        selected = stored or "system"
+        curr_idx = self.cmb_lang.findData(selected)
         if isinstance(curr_idx, int) and curr_idx >= 0:
             self.cmb_lang.setCurrentIndex(curr_idx)
         self.cmb_lang.currentIndexChanged.connect(self._handle_language_selection)
@@ -177,12 +185,19 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _handle_language_selection(self, index: int) -> None:
         lang_code = self.cmb_lang.itemData(index)
-        if lang_code:
+        if not lang_code:
+            return
+        if lang_code == "system":
+            # Follow the operating system again: drop the stored override and
+            # re-detect instead of persisting the currently detected language.
+            prefs.clear_language()
+            self.translator.set_language(detect_system_language())
+        else:
             self.translator.set_language(lang_code)
             # Persist the explicit choice so it survives a restart instead of
             # being overwritten by the OS language detection on next launch.
             prefs.set_language(lang_code)
-            self.retranslate()
+        self.retranslate()
 
     def _handle_downloads(self) -> None:
         if self.client is None:
@@ -237,6 +252,9 @@ class SettingsDialog(QtWidgets.QDialog):
         self.lbl_vm_services_desc.setText(t("settings.dialog.vm_services_desc"))
         self._populate_vm_services()
         self.grp_lang.setTitle(t("settings.dialog.language_group"))
+        sys_idx = self.cmb_lang.findData("system")
+        if isinstance(sys_idx, int) and sys_idx >= 0:
+            self.cmb_lang.setItemText(sys_idx, t("settings.dialog.language_system"))
         self.grp_system.setTitle(t("settings.dialog.system_group"))
         self.btn_update.setText(t("header.check_updates"))
         if self.btn_refresh is not None:

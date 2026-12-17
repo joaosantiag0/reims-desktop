@@ -181,6 +181,7 @@ def _settings_to_dict(s: VmSettings) -> Dict[str, Any]:
         "log_level": s.log_level,
         "stop_timeout_secs": s.stop_timeout_secs,
         "extra_args": s.extra_args,
+        "shared_folder": s.shared_folder,
         "extra_env": dict(s.extra_env),
     }
 
@@ -249,6 +250,7 @@ def update_vm_settings(
         log_level=str(payload.get("log_level") or "info").strip(),
         stop_timeout_secs=max(0, int(payload.get("stop_timeout_secs", 90) or 0)),
         extra_args=str(payload.get("extra_args") or "").strip(),
+        shared_folder=str(payload.get("shared_folder") or "").strip(),
         extra_env=extra_env,
     )
     if mock:

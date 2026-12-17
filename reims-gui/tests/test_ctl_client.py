@@ -544,6 +544,7 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             subcommands = self._subcommands(invoked)
             self.assertEqual(subcommands[0], "pause")
             self.assertEqual(subcommands[-1], "resume")
+            self.assertTrue(client.last_start_error)
 
     def test_start_vm_upstream_wraps_with_suspend(self):
         """Solo mode: upstream start daemonizes QEMU, then watch-pid restores

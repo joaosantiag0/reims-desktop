@@ -178,6 +178,7 @@ if not QT_BACKEND:
         QTextEdit = _MockQtObject
         QCheckBox = _MockQtObject
         QStackedWidget = _MockQtObject
+        QFileDialog = _MockQtObject
 
     QtCore = _MockQtCore()  # type: ignore
     QtGui = _MockQtGui()  # type: ignore

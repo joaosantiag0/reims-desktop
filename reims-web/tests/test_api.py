@@ -120,6 +120,18 @@ class TestWebApiWithAuth(unittest.TestCase):
         res = self.tc.post("/api/vms/nope/start", headers=self.headers)
         self.assertEqual(res.status_code, 500)
 
+    def test_start_failure_returns_backend_detail(self):
+        from unittest import mock
+
+        detail = "USB device X is mounted at /media/user/USB; unmount it first"
+        with mock.patch.object(self.client, "start_vm", return_value=False):
+            self.client.last_start_error = detail
+            res = self.tc.post(
+                "/api/vms/macOS-Tahoe-Dev/start", headers=self.headers
+            )
+        self.assertEqual(res.status_code, 500)
+        self.assertEqual(res.json()["error"], detail)
+
     def test_delete_vm(self):
         res = self.tc.delete("/api/vms/macOS-Sequoia-Test", headers=self.headers)
         self.assertEqual(res.status_code, 200)
@@ -314,12 +326,47 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertEqual(data["translations"]["app.title"], "Reims Desktop")
         self.assertIn("pt_BR", data["supported"])
 
-    def test_i18n_endpoint_follows_accept_language(self):
-        res = self.tc.get("/api/i18n", headers={"accept-language": "pt-BR,pt;q=0.9"})
+    def test_i18n_endpoint_defaults_to_host_language_not_browser(self):
+        import os
+        from unittest import mock
+
+        env = {
+            "LANG": "pt_BR.UTF-8",
+            "LANGUAGE": "",
+            "LC_ALL": "",
+            "LC_MESSAGES": "",
+            "LC_CTYPE": "",
+        }
+        # A browser asking for English (or anything else) must not override the
+        # Reims host's own language when no explicit ?lang= is requested.
+        with mock.patch.dict(os.environ, env):
+            res = self.tc.get(
+                "/api/i18n", headers={"accept-language": "en-US,en;q=0.9"}
+            )
         self.assertEqual(res.status_code, 200)
         data = res.json()
+        self.assertEqual(data["system"], "pt_BR")
         self.assertEqual(data["current"], "pt_BR")
         self.assertEqual(data["translations"]["vm.status.running"], "Executando")
+
+    def test_i18n_endpoint_explicit_lang_overrides_host(self):
+        import os
+        from unittest import mock
+
+        env = {
+            "LANG": "pt_BR.UTF-8",
+            "LANGUAGE": "",
+            "LC_ALL": "",
+            "LC_MESSAGES": "",
+            "LC_CTYPE": "",
+        }
+        with mock.patch.dict(os.environ, env):
+            res = self.tc.get("/api/i18n", params={"lang": "en_US"})
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["system"], "pt_BR")
+        self.assertEqual(data["current"], "en_US")
+        self.assertEqual(data["translations"]["vm.status.running"], "Running")
 
     def test_i18n_endpoint_does_not_mutate_global_language(self):
         from reims_gui.i18n.translator import Translator
@@ -350,6 +397,7 @@ class TestWebApiWithAuth(unittest.TestCase):
             "forwards",
             "stop_timeout_secs",
             "extra_args",
+            "shared_folder",
             "extra_env",
         ):
             self.assertIn(key, data)
@@ -367,6 +415,7 @@ class TestWebApiWithAuth(unittest.TestCase):
                 "mac_address": "52:54:00:aa:bb:cc",
                 "forwards": ["tcp:0.0.0.0:1445-:445"],
                 "stop_timeout_secs": 30,
+                "shared_folder": "/tmp",
                 "extra_env": {"REIMS_VGPU_WINDOW": "0"},
             },
         )
@@ -375,6 +424,7 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertEqual(patched["displays"], 3)
         self.assertEqual(patched["refresh_rate"], "60")
         self.assertEqual(patched["forwards"], ["tcp:0.0.0.0:1445-:445"])
+        self.assertEqual(patched["shared_folder"], "/tmp")
         self.assertFalse(patched["capture"])
         self.assertEqual(patched["audio_backend"], "none")
         self.assertEqual(patched["extra_env"], {"REIMS_VGPU_WINDOW": "0"})
@@ -482,6 +532,20 @@ class TestWebApiOpenMode(unittest.TestCase):
         res = self.tc.get("/")
         self.assertEqual(res.status_code, 200)
         self.assertIn("Reims", res.text)
+
+    def test_html_and_api_are_not_cached_but_hashed_assets_are(self):
+        import re
+
+        index = self.tc.get("/")
+        self.assertEqual(index.headers.get("cache-control"), "no-store")
+        self.assertEqual(
+            self.tc.get("/api/i18n").headers.get("cache-control"), "no-store"
+        )
+        match = re.search(r"/assets/index-[A-Za-z0-9_-]+\.js", index.text)
+        self.assertIsNotNone(match, "built JS bundle missing from index.html")
+        asset = self.tc.get(match.group(0))
+        self.assertEqual(asset.status_code, 200)
+        self.assertIn("immutable", asset.headers.get("cache-control", ""))
 
 
 if __name__ == "__main__":

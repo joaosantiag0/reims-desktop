@@ -52,13 +52,13 @@ class VmInfo:
 @dataclass
 class DoctorHealth:
     kvm_ok: bool = True
-    kvm_details: str = "/dev/kvm acessível com permissões de leitura/gravação"
+    kvm_details: str = "/dev/kvm accessible with read/write permissions"
     udmabuf_ok: bool = True
-    udmabuf_details: str = "/dev/udmabuf carregado no kernel e acessível"
+    udmabuf_details: str = "/dev/udmabuf loaded in the kernel and accessible"
     vulkan_ok: bool = True
-    vulkan_details: str = "Driver Vulkan 1.3 detectado"
+    vulkan_details: str = "Vulkan 1.3 driver detected"
     qemu_ok: bool = True
-    qemu_details: str = "Binário qemu-reims-vgpu instalado e funcional"
+    qemu_details: str = "qemu-reims-vgpu binary installed and functional"
     kernel_ok: bool = True
     kernel_details: str = ""
     all_ok: bool = True
@@ -100,6 +100,9 @@ class VmSettings:
     log_level: str = "info"
     stop_timeout_secs: int = 90
     extra_args: str = ""
+    # Host folder exposed to the guest as a QEMU vvfat USB drive (exFAT/FAT
+    # mountable by macOS without extra drivers). Rendered into extra_args.
+    shared_folder: str = ""
     extra_env: Dict[str, str] = field(default_factory=dict)
 
 

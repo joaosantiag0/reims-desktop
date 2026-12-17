@@ -422,8 +422,24 @@ QComboBox QAbstractItemView {
     background-color: #0E101B;
     color: #F8FAFC;
     border: 1px solid #2E3448;
-    selection-background-color: rgba(139, 92, 246, 0.22);
-    selection-color: #F8FAFC;
+    border-radius: 8px;
+    outline: 0;
+    padding: 4px;
+    selection-background-color: #4F46E5;
+    selection-color: #FFFFFF;
+}
+
+QComboBox QAbstractItemView::item {
+    background-color: #0E101B;
+    color: #F8FAFC;
+    min-height: 24px;
+    padding: 4px 8px;
+}
+
+QComboBox QAbstractItemView::item:selected,
+QComboBox QAbstractItemView::item:hover {
+    background-color: #4F46E5;
+    color: #FFFFFF;
 }
 
 /* USB Panel & dashboard cards */
@@ -592,6 +608,133 @@ QComboBox QAbstractItemView {
     background: transparent;
 }
 
+/* VM Settings dialog */
+QWidget#settingsPage {
+    background-color: transparent;
+}
+
+QScrollArea#settingsScroll {
+    background-color: transparent;
+    border: none;
+}
+
+#vmSettingsHeader {
+    background-color: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 #1A1430, stop:0.55 #12172A, stop:1 #0D1320);
+    border-bottom: 1px solid #262A3A;
+}
+
+#settingsIconBadge {
+    background-color: rgba(139, 92, 246, 0.16);
+    border: 1px solid rgba(139, 92, 246, 0.45);
+    border-radius: 12px;
+    color: #C4B5FD;
+    font-size: 18px;
+}
+
+#vmSettingsTitle {
+    color: #FFFFFF;
+    font-size: 18px;
+    font-weight: 800;
+    background: transparent;
+}
+
+#vmSettingsSubtitle {
+    color: #94A3B8;
+    font-size: 11px;
+    background: transparent;
+}
+
+#settingsVmBadge {
+    background-color: rgba(139, 92, 246, 0.15);
+    color: #C4B5FD;
+    border: 1px solid rgba(139, 92, 246, 0.38);
+    border-radius: 10px;
+    padding: 4px 10px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QTabWidget#vmSettingsTabs::pane {
+    background-color: transparent;
+    border: none;
+    border-top: 1px solid #222638;
+    border-radius: 0;
+}
+
+QTabWidget#vmSettingsTabs QTabBar::tab {
+    background-color: transparent;
+    color: #94A3B8;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    padding: 9px 14px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QTabWidget#vmSettingsTabs QTabBar::tab:selected {
+    color: #FFFFFF;
+    background-color: rgba(139, 92, 246, 0.10);
+    border-bottom: 2px solid #8B5CF6;
+}
+
+QTabWidget#vmSettingsTabs QTabBar::tab:hover:!selected {
+    color: #E2E8F0;
+    background-color: rgba(255, 255, 255, 0.04);
+}
+
+#settingsCard {
+    background-color: #121522;
+    border: 1px solid #262A3A;
+    border-radius: 12px;
+}
+
+#folderShareCard {
+    background-color: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 #171A2C, stop:1 #141728);
+    border: 1px solid rgba(139, 92, 246, 0.42);
+    border-radius: 12px;
+}
+
+#settingsCardTitle {
+    color: #F8FAFC;
+    font-size: 13px;
+    font-weight: 700;
+    background: transparent;
+}
+
+#settingsHint {
+    color: #94A3B8;
+    font-size: 11px;
+    background: transparent;
+}
+
+#settingsStatusOk {
+    color: #34D399;
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+}
+
+#settingsStatusWarn {
+    color: #F59E0B;
+    font-size: 11px;
+    font-weight: 600;
+    background: transparent;
+}
+
+#settingsStatusMuted {
+    color: #64748B;
+    font-size: 11px;
+    background: transparent;
+}
+
+#vmSettingsFooter {
+    background-color: #0E111C;
+    border-top: 1px solid #222638;
+}
+
 /* Scrollbars */
 QScrollBar:vertical {
     background: transparent;
@@ -638,3 +781,54 @@ QToolTip {
     font-size: 12px;
 }
 """
+
+
+def apply_theme(app) -> None:
+    """Apply the dark stylesheet and a matching Qt palette.
+
+    The palette is essential for popup windows such as QComboBox dropdowns:
+    their top-level container does not inherit the widget stylesheet's
+    background, so without a dark Window/Base palette they render white while
+    the text stays light (white-on-white dropdowns).
+    """
+    if app is None:
+        return
+    try:
+        app.setStyleSheet(DARK_THEME_QSS)
+    except Exception:
+        pass
+
+    try:
+        from reims_gui.qt_compat import QT_BACKEND, QtGui
+    except Exception:
+        return
+    if QT_BACKEND == "MockQt":
+        return
+
+    palette = app.palette()
+    colors = {
+        "Window": "#121522",
+        "WindowText": "#F1F5F9",
+        "Base": "#0E101B",
+        "AlternateBase": "#141728",
+        "Text": "#F8FAFC",
+        "Button": "#1B1E2D",
+        "ButtonText": "#F8FAFC",
+        "BrightText": "#FFFFFF",
+        "Highlight": "#4F46E5",
+        "HighlightedText": "#FFFFFF",
+        "ToolTipBase": "#171A29",
+        "ToolTipText": "#F8FAFC",
+        "PlaceholderText": "#64748B",
+    }
+    role_enum = getattr(QtGui.QPalette, "ColorRole", None)
+    for name, value in colors.items():
+        try:
+            role = getattr(role_enum, name) if role_enum is not None and hasattr(role_enum, name) else getattr(QtGui.QPalette, name)
+            palette.setColor(role, QtGui.QColor(value))
+        except Exception:
+            continue
+    try:
+        app.setPalette(palette)
+    except Exception:
+        pass
