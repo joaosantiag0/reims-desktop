@@ -246,6 +246,63 @@ class TestUpstreamBackend(unittest.TestCase):
         self.assertEqual(gpus[0].name, "NVIDIA GeForce RTX 3060 Mobile")
         self.assertEqual(gpus[0].vendor_id, 0x10DE)
 
+    def test_parse_usb_devices_upstream_formats(self):
+        output = "\n".join(
+            [
+                " 1. [ ] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it",
+                " 2. [x] Chicony Electronics Co.,Ltd. HD User Facing  [04f2:b64f]  camera, you can't open it",
+                " 3. Intel Corp. AX201 Bluetooth  [8087:0026]  Bluetooth, you can't open it",
+                " 4. [ ] Device On Port  [1234:abcd]  3-1.4  audio",
+                "Give macOS-Tahoe one with: reims-ctl usb macOS-Tahoe --add NUMBER",
+            ]
+        )
+        devices = ctl_client.parse_usb_devices(output)
+        self.assertEqual(len(devices), 4)
+        self.assertEqual(devices[0]["id"], "0781:5567")
+        self.assertEqual(devices[0]["name"], "SanDisk Cruzer Blade")
+        self.assertFalse(devices[0]["attached"])
+        self.assertEqual(devices[0]["port"], "")
+        self.assertTrue(devices[1]["attached"])
+        self.assertEqual(devices[1]["name"], "Chicony Electronics Co.,Ltd. HD User Facing")
+        self.assertFalse(devices[2]["attached"])
+        self.assertEqual(devices[3]["port"], "3-1.4")
+        self.assertTrue(devices[3]["attached"] is False)
+
+    def test_parse_host_disks_upstream_format(self):
+        output = "\n".join(
+            [
+                " 1. [ ] SAMSUNG MZVL2512HCJQ-00BT7, 512.1 GB  /dev/disk/by-id/nvme-SAMSUNG_S6W1NX0R912282  (holds this VM's own disk, you can't open it)",
+                " 2. [x] SanDisk Cruzer Blade, 15.7 GB  /dev/disk/by-id/usb-SanDisk_Cruzer_4C5303-0:0  (you can't open it)",
+                "Give macOS-Tahoe one with: reims-ctl disks macOS-Tahoe --add NUMBER",
+            ]
+        )
+        disks = ctl_client.parse_host_disks(output)
+        self.assertEqual(len(disks), 2)
+        self.assertEqual(
+            disks[0]["path"],
+            "/dev/disk/by-id/nvme-SAMSUNG_S6W1NX0R912282",
+        )
+        self.assertEqual(disks[0]["name"], "SAMSUNG MZVL2512HCJQ-00BT7, 512.1 GB")
+        self.assertFalse(disks[0]["attached"])
+        self.assertTrue(disks[1]["attached"])
+
+    def test_list_usb_devices_uses_real_output_parser(self):
+        client = ReimsCtlClient.__new__(ReimsCtlClient)
+        client.mock = False
+        client.binary_path = "/usr/bin/reims-ctl"
+        client.backend = "upstream"
+        fake = mock.Mock(
+            returncode=0,
+            stdout=" 1. [x] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it\n",
+            stderr="",
+        )
+        with mock.patch.object(ctl_client.subprocess, "run", return_value=fake) as run:
+            devices = client.list_usb_devices("macOS-Tahoe")
+        self.assertEqual(len(devices), 1)
+        self.assertTrue(devices[0]["attached"])
+        self.assertEqual(devices[0]["id"], "0781:5567")
+        self.assertEqual(run.call_args[0][0], ["/usr/bin/reims-ctl", "usb", "macOS-Tahoe"])
+
     def test_parse_upstream_show_and_list(self):
         show = "\n".join(
             [

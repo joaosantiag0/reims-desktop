@@ -234,6 +234,17 @@ def _parse_mib(value: str) -> Optional[int]:
     return int(number)
 
 
+def format_disk_size(value: Any) -> str:
+    """Format a disk size in GB compactly ("100" or "100.5")."""
+    try:
+        disk_gb = float(value)
+    except (TypeError, ValueError):
+        return "100"
+    if abs(disk_gb - round(disk_gb)) < 0.005:
+        return str(int(round(disk_gb)))
+    return f"{disk_gb:g}"
+
+
 def parse_upstream_doctor(output: str) -> Tuple[Dict[str, bool], Dict[str, str]]:
     """Parse upstream `doctor` lines: "ok  <what>: <detail>" / "FAIL <what>: <detail>".
 
@@ -329,6 +340,70 @@ def parse_desktop_gpus(output: str) -> List[GpuDevice]:
             )
         )
     return gpus
+
+
+_USB_LINE_RE = re.compile(
+    r"^\s*\d+\.\s+(?:\[(?P<mark>[^\]]*)\]\s+)?"
+    r"(?P<name>.+?)\s+\[(?P<vendor>[0-9a-fA-F]{4}):(?P<product>[0-9a-fA-F]{4})\]"
+    r"(?:\s+(?P<rest>.*))?$"
+)
+_ATTACHED_MARKERS = frozenset({"x", "✓", "*", "+"})
+_USB_PORT_RE = re.compile(r"^\d+-\d+(?:\.\d+)*$")
+
+
+def parse_usb_devices(output: str) -> List[Dict[str, Any]]:
+    """Parse upstream `reims-ctl usb [VM]` lines.
+
+    Examples:
+      " 1. SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it"
+      " 1. [ ] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it"
+      " 1. [x] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it"
+    """
+    devices: List[Dict[str, Any]] = []
+    for raw in output.splitlines():
+        m = _USB_LINE_RE.match(raw)
+        if not m:
+            continue
+        mark = (m.group("mark") or "").strip()
+        rest = (m.group("rest") or "").strip()
+        port = ""
+        if rest:
+            first = rest.split(None, 1)[0]
+            if _USB_PORT_RE.match(first):
+                port = first
+        devices.append(
+            {
+                "id": f"{m.group('vendor').lower()}:{m.group('product').lower()}",
+                "name": m.group("name").strip(),
+                "port": port,
+                "attached": bool(mark) and mark.lower() in _ATTACHED_MARKERS,
+            }
+        )
+    return devices
+
+
+_DISK_LINE_RE = re.compile(
+    r"^\s*\d+\.\s+(?:\[(?P<mark>[^\]]*)\]\s+)?"
+    r"(?P<name>.+?)\s+(?P<path>/dev/\S+)(?:\s+\(.*\))?\s*$"
+)
+
+
+def parse_host_disks(output: str) -> List[Dict[str, Any]]:
+    """Parse upstream `reims-ctl disks [VM]` lines."""
+    disks: List[Dict[str, Any]] = []
+    for raw in output.splitlines():
+        m = _DISK_LINE_RE.match(raw)
+        if not m:
+            continue
+        mark = (m.group("mark") or "").strip()
+        disks.append(
+            {
+                "path": m.group("path").strip(),
+                "name": m.group("name").strip(),
+                "attached": bool(mark) and mark.lower() in _ATTACHED_MARKERS,
+            }
+        )
+    return disks
 
 
 def parse_upstream_show(text: str) -> Dict[str, str]:
@@ -441,7 +516,7 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
             if req.disk_mode in ("copy", "in-place"):
                 cmd += ["--disk-mode", req.disk_mode]
         else:
-            cmd += ["--disk-size", f"{int(req.disk_size_gb)}G"]
+            cmd += ["--disk-size", f"{format_disk_size(req.disk_size_gb)}G"]
 
         if req.opencore_path:
             cmd += ["--opencore", str(req.opencore_path)]
@@ -1177,7 +1252,7 @@ class ReimsCtlClient:
                         step_msg = t("wizard.creation.step_init")
                     elif "[2/4]" in line_str or "[2/5]" in line_str:
                         pct = 50
-                        step_msg = t("wizard.creation.step_disk", size=req.disk_size_gb)
+                        step_msg = t("wizard.creation.step_disk", size=format_disk_size(req.disk_size_gb))
                     elif "[3/4]" in line_str or "[3/5]" in line_str:
                         pct = 75
                         step_msg = t("wizard.creation.step_config")
@@ -1206,7 +1281,7 @@ class ReimsCtlClient:
         if self.mock:
             if progress_callback:
                 progress_callback(25, t("wizard.creation.step_init"), f"==> [1/4] Inicializando diretório da VM '{req.name}'...")
-                progress_callback(50, t("wizard.creation.step_disk", size=req.disk_size_gb), f"==> [2/4] Alocando disco virtual QCOW2 ({req.disk_size_gb} GB)...")
+                progress_callback(50, t("wizard.creation.step_disk", size=format_disk_size(req.disk_size_gb)), f"==> [2/4] Alocando disco virtual QCOW2 ({format_disk_size(req.disk_size_gb)} GB)...")
                 progress_callback(75, t("wizard.creation.step_config"), f"==> [3/4] Configurando perfil de hardware e bootloader EFI...")
                 progress_callback(100, t("wizard.creation.step_done"), f"==> [4/4] Máquina virtual '{req.name}' criada com sucesso!")
 
@@ -1237,7 +1312,7 @@ class ReimsCtlClient:
                 req.name,
                 f"--cpus={req.cpus}",
                 f"--memory-mib={req.memory_mib}",
-                f"--disk-gb={req.disk_size_gb}",
+                f"--disk-gb={format_disk_size(req.disk_size_gb)}",
             ]
             if req.gpu:
                 cmd.append(f"--gpu={req.gpu.name}")
@@ -1404,17 +1479,7 @@ class ReimsCtlClient:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if res.returncode != 0:
             return []
-        devices: List[Dict[str, Any]] = []
-        for raw in res.stdout.splitlines():
-            m = re.match(r"^\s*\d+\.\s+(?:(\[[^\]]+\])\s+)?(.+?)\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})(?:\s+(\S+))?", raw)
-            if m:
-                devices.append({
-                    "id": m.group(3),
-                    "name": m.group(2).strip(),
-                    "port": m.group(4) or "",
-                    "attached": bool(m.group(1)),
-                })
-        return devices
+        return parse_usb_devices(res.stdout)
 
     def change_usb_devices(
         self,
@@ -1448,16 +1513,7 @@ class ReimsCtlClient:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if res.returncode != 0:
             return []
-        disks: List[Dict[str, Any]] = []
-        for raw in res.stdout.splitlines():
-            m = re.match(r"^\s*\d+\.\s+(?:(\[[^\]]+\])\s+)?(.+?)\s+(/dev/\S+)", raw)
-            if m:
-                disks.append({
-                    "path": m.group(3),
-                    "name": m.group(2).strip(),
-                    "attached": bool(m.group(1)),
-                })
-        return disks
+        return parse_host_disks(res.stdout)
 
     def change_host_disks(
         self,

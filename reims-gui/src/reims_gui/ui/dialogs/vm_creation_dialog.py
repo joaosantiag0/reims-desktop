@@ -8,6 +8,7 @@ from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import NewVmRequest
 from reims_gui.i18n.translator import t
 from reims_gui.qt_compat import QT_BACKEND, QtCore, QtWidgets, Signal
+from reims_gui.ui.dialogs.new_vm_dialog import format_gb, format_mib
 
 QDialog = QtWidgets.QDialog
 QVBoxLayout = QtWidgets.QVBoxLayout
@@ -38,8 +39,28 @@ class VmCreationWorker(QtCore.QThread):
 
         try:
             success = self.client.create_vm(self.req, progress_callback=on_progress)
+            if success and getattr(self.req, "usb_devices", None):
+                usb_ids = list(self.req.usb_devices)
+                try:
+                    if hasattr(self.client, "change_usb_devices"):
+                        self.client.change_usb_devices(self.req.name, add=usb_ids)
+                    on_progress(
+                        100,
+                        t("wizard.creation.step_usb", count=len(usb_ids)),
+                        t("wizard.creation.step_usb", count=len(usb_ids)),
+                    )
+                except Exception as usb_exc:
+                    logger.warning("Could not attach USB devices to %s: %s", self.req.name, usb_exc)
+                    on_progress(
+                        100,
+                        t("wizard.creation.usb_failed", err=str(usb_exc)),
+                        t("wizard.creation.usb_failed", err=str(usb_exc)),
+                    )
             if hasattr(self.finished_signal, "emit"):
-                self.finished_signal.emit(success, "OK" if success else "Falha ao criar máquina virtual")
+                self.finished_signal.emit(
+                    success,
+                    "OK" if success else t("wizard.creation.failed", name=self.req.name),
+                )
         except Exception as e:
             logger.error("Exceção na thread de criação de VM: %s", e)
             if hasattr(self.finished_signal, "emit"):
@@ -75,7 +96,15 @@ class VmCreationDialog(QDialog):
 
         # Informações de especificações da VM sendo provisionada
         gpu_name = self.req.gpu.name if self.req.gpu else "Auto"
-        spec_text = f"{self.req.cpus} vCPUs • {self.req.memory_mib // 1024} GB RAM • {self.req.disk_size_gb} GB Disco • GPU: {gpu_name}"
+        spec_text = t(
+            "wizard.creation.specs",
+            cpus=self.req.cpus,
+            ram=format_mib(int(self.req.memory_mib)),
+            disk=format_gb(float(self.req.disk_size_gb)),
+            gpu=gpu_name,
+        )
+        if getattr(self.req, "usb_devices", None):
+            spec_text += f" • USB: {len(self.req.usb_devices)}"
         self.lbl_specs = QLabel(spec_text)
         self.lbl_specs.setStyleSheet("font-size: 13px; color: #94A3B8; font-weight: 500;")
         layout.addWidget(self.lbl_specs)

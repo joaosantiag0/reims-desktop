@@ -16,9 +16,11 @@ Engineered for **Reims Desktop** (Ubuntu 24.04 LTS / LXQt base), but compatible 
 * **Virtual Machine Manager:** Real-time visual status monitoring (Running, Stopped, Error), vCPUs, RAM, and assigned vGPU.
 * **New VM Wizard:**
   * macOS release selector (macOS 26 Tahoe, 15 Sequoia, 14 Sonoma, 13 Ventura).
-  * Fine-grained resource allocation for vCPUs, RAM, and disk storage.
+  * Real host limits for vCPUs, RAM, and disk storage (one click applies the maximum this machine supports), with RAM/disk fields accepting values such as `8 GB`, `8192 MB`, or `1.5 TB`.
   * Physical GPU selection for Vulkan acceleration, display count/resolution and graphics backend.
+  * Optional USB passthrough selected during creation and attached automatically to the new VM.
   * Direct downloads of Apple recovery installers via `reims-desktop-util`.
+* **Home Dashboard:** Live VM summary, modern host health/usage cards, and a built-in USB panel that attaches or detaches host devices directly on the main screen.
 * **VM Settings & Power:** edit CPU/RAM/GPU, audio/network/SSH, disk controller, logs and extra QEMU args; ACPI shutdown or force stop with configurable timeouts.
 * **Host Health Diagnostics (Doctor Panel):**
   * Live verification of KVM availability (`/dev/kvm`), `/dev/udmabuf` kernel module, Vulkan drivers (NVIDIA/AMD/Intel), and compatible QEMU binary.

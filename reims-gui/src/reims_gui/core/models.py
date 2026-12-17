@@ -109,7 +109,7 @@ class NewVmRequest:
     macos_release: str
     cpus: int
     memory_mib: int
-    disk_size_gb: int
+    disk_size_gb: float
     gpu: Optional[GpuDevice] = None
     use_online_installer: bool = True
     custom_installer_path: Optional[str] = None
@@ -131,3 +131,4 @@ class NewVmRequest:
     forwards: List[str] = field(default_factory=list)
     prev_lang: str = ""
     logs_enabled: Optional[bool] = None
+    usb_devices: List[str] = field(default_factory=list)

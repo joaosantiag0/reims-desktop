@@ -5,7 +5,15 @@ import unittest
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import GpuDevice, NewVmRequest
 from reims_gui.qt_compat import QT_BACKEND, QtWidgets
-from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog, compute_ram_bounds_gb
+from reims_gui.ui.dialogs.new_vm_dialog import (
+    NewVmDialog,
+    compute_cpu_bounds,
+    compute_disk_bounds_gb,
+    compute_ram_bounds_gb,
+    format_mib,
+    parse_capacity_gb,
+    parse_capacity_mib,
+)
 from reims_gui.ui.dialogs.vm_creation_dialog import VmCreationDialog, VmCreationWorker
 
 
@@ -98,6 +106,34 @@ class TestVmCreation(unittest.TestCase):
         if hasattr(dlg, "accept"):
             dlg.accept()
 
+    def test_creation_dialog_attaches_selected_usb_devices(self):
+        import time
+
+        client = ReimsCtlClient(mock=True)
+        usb_id = client.list_usb_devices()[0]["id"]
+        req = NewVmRequest(
+            name="macOS-USB-Test",
+            macos_release="tahoe",
+            cpus=4,
+            memory_mib=8192,
+            disk_size_gb=80,
+            usb_devices=[usb_id],
+        )
+        dlg = VmCreationDialog(req=req, client=client)
+        app = QtWidgets.QApplication.instance() if QT_BACKEND != "MockQt" else None
+        if app is not None and hasattr(dlg, "worker"):
+            dlg.worker.wait(5000)
+            for _ in range(100):
+                if dlg.success:
+                    break
+                app.processEvents()
+                time.sleep(0.02)
+        self.assertTrue(dlg.success)
+        attached = {d["id"]: d["attached"] for d in client.list_usb_devices(req.name)}
+        self.assertTrue(attached[usb_id])
+        if hasattr(dlg, "close"):
+            dlg.close()
+
     def test_compute_ram_bounds_prevents_oom(self):
         # 15 GiB host (e.g. 16 GB laptop): must not default to 16 GB or allow >= 15 GB
         min_gb, max_gb, default_gb = compute_ram_bounds_gb(15.3)
@@ -108,19 +144,123 @@ class TestVmCreation(unittest.TestCase):
         # 32 GiB host: allows up to 29 GB, defaults to 16 GB
         self.assertEqual(compute_ram_bounds_gb(32.0), (4, 29, 16))
 
+        # 64 GiB host: the real installed RAM is the limit (no artificial 32 GB cap)
+        self.assertEqual(compute_ram_bounds_gb(64.0), (4, 61, 16))
+
         # Small 8 GiB host: clamps safely to 4 GB
         self.assertEqual(compute_ram_bounds_gb(7.8), (4, 4, 4))
 
         # Unknown host RAM: safe 8 GB fallback
         self.assertEqual(compute_ram_bounds_gb(None), (4, 32, 8))
 
+    def test_compute_cpu_bounds_uses_real_host_count(self):
+        self.assertEqual(compute_cpu_bounds(24), (2, 24, 6))
+        self.assertEqual(compute_cpu_bounds(4), (2, 4, 4))
+        self.assertEqual(compute_cpu_bounds(1), (1, 1, 1))
+        self.assertEqual(compute_cpu_bounds(None), (2, 16, 6))
+
+    def test_compute_disk_bounds_uses_real_free_space(self):
+        self.assertEqual(compute_disk_bounds_gb(512.4), (40, 512, 100))
+        self.assertEqual(compute_disk_bounds_gb(64.8), (40, 64, 64))
+        self.assertEqual(compute_disk_bounds_gb(20.0), (20, 20, 20))
+        self.assertEqual(compute_disk_bounds_gb(None), (40, 1024, 100))
+
+    def test_parse_capacity_accepts_mb_and_gb(self):
+        self.assertEqual(parse_capacity_mib("8 GB"), 8192)
+        self.assertEqual(parse_capacity_mib("8192 MB"), 8192)
+        self.assertEqual(parse_capacity_mib("1.5 GB"), 1536)
+        self.assertEqual(parse_capacity_mib("1536 MB"), 1536)
+        self.assertEqual(parse_capacity_mib("8192"), 8192)
+        self.assertEqual(parse_capacity_mib("8g"), 8192)
+        self.assertEqual(parse_capacity_mib("1,5 GB"), 1536)
+        self.assertIsNone(parse_capacity_mib("muito"))
+        self.assertIsNone(parse_capacity_mib(""))
+
+        self.assertEqual(parse_capacity_gb("100 GB"), 100.0)
+        self.assertEqual(parse_capacity_gb("102400 MB"), 100.0)
+        self.assertEqual(parse_capacity_gb("100"), 100.0)
+        self.assertEqual(parse_capacity_gb("102400", auto_mb_heuristic=True), 100.0)
+        self.assertAlmostEqual(parse_capacity_gb("1.5 TB"), 1536.0)
+        self.assertIsNone(parse_capacity_gb("10 PB"))
+        self.assertEqual(format_mib(8192), "8 GB")
+        self.assertEqual(format_mib(10240), "10 GB")
+        self.assertEqual(format_mib(1536), "1536 MB")
+
     def test_new_vm_dialog_ram_defaults_below_host_ram(self):
-        dlg = NewVmDialog(available_gpus=[], host_ram_gb=15.3)
+        dlg = NewVmDialog(
+            available_gpus=[],
+            host_ram_gb=15.3,
+            host_cpus=12,
+            free_disk_gb=512,
+        )
         self.assertAlmostEqual(dlg.host_ram_gb, 15.3)
+        self.assertEqual(dlg.max_ram_gb, 12)
+        self.assertEqual(dlg.max_cpu, 12)
+        self.assertEqual(dlg.max_disk_gb, 512)
         if QT_BACKEND != "MockQt":
-            self.assertEqual(dlg.slider_ram.maximum(), 12)
+            self.assertEqual(dlg.txt_ram.text(), "8 GB")
+            self.assertEqual(dlg.txt_disk.text(), "100 GB")
             req = dlg.get_request()
             self.assertEqual(req.memory_mib, 8192)
+            self.assertEqual(req.cpus, 6)
+            self.assertEqual(req.disk_size_gb, 100)
+
+    def test_wizard_navigation_and_mb_inputs(self):
+        dlg = NewVmDialog(
+            available_gpus=[],
+            host_ram_gb=32,
+            host_cpus=16,
+            free_disk_gb=512,
+        )
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_SYSTEM)
+        dlg._handle_next()
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_HARDWARE)
+
+        # Invalid RAM keeps the wizard on the hardware step and shows an error.
+        dlg.txt_ram.setText("1 GB")
+        dlg._handle_next()
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_HARDWARE)
+        self.assertIn("4", dlg.lbl_hw_error.text())
+
+        # Typed MB values are accepted and converted to canonical units.
+        dlg.txt_ram.setText("10240 MB")
+        dlg.txt_disk.setText("102400 MB")
+        self.assertTrue(dlg.validate_current_page())
+        req = dlg.get_request()
+        self.assertEqual(req.memory_mib, 10240)
+        self.assertEqual(req.disk_size_gb, 100)
+
+        # "Use maximum" fills the real host limits.
+        dlg._use_max_resources()
+        req = dlg.get_request()
+        self.assertEqual(req.cpus, 16)
+        self.assertEqual(req.memory_mib, 29 * 1024)
+        self.assertEqual(req.disk_size_gb, 512)
+
+        dlg.go_to_step(NewVmDialog.STEP_REVIEW)
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_REVIEW)
+        self.assertIn("macOS-Tahoe", dlg.lbl_review.text())
+        dlg.go_to_step(NewVmDialog.STEP_SYSTEM)
+        dlg.go_to_step(NewVmDialog.STEP_REVIEW)
+        dlg._handle_back()
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_EXTRAS)
+        dlg.close()
+
+    def test_wizard_usb_devices_are_attached_to_request(self):
+        client = ReimsCtlClient(mock=True)
+        dlg = NewVmDialog(
+            available_gpus=[],
+            host_ram_gb=32,
+            host_cpus=16,
+            free_disk_gb=512,
+            client=client,
+        )
+        self.assertGreaterEqual(len(dlg._usb_devices), 1)
+        dev_id = str(dlg._usb_devices[0]["id"])
+        dlg._usb_checkboxes[dev_id].setChecked(True)
+        req = dlg.get_request()
+        self.assertIn(dev_id, req.usb_devices)
+        dlg.close()
 
     def test_gpu_combo_does_not_hold_python_objects(self):
         """Regressão: item data não pode guardar o dataclass GpuDevice.
