@@ -23,6 +23,9 @@ cp -R "${REPO_ROOT}/packaging/templates/reims-gui/." "${STAGE_DIR}/"
 PYTHON_DEST="${STAGE_DIR}/usr/lib/python3/dist-packages/reims_gui"
 mkdir -p "${PYTHON_DEST}"
 cp -R "${REPO_ROOT}/reims-gui/src/reims_gui/." "${PYTHON_DEST}/"
+# Bytecode caches from the dev venv are not part of the package.
+find "${PYTHON_DEST}" -type d -name "__pycache__" -prune -exec rm -rf {} +
+find "${PYTHON_DEST}" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
 
 # Garante permissões de execução nos scripts
 chmod 755 "${STAGE_DIR}/DEBIAN"

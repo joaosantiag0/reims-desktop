@@ -43,7 +43,11 @@ from reims_gui.core.ctl_client import (
 )
 from reims_gui.core.models import DoctorHealth, GpuDevice, NewVmRequest, VmInfo
 from reims_gui.core.system_stats import SystemStatsSampler
-from reims_gui.i18n.translator import Translator, language_from_accept_header, normalize_language_tag
+from reims_gui.i18n.translator import (
+    Translator,
+    detect_system_language,
+    normalize_language_tag,
+)
 
 from reims_web import console as vm_console
 from reims_web import host_info
@@ -293,20 +297,22 @@ def create_app(
 
     @app.get("/api/i18n")
     def i18n(
-        request: Request,
         lang: str = Query(default="", pattern=r"^[a-z]{2}(_[A-Z]{2})?$"),
     ) -> Dict[str, Any]:
         if lang and not re.match(r"^[a-z]{2}(_[A-Z]{2})?$", lang):
             raise HTTPException(status_code=422, detail="invalid_lang")
         translator = Translator.get_instance()
-        # The browser's own language (Accept-Language) wins when no explicit
-        # ?lang= is requested, so the web console follows the OS language.
-        requested = lang or language_from_accept_header(request.headers.get("accept-language"))
-        code = normalize_language_tag(requested) or translator.current_language
+        # The host machine's language is the default. Browsers on the LAN can
+        # have a different UI language (and Accept-Language often advertises a
+        # website preference unrelated to the OS); the console belongs to the
+        # Reims host, so it must not flip to the client's language on its own.
+        system_code = detect_system_language()
+        code = normalize_language_tag(lang) or system_code
         translations = translator._translations.get(code) or translator._translations.get("en_US", {})
         # Read-only: a request must never flip the language of other clients.
         return {
             "current": code,
+            "system": system_code,
             "supported": ["en_US", "pt_BR", "es_ES"],
             "translations": translations,
         }
@@ -338,11 +344,16 @@ def create_app(
             graphics=str(body.get("graphics", "reims-vgpu")),
             displays=int(body.get("displays", 1)),
             resolution=body.get("resolution") or None,
+            refresh_rate=str(body.get("refresh_rate")).strip() if body.get("refresh_rate") else None,
             borderless=body.get("borderless") if "borderless" in body else None,
             audio_enabled=body.get("audio_enabled") if "audio_enabled" in body else None,
             network_enabled=body.get("network_enabled") if "network_enabled" in body else None,
             ssh_port=int(body["ssh_port"]) if body.get("ssh_port") is not None else None,
             mac_address=body.get("mac_address") or None,
+            forwards=[str(f).strip() for f in (body.get("forwards") or []) if str(f).strip()]
+            if isinstance(body.get("forwards"), list)
+            else [],
+            prev_lang=str(body.get("prev_lang") or "").strip(),
             logs_enabled=body.get("logs_enabled") if "logs_enabled" in body else None,
         )
         return {"task_id": tasks.start(ctl, req)}
@@ -365,7 +376,8 @@ def create_app(
     @app.post("/api/vms/{name}/start", dependencies=[Depends(require_auth)])
     def start_vm(name: str) -> Dict[str, bool]:
         if not ctl.start_vm(name):
-            raise HTTPException(status_code=500, detail="start_failed")
+            detail = str(getattr(ctl, "last_start_error", "") or "").strip()
+            raise HTTPException(status_code=500, detail=detail or "start_failed")
         return {"ok": True}
 
     @app.post("/api/vms/{name}/stop", dependencies=[Depends(require_auth)])
@@ -738,6 +750,18 @@ def create_app(
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+    @app.middleware("http")
+    async def cache_headers(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/assets/"):
+            # Vite emits content-hashed filenames: safe to cache forever.
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            # index.html and /api/i18n must always reflect the latest build and
+            # host language; cached HTML would keep loading the old bundle.
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     # Static SPA last, so /api/* takes precedence.
     app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True), name="static")

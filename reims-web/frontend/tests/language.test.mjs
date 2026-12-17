@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   FALLBACK_LANGUAGE,
+  LANGUAGE_STORAGE_KEY,
   detectLanguage,
   intlLocale,
   normalizeLanguageTag,
@@ -45,6 +46,22 @@ test("detectLanguage prefers an explicit stored choice", () => {
   );
 });
 
+test("detectLanguage uses the host system language before the browser", () => {
+  assert.equal(
+    detectLanguage({
+      stored: null,
+      system: "en_US",
+      languages: ["pt-BR"],
+      documentLang: "pt-BR",
+    }),
+    "en_US"
+  );
+  assert.equal(
+    detectLanguage({ stored: "es_ES", system: "en_US", languages: ["pt-BR"] }),
+    "es_ES"
+  );
+});
+
 test("detectLanguage falls back to English", () => {
   assert.equal(detectLanguage({ stored: null, languages: ["fr-FR"] }), FALLBACK_LANGUAGE);
   assert.equal(FALLBACK_LANGUAGE, "en_US");
@@ -54,4 +71,8 @@ test("intlLocale returns a BCP-47 tag", () => {
   assert.equal(intlLocale("pt_BR"), "pt-BR");
   assert.equal(intlLocale("en_US"), "en-US");
   assert.equal(intlLocale("es_ES"), "es-ES");
+});
+
+test("stored-language key is versioned to discard the legacy override", () => {
+  assert.equal(LANGUAGE_STORAGE_KEY, "reims_web_lang_v2");
 });

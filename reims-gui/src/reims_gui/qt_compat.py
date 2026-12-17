@@ -70,6 +70,8 @@ if not QT_BACKEND:
             return self.val
         def setText(self, text: str) -> None:
             self.text = _MockStr(text)
+        def setPlainText(self, text: str) -> None:
+            self.text = _MockStr(text)
         def toPlainText(self) -> str:
             return str(self.text)
         def append(self, text: str) -> None:
@@ -175,6 +177,8 @@ if not QT_BACKEND:
         QProgressBar = _MockQtObject
         QTextEdit = _MockQtObject
         QCheckBox = _MockQtObject
+        QStackedWidget = _MockQtObject
+        QFileDialog = _MockQtObject
 
     QtCore = _MockQtCore()  # type: ignore
     QtGui = _MockQtGui()  # type: ignore

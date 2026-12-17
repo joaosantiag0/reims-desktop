@@ -127,6 +127,14 @@ def set_language(lang_code: str) -> None:
     _update(KEY_LANGUAGE, str(lang_code))
 
 
+def clear_language() -> None:
+    """Drop the stored override so the app follows the OS language again."""
+    prefs_map = load_prefs()
+    if KEY_LANGUAGE in prefs_map:
+        prefs_map.pop(KEY_LANGUAGE, None)
+        save_prefs(prefs_map)
+
+
 # Services that are NEVER stopped by VM Mode (always kept alive).
 PROTECTED_VM_SERVICES: tuple[str, ...] = (
     "ssh.service",

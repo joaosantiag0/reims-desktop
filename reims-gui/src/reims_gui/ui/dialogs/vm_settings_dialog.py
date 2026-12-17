@@ -1,10 +1,15 @@
 from __future__ import annotations
-from typing import Dict, List, Optional
+import logging
+import os
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 
-from reims_gui.qt_compat import Qt, QtWidgets
+from reims_gui.qt_compat import QtWidgets
+
 QCheckBox = QtWidgets.QCheckBox
 QComboBox = QtWidgets.QComboBox
 QDialog = QtWidgets.QDialog
+QFileDialog = QtWidgets.QFileDialog
 QFormLayout = QtWidgets.QFormLayout
 QFrame = QtWidgets.QFrame
 QHBoxLayout = QtWidgets.QHBoxLayout
@@ -14,6 +19,7 @@ QMessageBox = QtWidgets.QMessageBox
 QPushButton = QtWidgets.QPushButton
 QScrollArea = QtWidgets.QScrollArea
 QSpinBox = QtWidgets.QSpinBox
+QTabWidget = QtWidgets.QTabWidget
 QTextEdit = QtWidgets.QTextEdit
 QVBoxLayout = QtWidgets.QVBoxLayout
 QWidget = QtWidgets.QWidget
@@ -21,6 +27,9 @@ QWidget = QtWidgets.QWidget
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import GpuDevice, VmSettings
 from reims_gui.i18n.translator import t
+from reims_gui.ui.dialogs.snapshots_dialog import SnapshotsDialog
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_env_text(raw: str) -> Dict[str, str]:
@@ -41,7 +50,7 @@ def _format_env_text(env: Dict[str, str]) -> str:
 
 
 class VmSettingsDialog(QDialog):
-    """Dialog to edit all `reims-ctl set` settings and maintenance actions for a VM."""
+    """Tabbed dialog to edit all `reims-ctl set` settings and maintenance actions."""
 
     def __init__(
         self,
@@ -59,41 +68,149 @@ class VmSettingsDialog(QDialog):
         self.client = client
         self.disk_size_gb = disk_size_gb
         self.disk_resized = False
+        self._usb_devices: List[Dict] = []
+        self._host_disks: List[Dict] = []
         self.setWindowTitle(t("vm_settings.title", name=vm_name))
-        self.setMinimumWidth(560)
-        self.resize(600, 660)
+        self.setMinimumWidth(680)
+        self.resize(760, 760)
         self._init_ui()
 
+    # ------------------------------------------------------------------ UI
     def _init_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 16, 16, 16)
-        root.setSpacing(12)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-        title = QLabel(t("vm_settings.title", name=self.vm_name))
-        title.setStyleSheet("font-size: 16px; font-weight: 700; color: #FFFFFF;")
-        root.addWidget(title)
+        # Header
+        header = QFrame()
+        header.setObjectName("vmSettingsHeader")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(22, 18, 22, 16)
+        header_layout.setSpacing(12)
 
+        icon = QLabel("⚙")
+        icon.setObjectName("settingsIconBadge")
+        icon.setFixedSize(42, 42)
+        header_layout.addWidget(icon)
+
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        title = QLabel(t("vm_settings.header_title"))
+        title.setObjectName("vmSettingsTitle")
         subtitle = QLabel(t("vm_settings.subtitle"))
-        subtitle.setStyleSheet("font-size: 11px; color: #94A3B8;")
-        root.addWidget(subtitle)
+        subtitle.setObjectName("vmSettingsSubtitle")
+        subtitle.setWordWrap(True)
+        title_box.addWidget(title)
+        title_box.addWidget(subtitle)
+        header_layout.addLayout(title_box, 1)
 
+        badge = QLabel(self.vm_name)
+        badge.setObjectName("settingsVmBadge")
+        header_layout.addWidget(badge)
+        root.addWidget(header)
+
+        # Tabs
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("vmSettingsTabs")
+        self.tabs.setDocumentMode(True)
+        root.addWidget(self.tabs, 1)
+
+        self.tabs.addTab(self._build_resources_tab(), t("vm_settings.tab.resources"))
+        self.tabs.addTab(self._build_display_tab(), t("vm_settings.tab.display"))
+        self.tabs.addTab(self._build_network_tab(), t("vm_settings.tab.network"))
+        self.tabs.addTab(self._build_devices_tab(), t("vm_settings.tab.devices"))
+        self.tabs.addTab(self._build_advanced_tab(), t("vm_settings.tab.advanced"))
+        self.tabs.addTab(self._build_maintenance_tab(), t("vm_settings.tab.maintenance"))
+
+        self._reload_usb_devices()
+        self._reload_host_disks()
+
+        # Footer
+        footer = QFrame()
+        footer.setObjectName("vmSettingsFooter")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(20, 12, 20, 16)
+        footer_layout.setSpacing(8)
+        footer_layout.addStretch()
+
+        self.btn_cancel = QPushButton(t("wizard.btn.cancel"))
+        self.btn_cancel.clicked.connect(self.reject)
+        footer_layout.addWidget(self.btn_cancel)
+
+        self.btn_save = QPushButton(t("vm_settings.btn_save"))
+        self.btn_save.setObjectName("primaryBtn")
+        self.btn_save.clicked.connect(self._handle_save)
+        footer_layout.addWidget(self.btn_save)
+        root.addWidget(footer)
+
+    def _make_tab(self) -> Tuple[QScrollArea, QVBoxLayout]:
         scroll = QScrollArea()
+        scroll.setObjectName("settingsScroll")
         scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
-        scroll.viewport().setStyleSheet("background: transparent;")
+        try:
+            scroll.viewport().setStyleSheet("background: transparent;")
+        except Exception:
+            pass
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
-        form = QFormLayout(container)
-        form.setVerticalSpacing(10)
-        form.setHorizontalSpacing(14)
+        container.setObjectName("settingsPage")
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(14)
+        scroll.setWidget(container)
+        return scroll, layout
 
-        # vCPUs
+    def _add_card(
+        self,
+        layout: QVBoxLayout,
+        title_key: str,
+        hint_key: Optional[str] = None,
+        object_name: str = "settingsCard",
+    ) -> QFormLayout:
+        card = QFrame()
+        card.setObjectName(object_name)
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(16, 14, 16, 14)
+        outer.setSpacing(8)
+
+        title = QLabel(t(title_key))
+        title.setObjectName("settingsCardTitle")
+        outer.addWidget(title)
+
+        if hint_key:
+            hint = QLabel(t(hint_key))
+            hint.setObjectName("settingsHint")
+            hint.setWordWrap(True)
+            outer.addWidget(hint)
+
+        form = QFormLayout()
+        form.setVerticalSpacing(10)
+        form.setHorizontalSpacing(16)
+        outer.addLayout(form)
+        layout.addWidget(card)
+        return form
+
+    def _add_inline_hint(self, form: QFormLayout, text_key: str) -> QLabel:
+        hint = QLabel(t(text_key))
+        hint.setObjectName("settingsHint")
+        hint.setWordWrap(True)
+        form.addRow("", hint)
+        return hint
+
+    def _build_resources_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        form = self._add_card(
+            layout,
+            "vm_settings.card.resources",
+            "vm_settings.hint.resources",
+        )
+
         self.spin_cpus = QSpinBox()
         self.spin_cpus.setRange(1, 256)
         self.spin_cpus.setValue(self.settings.cpus)
+        self.spin_cpus.setSuffix(" vCPU")
         form.addRow(t("vm_settings.cpus"), self.spin_cpus)
 
-        # RAM (MiB)
         self.spin_memory = QSpinBox()
         self.spin_memory.setRange(2048, 262144)
         self.spin_memory.setSingleStep(1024)
@@ -101,59 +218,12 @@ class VmSettingsDialog(QDialog):
         self.spin_memory.setValue(max(2048, self.settings.memory_mib))
         form.addRow(t("vm_settings.memory_mib"), self.spin_memory)
 
-        # Graphics
-        self.cmb_graphics = QComboBox()
-        self.cmb_graphics.addItem("reims-vgpu (Vulkan)", "reims-vgpu")
-        self.cmb_graphics.addItem("vmware-svga", "vmware-svga")
-        idx_gfx = self.cmb_graphics.findData(self.settings.graphics)
-        if isinstance(idx_gfx, int) and idx_gfx >= 0:
-            self.cmb_graphics.setCurrentIndex(idx_gfx)
-        form.addRow(t("vm_settings.graphics"), self.cmb_graphics)
+        form = self._add_card(
+            layout,
+            "vm_settings.card.storage",
+            "vm_settings.hint.storage",
+        )
 
-        # GPU
-        self.cmb_gpu = QComboBox()
-        self.cmb_gpu.addItem(t("wizard.gpu.auto"), "")
-        for gpu in self.available_gpus:
-            self.cmb_gpu.addItem(gpu.name, gpu.name)
-        if self.settings.gpu_name:
-            idx_gpu = self.cmb_gpu.findData(self.settings.gpu_name)
-            if isinstance(idx_gpu, int) and idx_gpu >= 0:
-                self.cmb_gpu.setCurrentIndex(idx_gpu)
-        form.addRow(t("vm_settings.gpu"), self.cmb_gpu)
-
-        # Displays (1-4)
-        self.spin_displays = QSpinBox()
-        self.spin_displays.setRange(1, 4)
-        self.spin_displays.setValue(max(1, min(4, self.settings.displays)))
-        form.addRow(t("vm_settings.displays"), self.spin_displays)
-
-        # Resolution
-        self.txt_resolution = QLineEdit()
-        self.txt_resolution.setText(self.settings.resolution or "1920x1080")
-        self.txt_resolution.setPlaceholderText("1920x1080")
-        form.addRow(t("vm_settings.resolution"), self.txt_resolution)
-
-        # A VM roda SEMPRE em tela cheia (janela sem bordas cobrindo o monitor):
-        # a opção de janela foi removida a pedido — o Modo VM esconde o desktop
-        # e o único app da tela é o guest. Não há checkbox; o valor é fixo.
-        self.chk_borderless = QCheckBox(t("vm_settings.borderless"))
-        self.chk_borderless.setChecked(True)
-        self.chk_borderless.setVisible(False)
-
-        self.chk_capture = QCheckBox(t("vm_settings.capture"))
-        self.chk_capture.setChecked(self.settings.capture)
-        form.addRow("", self.chk_capture)
-
-        # Disk controller
-        self.cmb_disk_ctrl = QComboBox()
-        for ctrl in ("ahci", "nvme", "virtio"):
-            self.cmb_disk_ctrl.addItem(ctrl.upper(), ctrl)
-        idx_ctrl = self.cmb_disk_ctrl.findData(self.settings.disk_controller)
-        if isinstance(idx_ctrl, int) and idx_ctrl >= 0:
-            self.cmb_disk_ctrl.setCurrentIndex(idx_ctrl)
-        form.addRow(t("vm_settings.disk_controller"), self.cmb_disk_ctrl)
-
-        # Virtual disk expand row
         disk_frame = QFrame()
         disk_layout = QHBoxLayout(disk_frame)
         disk_layout.setContentsMargins(0, 0, 0, 0)
@@ -161,7 +231,7 @@ class VmSettingsDialog(QDialog):
 
         size_str = f"{self.disk_size_gb:.0f} GB" if self.disk_size_gb else "Auto"
         self.lbl_disk_size = QLabel(size_str)
-        self.lbl_disk_size.setStyleSheet("color: #CBD5E1; font-weight: 600;")
+        self.lbl_disk_size.setStyleSheet("color: #E2E8F0; font-weight: 700;")
         disk_layout.addWidget(self.lbl_disk_size)
 
         self.spin_expand_gb = QSpinBox()
@@ -175,10 +245,69 @@ class VmSettingsDialog(QDialog):
         self.btn_expand_disk.clicked.connect(self._handle_expand_disk)
         disk_layout.addWidget(self.btn_expand_disk)
         disk_layout.addStretch()
-
         form.addRow(t("vm_settings.disk_size"), disk_frame)
 
-        # Audio enabled + backend
+        self.cmb_disk_ctrl = QComboBox()
+        for ctrl in ("ahci", "nvme", "virtio"):
+            self.cmb_disk_ctrl.addItem(ctrl.upper(), ctrl)
+        idx_ctrl = self.cmb_disk_ctrl.findData(self.settings.disk_controller)
+        if isinstance(idx_ctrl, int) and idx_ctrl >= 0:
+            self.cmb_disk_ctrl.setCurrentIndex(idx_ctrl)
+        form.addRow(t("vm_settings.disk_controller"), self.cmb_disk_ctrl)
+
+        layout.addStretch()
+        return scroll
+
+    def _build_display_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        form = self._add_card(layout, "vm_settings.card.display")
+
+        self.cmb_graphics = QComboBox()
+        self.cmb_graphics.addItem("reims-vgpu (Vulkan)", "reims-vgpu")
+        self.cmb_graphics.addItem("vmware-svga", "vmware-svga")
+        idx_gfx = self.cmb_graphics.findData(self.settings.graphics)
+        if isinstance(idx_gfx, int) and idx_gfx >= 0:
+            self.cmb_graphics.setCurrentIndex(idx_gfx)
+        form.addRow(t("vm_settings.graphics"), self.cmb_graphics)
+
+        self.cmb_gpu = QComboBox()
+        self.cmb_gpu.addItem(t("wizard.gpu.auto"), "")
+        for gpu in self.available_gpus:
+            self.cmb_gpu.addItem(gpu.name, gpu.name)
+        if self.settings.gpu_name:
+            idx_gpu = self.cmb_gpu.findData(self.settings.gpu_name)
+            if isinstance(idx_gpu, int) and idx_gpu >= 0:
+                self.cmb_gpu.setCurrentIndex(idx_gpu)
+        form.addRow(t("vm_settings.gpu"), self.cmb_gpu)
+
+        self.spin_displays = QSpinBox()
+        self.spin_displays.setRange(1, 4)
+        self.spin_displays.setValue(max(1, min(4, self.settings.displays)))
+        form.addRow(t("vm_settings.displays"), self.spin_displays)
+
+        self.txt_resolution = QLineEdit()
+        self.txt_resolution.setText(self.settings.resolution or "1920x1080")
+        self.txt_resolution.setPlaceholderText("1920x1080")
+        form.addRow(t("vm_settings.resolution"), self.txt_resolution)
+
+        self.txt_refresh_rate = QLineEdit()
+        self.txt_refresh_rate.setText(self.settings.refresh_rate or "")
+        self.txt_refresh_rate.setPlaceholderText(t("vm_settings.refresh_rate_placeholder"))
+        form.addRow(t("vm_settings.refresh_rate"), self.txt_refresh_rate)
+
+        # A VM roda SEMPRE em tela cheia (janela sem bordas cobrindo o monitor):
+        # a opção de janela foi removida a pedido — o Modo VM esconde o desktop
+        # e o único app da tela é o guest. Não há checkbox; o valor é fixo.
+        self.chk_borderless = QCheckBox(t("vm_settings.borderless"))
+        self.chk_borderless.setChecked(True)
+        self.chk_borderless.setVisible(False)
+
+        self.chk_capture = QCheckBox(t("vm_settings.capture"))
+        self.chk_capture.setChecked(self.settings.capture)
+        form.addRow("", self.chk_capture)
+
+        form = self._add_card(layout, "vm_settings.card.audio")
         self.chk_audio = QCheckBox(t("vm_settings.audio_enabled"))
         self.chk_audio.setChecked(self.settings.audio_enabled)
         form.addRow("", self.chk_audio)
@@ -191,7 +320,14 @@ class VmSettingsDialog(QDialog):
             self.cmb_audio_backend.setCurrentIndex(idx_ab)
         form.addRow(t("vm_settings.audio_backend"), self.cmb_audio_backend)
 
-        # Network enabled + SSH port + MAC
+        layout.addStretch()
+        return scroll
+
+    def _build_network_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        form = self._add_card(layout, "vm_settings.card.network")
+
         self.chk_network = QCheckBox(t("vm_settings.network_enabled"))
         self.chk_network.setChecked(self.settings.network_enabled)
         form.addRow("", self.chk_network)
@@ -206,14 +342,119 @@ class VmSettingsDialog(QDialog):
         self.txt_mac.setPlaceholderText("52:54:00:12:34:56")
         form.addRow(t("vm_settings.mac_address"), self.txt_mac)
 
-        # Stop timeout
+        self.txt_forwards = QTextEdit()
+        self.txt_forwards.setPlainText("\n".join(self.settings.forwards or []))
+        self.txt_forwards.setPlaceholderText(t("vm_settings.forwards_placeholder"))
+        self.txt_forwards.setMaximumHeight(90)
+        form.addRow(t("vm_settings.forwards"), self.txt_forwards)
+        self._add_inline_hint(form, "vm_settings.hint.forwards")
+
+        layout.addStretch()
+        return scroll
+
+    def _build_devices_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        # USB passthrough
+        form = self._add_card(
+            layout,
+            "vm_settings.card.usb",
+            "vm_settings.hint.usb",
+        )
+        usb_frame = QFrame()
+        usb_layout = QHBoxLayout(usb_frame)
+        usb_layout.setContentsMargins(0, 0, 0, 0)
+        usb_layout.setSpacing(8)
+        self.cmb_usb = QComboBox()
+        usb_layout.addWidget(self.cmb_usb, 1)
+        self.btn_usb_toggle = QPushButton(t("vm_settings.btn_usb_toggle"))
+        self.btn_usb_toggle.setObjectName("secondaryBtn")
+        self.btn_usb_toggle.clicked.connect(self._handle_usb_toggle)
+        usb_layout.addWidget(self.btn_usb_toggle)
+        self.btn_usb_refresh = QPushButton(t("vm_settings.btn_refresh"))
+        self.btn_usb_refresh.setObjectName("ghostBtn")
+        self.btn_usb_refresh.clicked.connect(self._reload_usb_devices)
+        usb_layout.addWidget(self.btn_usb_refresh)
+        form.addRow("", usb_frame)
+
+        # Host disks passthrough
+        form = self._add_card(
+            layout,
+            "vm_settings.card.host_disks",
+            "vm_settings.hint.host_disks",
+        )
+        disks_frame = QFrame()
+        disks_layout = QHBoxLayout(disks_frame)
+        disks_layout.setContentsMargins(0, 0, 0, 0)
+        disks_layout.setSpacing(8)
+        self.cmb_host_disks = QComboBox()
+        disks_layout.addWidget(self.cmb_host_disks, 1)
+        self.btn_disk_toggle = QPushButton(t("vm_settings.btn_disk_toggle"))
+        self.btn_disk_toggle.setObjectName("secondaryBtn")
+        self.btn_disk_toggle.clicked.connect(self._handle_disk_toggle)
+        disks_layout.addWidget(self.btn_disk_toggle)
+        self.btn_disk_refresh = QPushButton(t("vm_settings.btn_refresh"))
+        self.btn_disk_refresh.setObjectName("ghostBtn")
+        self.btn_disk_refresh.clicked.connect(self._reload_host_disks)
+        disks_layout.addWidget(self.btn_disk_refresh)
+        form.addRow("", disks_frame)
+
+        # Shared host folder (vvfat USB drive)
+        form = self._add_card(
+            layout,
+            "vm_settings.card.shared_folder",
+            "vm_settings.hint.shared_folder",
+            object_name="folderShareCard",
+        )
+        folder_frame = QFrame()
+        folder_layout = QHBoxLayout(folder_frame)
+        folder_layout.setContentsMargins(0, 0, 0, 0)
+        folder_layout.setSpacing(8)
+        self.txt_shared_folder = QLineEdit()
+        self.txt_shared_folder.setText(getattr(self.settings, "shared_folder", "") or "")
+        self.txt_shared_folder.setPlaceholderText(
+            t("vm_settings.shared_folder_placeholder")
+        )
+        self.txt_shared_folder.textChanged.connect(self._on_shared_folder_changed)
+        folder_layout.addWidget(self.txt_shared_folder, 1)
+        self.btn_browse_shared_folder = QPushButton(
+            t("vm_settings.btn_browse_folder")
+        )
+        self.btn_browse_shared_folder.setObjectName("secondaryBtn")
+        self.btn_browse_shared_folder.clicked.connect(self._handle_browse_shared_folder)
+        folder_layout.addWidget(self.btn_browse_shared_folder)
+        self.btn_clear_shared_folder = QPushButton(
+            t("vm_settings.btn_clear_folder")
+        )
+        self.btn_clear_shared_folder.setObjectName("ghostBtn")
+        self.btn_clear_shared_folder.clicked.connect(self._handle_clear_shared_folder)
+        folder_layout.addWidget(self.btn_clear_shared_folder)
+        form.addRow(t("vm_settings.shared_folder_path"), folder_frame)
+
+        self.lbl_shared_folder_status = QLabel()
+        self.lbl_shared_folder_status.setObjectName("settingsStatusMuted")
+        self.lbl_shared_folder_status.setWordWrap(True)
+        form.addRow("", self.lbl_shared_folder_status)
+        self._update_shared_folder_status()
+
+        layout.addStretch()
+        return scroll
+
+    def _build_advanced_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        form = self._add_card(
+            layout,
+            "vm_settings.card.logs",
+            "vm_settings.hint.logs",
+        )
+
         self.spin_stop_timeout = QSpinBox()
         self.spin_stop_timeout.setRange(0, 3600)
         self.spin_stop_timeout.setSuffix(" s")
         self.spin_stop_timeout.setValue(max(0, self.settings.stop_timeout_secs))
         form.addRow(t("vm_settings.stop_timeout"), self.spin_stop_timeout)
 
-        # Logs + level
         self.chk_logs = QCheckBox(t("vm_settings.logs_enabled"))
         self.chk_logs.setChecked(self.settings.logs_enabled)
         form.addRow("", self.chk_logs)
@@ -223,25 +464,67 @@ class VmSettingsDialog(QDialog):
         self.txt_log_level.setPlaceholderText("info")
         form.addRow(t("vm_settings.log_level"), self.txt_log_level)
 
-        # Extra QEMU args & Env
+        form = self._add_card(
+            layout,
+            "vm_settings.card.advanced",
+            "vm_settings.hint.advanced",
+        )
+
         self.txt_extra_args = QLineEdit()
         self.txt_extra_args.setText(self.settings.extra_args)
+        self.txt_extra_args.setPlaceholderText("-device ...")
         form.addRow(t("vm_settings.extra_args"), self.txt_extra_args)
 
         self.txt_extra_env = QTextEdit()
         self.txt_extra_env.setPlainText(_format_env_text(self.settings.extra_env))
-        self.txt_extra_env.setMaximumHeight(80)
+        self.txt_extra_env.setPlaceholderText("REIMS_VGPU_WINDOW=0")
+        self.txt_extra_env.setMaximumHeight(110)
         form.addRow(t("vm_settings.extra_env"), self.txt_extra_env)
 
-        # Maintenance row (Insert/Eject installer, Update OpenCore, Report)
-        maint_frame = QFrame()
-        maint_layout = QHBoxLayout(maint_frame)
-        maint_layout.setContentsMargins(0, 8, 0, 0)
-        maint_layout.setSpacing(8)
+        layout.addStretch()
+        return scroll
+
+    def _build_maintenance_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        form = self._add_card(
+            layout,
+            "vm_settings.card.installer",
+            "vm_settings.hint.installer",
+        )
+        installer_frame = QFrame()
+        installer_layout = QHBoxLayout(installer_frame)
+        installer_layout.setContentsMargins(0, 0, 0, 0)
+        installer_layout.setSpacing(8)
+        self.txt_installer_path = QLineEdit()
+        self.txt_installer_path.setPlaceholderText("/path/to/BaseSystem.dmg")
+        installer_layout.addWidget(self.txt_installer_path, 1)
+        self.btn_insert = QPushButton(t("vm_settings.btn_insert_installer"))
+        self.btn_insert.setObjectName("secondaryBtn")
+        self.btn_insert.clicked.connect(self._handle_insert_installer)
+        installer_layout.addWidget(self.btn_insert)
+        form.addRow(t("vm_settings.installer"), installer_frame)
 
         self.btn_eject = QPushButton(t("vm_settings.btn_eject_installer"))
         self.btn_eject.clicked.connect(self._handle_eject)
-        maint_layout.addWidget(self.btn_eject)
+        form.addRow("", self.btn_eject)
+
+        self.chk_boot_selection = QCheckBox(t("vm_settings.boot_selection"))
+        form.addRow("", self.chk_boot_selection)
+
+        form = self._add_card(
+            layout,
+            "vm_settings.card.maintenance",
+            "vm_settings.hint.maintenance",
+        )
+        maint_frame = QFrame()
+        maint_layout = QHBoxLayout(maint_frame)
+        maint_layout.setContentsMargins(0, 0, 0, 0)
+        maint_layout.setSpacing(8)
+
+        self.btn_snapshots = QPushButton(t("vm_settings.btn_snapshots"))
+        self.btn_snapshots.clicked.connect(self._handle_snapshots)
+        maint_layout.addWidget(self.btn_snapshots)
 
         self.btn_opencore = QPushButton(t("vm_settings.btn_update_opencore"))
         self.btn_opencore.clicked.connect(self._handle_update_opencore)
@@ -250,25 +533,74 @@ class VmSettingsDialog(QDialog):
         self.btn_report = QPushButton(t("vm_settings.btn_report"))
         self.btn_report.clicked.connect(self._handle_report)
         maint_layout.addWidget(self.btn_report)
+        maint_layout.addStretch()
 
-        form.addRow(t("vm_settings.maintenance"), maint_frame)
+        form.addRow("", maint_frame)
 
-        scroll.setWidget(container)
-        root.addWidget(scroll)
+        layout.addStretch()
+        return scroll
 
-        # Dialog buttons
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-        self.btn_cancel = QPushButton(t("wizard.btn.cancel"))
-        self.btn_cancel.clicked.connect(self.reject)
-        btn_row.addWidget(self.btn_cancel)
+    # ------------------------------------------------------- shared folder
+    def _on_shared_folder_changed(self, *_args) -> None:
+        self._update_shared_folder_status()
 
-        self.btn_save = QPushButton(t("vm_settings.btn_save"))
-        self.btn_save.setObjectName("primaryBtn")
-        self.btn_save.clicked.connect(self.accept)
-        btn_row.addWidget(self.btn_save)
-        root.addLayout(btn_row)
+    def _update_shared_folder_status(self) -> None:
+        path = (self.txt_shared_folder.text() or "").strip()
+        if not path:
+            text = t("vm_settings.shared_folder_empty")
+            object_name = "settingsStatusMuted"
+        elif "," in path or not os.path.isabs(path) or not os.path.isdir(path):
+            text = t("vm_settings.shared_folder_invalid")
+            object_name = "settingsStatusWarn"
+        else:
+            text = t("vm_settings.shared_folder_ok")
+            object_name = "settingsStatusOk"
+        self.lbl_shared_folder_status.setText(text)
+        self.lbl_shared_folder_status.setObjectName(object_name)
+        try:
+            style = self.lbl_shared_folder_status.style()
+            style.unpolish(self.lbl_shared_folder_status)
+            style.polish(self.lbl_shared_folder_status)
+        except Exception:
+            pass
 
+    def _handle_browse_shared_folder(self, *_args) -> None:
+        current = (self.txt_shared_folder.text() or "").strip()
+        start = current if os.path.isdir(current) else str(Path.home())
+        try:
+            chosen = QFileDialog.getExistingDirectory(
+                self, t("vm_settings.btn_browse_folder"), start
+            )
+        except Exception as exc:
+            logger.debug("Could not open folder picker: %s", exc)
+            chosen = ""
+        if isinstance(chosen, str) and chosen.strip():
+            self.txt_shared_folder.setText(chosen.strip())
+            self._update_shared_folder_status()
+
+    def _handle_clear_shared_folder(self, *_args) -> None:
+        self.txt_shared_folder.setText("")
+        self._update_shared_folder_status()
+
+    def _shared_folder_is_valid(self) -> bool:
+        path = (self.txt_shared_folder.text() or "").strip()
+        if not path:
+            return True
+        if "," in path or not os.path.isabs(path) or not os.path.isdir(path):
+            QMessageBox.warning(
+                self,
+                t("vm_settings.card.shared_folder"),
+                t("vm_settings.shared_folder_invalid"),
+            )
+            return False
+        return True
+
+    def _handle_save(self, *_args) -> None:
+        if not self._shared_folder_is_valid():
+            return
+        self.accept()
+
+    # ------------------------------------------------------------ maintenance
     def _handle_eject(self) -> None:
         try:
             msg = self.client.eject_installer(self.vm_name)
@@ -276,12 +608,114 @@ class VmSettingsDialog(QDialog):
         except Exception as e:
             QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
 
-    def _handle_update_opencore(self) -> None:
+    def _handle_insert_installer(self) -> None:
+        path = (self.txt_installer_path.text() or "").strip()
+        if not path:
+            return
         try:
-            msg = self.client.update_opencore(self.vm_name)
+            msg = self.client.insert_installer(self.vm_name, path)
+            self.txt_installer_path.setText("")
             QMessageBox.information(self, t("vm_settings.maintenance"), msg or "OK")
         except Exception as e:
             QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
+
+    def _handle_snapshots(self) -> None:
+        try:
+            dlg = SnapshotsDialog(
+                vm_name=self.vm_name,
+                client=self.client,
+                parent=self,
+            )
+            dlg.exec()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
+
+    def _handle_update_opencore(self) -> None:
+        try:
+            boot_selection = True if bool(self.chk_boot_selection.isChecked()) else None
+            msg = self.client.update_opencore(self.vm_name, boot_selection=boot_selection)
+            QMessageBox.information(self, t("vm_settings.maintenance"), msg or "OK")
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
+
+    def _populate_usb_combo(self) -> None:
+        combo = self.cmb_usb
+        if hasattr(combo, "clear"):
+            combo.clear()
+        for dev in self._usb_devices:
+            mark = "✓" if dev.get("attached") else "○"
+            label = f"{mark} {dev.get('name', '')} ({dev.get('id', '')})"
+            if dev.get("port"):
+                label += f" [{dev['port']}]"
+            combo.addItem(label, dev.get("id", ""))
+
+    def _reload_usb_devices(self) -> None:
+        try:
+            self._usb_devices = list(self.client.list_usb_devices(self.vm_name))
+        except Exception as e:
+            self._usb_devices = []
+            logger.debug("Could not list USB devices: %s", e)
+        self._populate_usb_combo()
+
+    def _populate_disks_combo(self) -> None:
+        combo = self.cmb_host_disks
+        if hasattr(combo, "clear"):
+            combo.clear()
+        for disk in self._host_disks:
+            mark = "✓" if disk.get("attached") else "○"
+            combo.addItem(f"{mark} {disk.get('name', '')} ({disk.get('path', '')})", disk.get("path", ""))
+
+    def _reload_host_disks(self) -> None:
+        try:
+            self._host_disks = list(self.client.list_host_disks(self.vm_name))
+        except Exception as e:
+            self._host_disks = []
+            logger.debug("Could not list host disks: %s", e)
+        self._populate_disks_combo()
+
+    def _selected_device(self, devices: List[Dict]) -> Optional[Dict]:
+        if not devices:
+            return None
+        combo = self.cmb_usb if devices is self._usb_devices else self.cmb_host_disks
+        try:
+            idx = int(combo.currentIndex())
+        except Exception:
+            idx = 0
+        if 0 <= idx < len(devices):
+            return devices[idx]
+        return devices[0]
+
+    def _handle_usb_toggle(self) -> None:
+        dev = self._selected_device(self._usb_devices)
+        if not dev:
+            return
+        dev_id = str(dev.get("id") or "")
+        if not dev_id:
+            return
+        try:
+            if dev.get("attached"):
+                self.client.change_usb_devices(self.vm_name, remove=[dev_id])
+            else:
+                self.client.change_usb_devices(self.vm_name, add=[dev_id])
+            self._reload_usb_devices()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.usb_devices"), str(e))
+
+    def _handle_disk_toggle(self) -> None:
+        disk = self._selected_device(self._host_disks)
+        if not disk:
+            return
+        path = str(disk.get("path") or "")
+        if not path:
+            return
+        try:
+            if disk.get("attached"):
+                self.client.change_host_disks(self.vm_name, remove=[path])
+            else:
+                self.client.change_host_disks(self.vm_name, add=[path])
+            self._reload_host_disks()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.host_disks"), str(e))
 
     def _handle_report(self) -> None:
         try:
@@ -325,6 +759,7 @@ class VmSettingsDialog(QDialog):
             gpu_name=str(gpu_data) if gpu_data else None,
             displays=int(self.spin_displays.value()),
             resolution=(self.txt_resolution.text() or "1920x1080").strip(),
+            refresh_rate=(self.txt_refresh_rate.text() or "").strip(),
             borderless=True,  # sempre tela cheia
             capture=bool(self.chk_capture.isChecked()),
             audio_enabled=bool(self.chk_audio.isChecked()),
@@ -332,10 +767,16 @@ class VmSettingsDialog(QDialog):
             network_enabled=bool(self.chk_network.isChecked()),
             ssh_port=int(self.spin_ssh.value()),
             mac_address=(self.txt_mac.text() or "").strip(),
+            forwards=[
+                line.strip()
+                for line in (self.txt_forwards.toPlainText() or "").splitlines()
+                if line.strip()
+            ],
             disk_controller=str(ctrl_data or "ahci"),
             logs_enabled=bool(self.chk_logs.isChecked()),
             log_level=(self.txt_log_level.text() or "info").strip(),
             stop_timeout_secs=int(self.spin_stop_timeout.value()),
             extra_args=(self.txt_extra_args.text() or "").strip(),
+            shared_folder=(self.txt_shared_folder.text() or "").strip(),
             extra_env=_parse_env_text(self.txt_extra_env.toPlainText()),
         )

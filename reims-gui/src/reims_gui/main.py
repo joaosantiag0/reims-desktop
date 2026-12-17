@@ -13,7 +13,7 @@ from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.single_instance import SingleInstance, activate_existing_window
 from reims_gui.i18n.translator import Translator, normalize_language_tag
 from reims_gui.ui.main_window import MainWindow
-from reims_gui.ui.theme import DARK_THEME_QSS
+from reims_gui.ui.theme import apply_theme
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +50,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Reims Desktop")
     app.setOrganizationName("Reims Desktop")
-    app.setStyleSheet(DARK_THEME_QSS)
+    apply_theme(app)
 
     # Initialize translator: an explicit --lang wins, then the language the
     # user picked in Settings, and finally the OS language (Translator default).

@@ -100,3 +100,29 @@ def test_language_selection_is_persisted(tmp_path, monkeypatch) -> None:
     finally:
         translator.set_language(original)
         dlg.close()
+        prefs.clear_language()
+
+
+def test_language_system_option_clears_override(tmp_path, monkeypatch) -> None:
+    _get_app()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("LANG", "en_US.UTF-8")
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES"):
+        monkeypatch.delenv(var, raising=False)
+    from reims_gui.core import prefs
+    from reims_gui.i18n.translator import Translator
+
+    translator = Translator.get_instance()
+    original = translator.current_language
+    prefs.set_language("pt_BR")
+    dlg = SettingsDialog(mock=True)
+    try:
+        assert dlg.cmb_lang.findData("system") >= 0
+        dlg.cmb_lang.itemData = lambda _index: "system"
+        dlg._handle_language_selection(0)
+        assert prefs.get_language() is None
+        assert translator.current_language == "en_US"
+    finally:
+        translator.set_language(original)
+        dlg.close()
+        prefs.clear_language()

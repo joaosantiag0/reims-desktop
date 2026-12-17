@@ -68,6 +68,8 @@ class TestPrefs(PrefsEnvTestCase):
         self.assertEqual(prefs.get_language(), "en_US")
         prefs.set_language("pt_BR")
         self.assertEqual(prefs.get_language(), "pt_BR")
+        prefs.clear_language()
+        self.assertIsNone(prefs.get_language())
 
     def test_corrupt_file_returns_empty(self):
         prefs.config_file().parent.mkdir(parents=True, exist_ok=True)

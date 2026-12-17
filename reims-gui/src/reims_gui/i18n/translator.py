@@ -74,8 +74,17 @@ def language_from_accept_header(header: Optional[str]) -> Optional[str]:
 
 
 def _system_locale_name() -> Optional[str]:
+    """Return the C library's message locale (``LC_MESSAGES``).
+
+    ``locale.getlocale()`` defaults to ``LC_CTYPE``, which only describes
+    character classification and is frequently pinned to another language by
+    the keyboard/session setup (for example ``LC_CTYPE=pt_BR.UTF-8`` on an
+    English desktop). Reading that category as the UI language would wrongly
+    override ``LANG``/``LC_MESSAGES`` when no session variable is present.
+    """
     try:
-        name = locale.getlocale()[0]
+        category = getattr(locale, "LC_MESSAGES", locale.LC_CTYPE)
+        name = locale.getlocale(category)[0]
     except Exception:  # pragma: no cover - platform dependent
         return None
     return name if isinstance(name, str) else None
