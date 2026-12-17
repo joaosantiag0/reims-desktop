@@ -1,0 +1,96 @@
+name: Spike Golden Gate Linux build
+
+# Manual spike: prove or disprove that tqmane's pinned Golden Gate forks
+# (reims-vgpu and qemu-reims-vgpu) compile on Linux x86-64 (ubuntu-24.04).
+# Build only: no VM run, no GUI, no packaging, no release, no .deb publish.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-golden-gate-linux-build
+  cancel-in-progress: false
+
+jobs:
+  build-golden-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout reims-desktop
+        uses: actions/checkout@v4
+
+      - name: Clone and pin reims-vgpu
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          REIMS_PIN=000f4824e0b0d02b5a286965df8892234c9fb89e
+          git clone https://github.com/tqmane/reims-vgpu.git reims-vgpu
+          git -C reims-vgpu checkout "$REIMS_PIN"
+          ACTUAL="$(git -C reims-vgpu rev-parse HEAD)"
+          echo "reims-vgpu HEAD: $ACTUAL"
+          test "$ACTUAL" = "$REIMS_PIN"
+
+      - name: Clone and pin qemu-reims-vgpu into vendor/qemu
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          QEMU_PIN=335289fb4ab646198c869545cb97bc12e47f0ef2
+          git clone https://github.com/tqmane/qemu-reims-vgpu.git reims-vgpu/vendor/qemu
+          git -C reims-vgpu/vendor/qemu checkout "$QEMU_PIN"
+          ACTUAL="$(git -C reims-vgpu/vendor/qemu rev-parse HEAD)"
+          echo "qemu-reims-vgpu HEAD: $ACTUAL"
+          test "$ACTUAL" = "$QEMU_PIN"
+          test -f reims-vgpu/vendor/qemu/configure
+          echo "vendor/qemu/configure present"
+
+      - name: Build with install-ctl.sh
+        working-directory: ${{ github.workspace }}/reims-vgpu
+        env:
+          REIMS_INSTALL_SKIP_HOST_CHECKS: "1"
+        run: |
+          set -o pipefail
+          scripts/install-ctl.sh --yes 2>&1 | tee "$GITHUB_WORKSPACE/install-ctl.log"
+
+      - name: Verify build outputs and print evidence
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          echo "== reims-ctl / reims-util =="
+          ls -l "$HOME/.cargo/bin/reims-ctl" "$HOME/.cargo/bin/reims-util"
+          "$HOME/.cargo/bin/reims-ctl" --help > reims-ctl-help.txt
+          head -n 20 reims-ctl-help.txt
+
+          QEMU="$HOME/.local/share/reims-ctl/qemu/current/bin/qemu-system-x86_64"
+          echo "== QEMU binary =="
+          ls -l "$QEMU"
+          "$QEMU" --version
+
+          echo "== reims-graphics-pci device =="
+          "$QEMU" -device help > qemu-device-help.txt 2>&1
+          grep -F reims-graphics-pci qemu-device-help.txt
+
+          echo "== kvm accelerator =="
+          "$QEMU" -accel help > qemu-accel-help.txt 2>&1
+          cat qemu-accel-help.txt
+          grep -F kvm qemu-accel-help.txt >/dev/null
+          echo "kvm present in -accel help"
+
+          echo "== ldd (no missing libraries) =="
+          ldd "$QEMU" | tee ldd-qemu.txt
+          if grep -F "not found" ldd-qemu.txt; then
+            echo "ldd reported missing libraries" >&2
+            exit 1
+          fi
+          echo "ldd: no missing libraries"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-gate-install-ctl-log
+          path: ${{ github.workspace }}/install-ctl.log
+          if-no-files-found: warn
+          retention-days: 14
