@@ -13,6 +13,7 @@ QPushButton = QtWidgets.QPushButton
 QScrollArea = QtWidgets.QScrollArea
 QSlider = QtWidgets.QSlider
 QSpinBox = QtWidgets.QSpinBox
+QTextEdit = QtWidgets.QTextEdit
 QVBoxLayout = QtWidgets.QVBoxLayout
 QWidget = QtWidgets.QWidget
 
@@ -159,6 +160,10 @@ class NewVmDialog(QDialog):
         self.txt_resolution.setText("1920x1080")
         form.addRow(t("vm_settings.resolution"), self.txt_resolution)
 
+        self.txt_refresh_rate = QLineEdit()
+        self.txt_refresh_rate.setPlaceholderText(t("vm_settings.refresh_rate_placeholder"))
+        form.addRow(t("vm_settings.refresh_rate"), self.txt_refresh_rate)
+
         self.chk_borderless = QCheckBox(t("vm_settings.borderless"))
         self.chk_borderless.setChecked(True)
         # Sempre tela cheia: a opção de janela foi removida (não aparece no form).
@@ -210,6 +215,27 @@ class NewVmDialog(QDialog):
         self.txt_mac = QLineEdit()
         self.txt_mac.setPlaceholderText("52:54:00:12:34:56")
         adv_form.addRow(t("vm_settings.mac_address"), self.txt_mac)
+
+        self.txt_ipsw = QLineEdit()
+        self.txt_ipsw.setPlaceholderText(t("wizard.field.ipsw_placeholder"))
+        adv_form.addRow(t("wizard.field.ipsw"), self.txt_ipsw)
+
+        self.txt_opencore = QLineEdit()
+        self.txt_opencore.setPlaceholderText(t("wizard.field.opencore_placeholder"))
+        adv_form.addRow(t("wizard.field.opencore"), self.txt_opencore)
+
+        self.txt_prev_lang = QLineEdit()
+        self.txt_prev_lang.setPlaceholderText("en-US:0")
+        adv_form.addRow(t("wizard.field.prev_lang"), self.txt_prev_lang)
+
+        self.txt_forwards = QTextEdit()
+        self.txt_forwards.setPlaceholderText("tcp:0.0.0.0:1445-:445")
+        self.txt_forwards.setMaximumHeight(70)
+        adv_form.addRow(t("vm_settings.forwards"), self.txt_forwards)
+
+        self.chk_logs = QCheckBox(t("vm_settings.logs_enabled"))
+        self.chk_logs.setChecked(False)
+        adv_form.addRow("", self.chk_logs)
 
         self.advanced_container.setVisible(False)
         layout.addWidget(self.advanced_container)
@@ -274,6 +300,15 @@ class NewVmDialog(QDialog):
         disk_txt = (self.txt_existing_disk.text() or "").strip()
         res_txt = (self.txt_resolution.text() or "").strip()
         mac_txt = (self.txt_mac.text() or "").strip()
+        refresh_txt = (self.txt_refresh_rate.text() or "").strip()
+        ipsw_txt = (self.txt_ipsw.text() or "").strip()
+        opencore_txt = (self.txt_opencore.text() or "").strip()
+        prev_lang_txt = (self.txt_prev_lang.text() or "").strip()
+        forwards = [
+            line.strip()
+            for line in (self.txt_forwards.toPlainText() or "").splitlines()
+            if line.strip()
+        ]
 
         return NewVmRequest(
             name=self.txt_name.text().strip() or "macOS-VM",
@@ -290,9 +325,15 @@ class NewVmDialog(QDialog):
             graphics=str(gfx_data or "reims-vgpu"),
             displays=int(self.spin_displays.value()),
             resolution=res_txt or None,
+            refresh_rate=refresh_txt or None,
             borderless=True,  # sempre tela cheia
             audio_enabled=bool(self.chk_audio.isChecked()),
             network_enabled=bool(self.chk_network.isChecked()),
             ssh_port=int(self.spin_ssh.value()),
             mac_address=mac_txt or None,
+            forwards=forwards,
+            prev_lang=prev_lang_txt,
+            ipsw=ipsw_txt or None,
+            opencore_path=opencore_txt or None,
+            logs_enabled=bool(self.chk_logs.isChecked()),
         )

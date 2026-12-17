@@ -1,4 +1,5 @@
 from __future__ import annotations
+import logging
 from typing import Dict, List, Optional
 
 from reims_gui.qt_compat import Qt, QtWidgets
@@ -21,6 +22,9 @@ QWidget = QtWidgets.QWidget
 from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import GpuDevice, VmSettings
 from reims_gui.i18n.translator import t
+from reims_gui.ui.dialogs.snapshots_dialog import SnapshotsDialog
+
+logger = logging.getLogger(__name__)
 
 
 def _parse_env_text(raw: str) -> Dict[str, str]:
@@ -59,6 +63,8 @@ class VmSettingsDialog(QDialog):
         self.client = client
         self.disk_size_gb = disk_size_gb
         self.disk_resized = False
+        self._usb_devices: List[Dict] = []
+        self._host_disks: List[Dict] = []
         self.setWindowTitle(t("vm_settings.title", name=vm_name))
         self.setMinimumWidth(560)
         self.resize(600, 660)
@@ -133,6 +139,11 @@ class VmSettingsDialog(QDialog):
         self.txt_resolution.setPlaceholderText("1920x1080")
         form.addRow(t("vm_settings.resolution"), self.txt_resolution)
 
+        self.txt_refresh_rate = QLineEdit()
+        self.txt_refresh_rate.setText(self.settings.refresh_rate or "")
+        self.txt_refresh_rate.setPlaceholderText(t("vm_settings.refresh_rate_placeholder"))
+        form.addRow(t("vm_settings.refresh_rate"), self.txt_refresh_rate)
+
         # A VM roda SEMPRE em tela cheia (janela sem bordas cobrindo o monitor):
         # a opção de janela foi removida a pedido — o Modo VM esconde o desktop
         # e o único app da tela é o guest. Não há checkbox; o valor é fixo.
@@ -206,6 +217,14 @@ class VmSettingsDialog(QDialog):
         self.txt_mac.setPlaceholderText("52:54:00:12:34:56")
         form.addRow(t("vm_settings.mac_address"), self.txt_mac)
 
+        self.txt_forwards = QTextEdit()
+        self.txt_forwards.setPlainText("\n".join(self.settings.forwards or []))
+        self.txt_forwards.setPlaceholderText(
+            t("vm_settings.forwards_placeholder")
+        )
+        self.txt_forwards.setMaximumHeight(70)
+        form.addRow(t("vm_settings.forwards"), self.txt_forwards)
+
         # Stop timeout
         self.spin_stop_timeout = QSpinBox()
         self.spin_stop_timeout.setRange(0, 3600)
@@ -233,15 +252,34 @@ class VmSettingsDialog(QDialog):
         self.txt_extra_env.setMaximumHeight(80)
         form.addRow(t("vm_settings.extra_env"), self.txt_extra_env)
 
-        # Maintenance row (Insert/Eject installer, Update OpenCore, Report)
+        # Installer attach / eject, snapshots, update OpenCore, report
+        installer_frame = QFrame()
+        installer_layout = QHBoxLayout(installer_frame)
+        installer_layout.setContentsMargins(0, 4, 0, 0)
+        installer_layout.setSpacing(8)
+        self.txt_installer_path = QLineEdit()
+        self.txt_installer_path.setPlaceholderText("/path/to/BaseSystem.dmg")
+        installer_layout.addWidget(self.txt_installer_path)
+        self.btn_insert = QPushButton(t("vm_settings.btn_insert_installer"))
+        self.btn_insert.clicked.connect(self._handle_insert_installer)
+        installer_layout.addWidget(self.btn_insert)
+        form.addRow(t("vm_settings.installer"), installer_frame)
+
+        self.chk_boot_selection = QCheckBox(t("vm_settings.boot_selection"))
+        form.addRow("", self.chk_boot_selection)
+
         maint_frame = QFrame()
         maint_layout = QHBoxLayout(maint_frame)
-        maint_layout.setContentsMargins(0, 8, 0, 0)
+        maint_layout.setContentsMargins(0, 4, 0, 0)
         maint_layout.setSpacing(8)
 
         self.btn_eject = QPushButton(t("vm_settings.btn_eject_installer"))
         self.btn_eject.clicked.connect(self._handle_eject)
         maint_layout.addWidget(self.btn_eject)
+
+        self.btn_snapshots = QPushButton(t("vm_settings.btn_snapshots"))
+        self.btn_snapshots.clicked.connect(self._handle_snapshots)
+        maint_layout.addWidget(self.btn_snapshots)
 
         self.btn_opencore = QPushButton(t("vm_settings.btn_update_opencore"))
         self.btn_opencore.clicked.connect(self._handle_update_opencore)
@@ -252,6 +290,39 @@ class VmSettingsDialog(QDialog):
         maint_layout.addWidget(self.btn_report)
 
         form.addRow(t("vm_settings.maintenance"), maint_frame)
+
+        # USB passthrough
+        usb_frame = QFrame()
+        usb_layout = QHBoxLayout(usb_frame)
+        usb_layout.setContentsMargins(0, 4, 0, 0)
+        usb_layout.setSpacing(8)
+        self.cmb_usb = QComboBox()
+        usb_layout.addWidget(self.cmb_usb)
+        self.btn_usb_toggle = QPushButton(t("vm_settings.btn_usb_toggle"))
+        self.btn_usb_toggle.clicked.connect(self._handle_usb_toggle)
+        usb_layout.addWidget(self.btn_usb_toggle)
+        self.btn_usb_refresh = QPushButton(t("vm_settings.btn_refresh"))
+        self.btn_usb_refresh.clicked.connect(self._reload_usb_devices)
+        usb_layout.addWidget(self.btn_usb_refresh)
+        form.addRow(t("vm_settings.usb_devices"), usb_frame)
+
+        # Host disks passthrough
+        disks_frame = QFrame()
+        disks_layout = QHBoxLayout(disks_frame)
+        disks_layout.setContentsMargins(0, 4, 0, 0)
+        disks_layout.setSpacing(8)
+        self.cmb_host_disks = QComboBox()
+        disks_layout.addWidget(self.cmb_host_disks)
+        self.btn_disk_toggle = QPushButton(t("vm_settings.btn_disk_toggle"))
+        self.btn_disk_toggle.clicked.connect(self._handle_disk_toggle)
+        disks_layout.addWidget(self.btn_disk_toggle)
+        self.btn_disk_refresh = QPushButton(t("vm_settings.btn_refresh"))
+        self.btn_disk_refresh.clicked.connect(self._reload_host_disks)
+        disks_layout.addWidget(self.btn_disk_refresh)
+        form.addRow(t("vm_settings.host_disks"), disks_frame)
+
+        self._reload_usb_devices()
+        self._reload_host_disks()
 
         scroll.setWidget(container)
         root.addWidget(scroll)
@@ -276,12 +347,114 @@ class VmSettingsDialog(QDialog):
         except Exception as e:
             QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
 
-    def _handle_update_opencore(self) -> None:
+    def _handle_insert_installer(self) -> None:
+        path = (self.txt_installer_path.text() or "").strip()
+        if not path:
+            return
         try:
-            msg = self.client.update_opencore(self.vm_name)
+            msg = self.client.insert_installer(self.vm_name, path)
+            self.txt_installer_path.setText("")
             QMessageBox.information(self, t("vm_settings.maintenance"), msg or "OK")
         except Exception as e:
             QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
+
+    def _handle_snapshots(self) -> None:
+        try:
+            dlg = SnapshotsDialog(
+                vm_name=self.vm_name,
+                client=self.client,
+                parent=self,
+            )
+            dlg.exec()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
+
+    def _handle_update_opencore(self) -> None:
+        try:
+            boot_selection = True if bool(self.chk_boot_selection.isChecked()) else None
+            msg = self.client.update_opencore(self.vm_name, boot_selection=boot_selection)
+            QMessageBox.information(self, t("vm_settings.maintenance"), msg or "OK")
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.maintenance"), str(e))
+
+    def _populate_usb_combo(self) -> None:
+        combo = self.cmb_usb
+        if hasattr(combo, "clear"):
+            combo.clear()
+        for dev in self._usb_devices:
+            mark = "✓" if dev.get("attached") else "○"
+            label = f"{mark} {dev.get('name', '')} ({dev.get('id', '')})"
+            if dev.get("port"):
+                label += f" [{dev['port']}]"
+            combo.addItem(label, dev.get("id", ""))
+
+    def _reload_usb_devices(self) -> None:
+        try:
+            self._usb_devices = list(self.client.list_usb_devices(self.vm_name))
+        except Exception as e:
+            self._usb_devices = []
+            logger.debug("Could not list USB devices: %s", e)
+        self._populate_usb_combo()
+
+    def _populate_disks_combo(self) -> None:
+        combo = self.cmb_host_disks
+        if hasattr(combo, "clear"):
+            combo.clear()
+        for disk in self._host_disks:
+            mark = "✓" if disk.get("attached") else "○"
+            combo.addItem(f"{mark} {disk.get('name', '')} ({disk.get('path', '')})", disk.get("path", ""))
+
+    def _reload_host_disks(self) -> None:
+        try:
+            self._host_disks = list(self.client.list_host_disks(self.vm_name))
+        except Exception as e:
+            self._host_disks = []
+            logger.debug("Could not list host disks: %s", e)
+        self._populate_disks_combo()
+
+    def _selected_device(self, devices: List[Dict]) -> Optional[Dict]:
+        if not devices:
+            return None
+        combo = self.cmb_usb if devices is self._usb_devices else self.cmb_host_disks
+        try:
+            idx = int(combo.currentIndex())
+        except Exception:
+            idx = 0
+        if 0 <= idx < len(devices):
+            return devices[idx]
+        return devices[0]
+
+    def _handle_usb_toggle(self) -> None:
+        dev = self._selected_device(self._usb_devices)
+        if not dev:
+            return
+        dev_id = str(dev.get("id") or "")
+        if not dev_id:
+            return
+        try:
+            if dev.get("attached"):
+                self.client.change_usb_devices(self.vm_name, remove=[dev_id])
+            else:
+                self.client.change_usb_devices(self.vm_name, add=[dev_id])
+            self._reload_usb_devices()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.usb_devices"), str(e))
+
+    def _handle_disk_toggle(self) -> None:
+        disk = self._selected_device(self._host_disks)
+        if not disk:
+            return
+        path = str(disk.get("path") or "")
+        if not path:
+            return
+        try:
+            if disk.get("attached"):
+                self.client.change_host_disks(self.vm_name, remove=[path])
+            else:
+                self.client.change_host_disks(self.vm_name, add=[path])
+            self._reload_host_disks()
+        except Exception as e:
+            QMessageBox.warning(self, t("vm_settings.host_disks"), str(e))
 
     def _handle_report(self) -> None:
         try:
@@ -325,6 +498,7 @@ class VmSettingsDialog(QDialog):
             gpu_name=str(gpu_data) if gpu_data else None,
             displays=int(self.spin_displays.value()),
             resolution=(self.txt_resolution.text() or "1920x1080").strip(),
+            refresh_rate=(self.txt_refresh_rate.text() or "").strip(),
             borderless=True,  # sempre tela cheia
             capture=bool(self.chk_capture.isChecked()),
             audio_enabled=bool(self.chk_audio.isChecked()),
@@ -332,6 +506,11 @@ class VmSettingsDialog(QDialog):
             network_enabled=bool(self.chk_network.isChecked()),
             ssh_port=int(self.spin_ssh.value()),
             mac_address=(self.txt_mac.text() or "").strip(),
+            forwards=[
+                line.strip()
+                for line in (self.txt_forwards.toPlainText() or "").splitlines()
+                if line.strip()
+            ],
             disk_controller=str(ctrl_data or "ahci"),
             logs_enabled=bool(self.chk_logs.isChecked()),
             log_level=(self.txt_log_level.text() or "info").strip(),

@@ -338,11 +338,16 @@ def create_app(
             graphics=str(body.get("graphics", "reims-vgpu")),
             displays=int(body.get("displays", 1)),
             resolution=body.get("resolution") or None,
+            refresh_rate=str(body.get("refresh_rate")).strip() if body.get("refresh_rate") else None,
             borderless=body.get("borderless") if "borderless" in body else None,
             audio_enabled=body.get("audio_enabled") if "audio_enabled" in body else None,
             network_enabled=body.get("network_enabled") if "network_enabled" in body else None,
             ssh_port=int(body["ssh_port"]) if body.get("ssh_port") is not None else None,
             mac_address=body.get("mac_address") or None,
+            forwards=[str(f).strip() for f in (body.get("forwards") or []) if str(f).strip()]
+            if isinstance(body.get("forwards"), list)
+            else [],
+            prev_lang=str(body.get("prev_lang") or "").strip(),
             logs_enabled=body.get("logs_enabled") if "logs_enabled" in body else None,
         )
         return {"task_id": tasks.start(ctl, req)}

@@ -82,6 +82,7 @@ class VmSettings:
     gpu_name: Optional[str] = None
     displays: int = 1
     resolution: str = "1920x1080"
+    refresh_rate: str = ""
     # A VM roda sempre em tela cheia (janela sem bordas); a opção de janela
     # foi removida a pedido.
     borderless: bool = True
@@ -91,6 +92,9 @@ class VmSettings:
     network_enabled: bool = True
     ssh_port: int = 0
     mac_address: str = ""
+    # Host ports forwarded into the guest over user-mode networking, in the
+    # upstream `--forward` spelling (e.g. "tcp:0.0.0.0:1445-:445").
+    forwards: List[str] = field(default_factory=list)
     disk_controller: str = "ahci"
     logs_enabled: bool = False
     log_level: str = "info"
@@ -118,9 +122,12 @@ class NewVmRequest:
     graphics: str = "reims-vgpu"
     displays: int = 1
     resolution: Optional[str] = None
+    refresh_rate: Optional[str] = None
     borderless: Optional[bool] = None
     audio_enabled: Optional[bool] = None
     network_enabled: Optional[bool] = None
     ssh_port: Optional[int] = None
     mac_address: Optional[str] = None
+    forwards: List[str] = field(default_factory=list)
+    prev_lang: str = ""
     logs_enabled: Optional[bool] = None

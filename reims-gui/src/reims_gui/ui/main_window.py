@@ -608,6 +608,7 @@ class MainWindow(QMainWindow):
             mock=getattr(self.client, "mock", False),
             updater=self.updater,
             on_refresh=self.refresh_data,
+            client=self.client,
             parent=self,
         )
         dlg.exec()

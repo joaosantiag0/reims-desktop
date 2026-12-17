@@ -115,11 +115,14 @@ export interface CreateVmPayload {
   graphics?: "reims-vgpu" | "vmware-svga";
   displays?: number;
   resolution?: string;
+  refresh_rate?: string;
   borderless?: boolean;
   audio_enabled?: boolean;
   network_enabled?: boolean;
   ssh_port?: number;
   mac_address?: string;
+  forwards?: string[];
+  prev_lang?: string;
   logs_enabled?: boolean;
   // Extended wizard fields (stored client-side until backend supports them):
   description?: string;
@@ -158,6 +161,7 @@ export interface VmSettings {
   gpu_name: string | null;
   displays: number;
   resolution: string;
+  refresh_rate: string;
   borderless: boolean;
   capture: boolean;
   audio_enabled: boolean;
@@ -165,6 +169,7 @@ export interface VmSettings {
   network_enabled: boolean;
   ssh_port: number;
   mac_address: string;
+  forwards: string[];
   disk_controller: "ahci" | "nvme" | "virtio";
   logs_enabled: boolean;
   log_level: string;

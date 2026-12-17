@@ -50,17 +50,19 @@ export function CreateVmPage({
     graphics: "reims-vgpu",
     displays: 1,
     resolution: "1920x1080",
+    refresh_rate: "",
     borderless: false,
     audio_enabled: true,
     network_enabled: true,
     ssh_port: 0,
     mac_address: "",
-    network_mode: "user-nat",
-    ip_mode: "dhcp",
-    static_ip: "",
+    forwards: [],
+    prev_lang: "",
+    logs_enabled: false,
     remote_access: true,
     remote_protocol: "mjpeg-xdotool",
   });
+  const [forwardsText, setForwardsText] = useState("");
 
   const maxCpus = host?.cpu.threads ?? 16;
   const hostRamTotalGb = host?.memory.total_bytes
@@ -107,7 +109,11 @@ export function CreateVmPage({
     if (!nameValid || cpuExceeds || ramExceeds || diskExceeds) return;
     setSubmitting(true);
     try {
-      const res = await api.createVm(form);
+      const forwards = forwardsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const res = await api.createVm({ ...form, forwards });
       setTask({
         task_id: res.task_id,
         progress: 5,
@@ -287,6 +293,42 @@ export function CreateVmPage({
                     </select>
                   </div>
                 </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    {t("web.create.ipswLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.ipsw || ""}
+                    onChange={(e) => setForm({ ...form, ipsw: e.target.value })}
+                    placeholder={t("web.create.ipswPlaceholder")}
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    {t("web.create.opencoreLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.opencore_path || ""}
+                    onChange={(e) => setForm({ ...form, opencore_path: e.target.value })}
+                    placeholder={t("web.create.opencorePlaceholder")}
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    {t("web.create.prevLangLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.prev_lang || ""}
+                    onChange={(e) => setForm({ ...form, prev_lang: e.target.value })}
+                    placeholder="en-US:0"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
+                </div>
               </div>
             </details>
           </div>
@@ -425,9 +467,21 @@ export function CreateVmPage({
                   />
                 </div>
               </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  {t("web.create.refreshRateLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={form.refresh_rate || ""}
+                  onChange={(e) => setForm({ ...form, refresh_rate: e.target.value })}
+                  placeholder="auto"
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                />
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
@@ -455,6 +509,15 @@ export function CreateVmPage({
                 />
                 <span>{t("web.create.enableNetwork")}</span>
               </label>
+              <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.logs_enabled)}
+                  onChange={(e) => setForm({ ...form, logs_enabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span>{t("web.vmdetail.settings.logsEnabled")}</span>
+              </label>
             </div>
           </div>
         )}
@@ -470,31 +533,9 @@ export function CreateVmPage({
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   {t("web.create.networkModeLabel")}
                 </label>
-                <select
-                  value={form.network_mode}
-                  onChange={(e) =>
-                    setForm({ ...form, network_mode: e.target.value as "user-nat" | "bridge" })
-                  }
-                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
-                >
-                  <option value="user-nat">{t("web.create.networkUserNat")}</option>
-                  <option value="bridge">{t("web.create.networkBridge")}</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  {t("web.create.ipLabel")}
-                </label>
-                <select
-                  value={form.ip_mode}
-                  onChange={(e) =>
-                    setForm({ ...form, ip_mode: e.target.value as "dhcp" | "static" })
-                  }
-                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
-                >
-                  <option value="dhcp">{t("web.create.ipDhcp")}</option>
-                  <option value="static">{t("web.create.ipStatic")}</option>
-                </select>
+                <div className="rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-slate-300">
+                  {t("web.create.networkUserNat")}
+                </div>
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
@@ -509,6 +550,22 @@ export function CreateVmPage({
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                {t("web.create.forwardsLabel")}
+              </label>
+              <textarea
+                rows={3}
+                value={forwardsText}
+                onChange={(e) => setForwardsText(e.target.value)}
+                placeholder={"tcp:0.0.0.0:1445-:445\ntcp:127.0.0.1:2222-:22"}
+                className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white placeholder-slate-500"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                {t("web.create.forwardsHelp")}
+              </p>
             </div>
 
             <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
@@ -580,7 +637,7 @@ export function CreateVmPage({
               <div><span className="text-slate-400">{t("web.create.reviewMemory")}</span> <strong className="text-white">{requestedRamGb} GB</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewDisk")}</span> <strong className="text-white">{form.disk_size_gb} GB</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewGpu")}</span> <strong className="text-white">{form.gpu_name || t("web.create.gpuAutoShort")}</strong></div>
-              <div><span className="text-slate-400">{t("web.create.reviewNetwork")}</span> <strong className="text-white">{form.network_mode} ({form.ip_mode})</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewNetwork")}</span> <strong className="text-white">user-nat{forwardsText.trim() ? ` + ${forwardsText.split(/\r?\n/).filter((l) => l.trim()).length} forward(s)` : ""}</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewConsole")}</span> <strong className="text-white">{form.remote_access ? form.remote_protocol : t("web.create.disabled")}</strong></div>
             </div>
           </div>

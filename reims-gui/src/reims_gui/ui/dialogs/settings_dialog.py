@@ -13,6 +13,7 @@ from reims_gui.core import prefs
 from reims_gui.core.updater import SystemUpdater
 from reims_gui.i18n.translator import Translator, normalize_language_tag, t
 from reims_gui.qt_compat import QtCore, QtWidgets
+from reims_gui.ui.dialogs.downloads_dialog import DownloadsDialog
 from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsPanel
 from reims_gui.ui.dialogs.update_dialog import UpdateDialog
 from reims_gui.ui.dialogs.web_security_dialog import WebSecurityPanel
@@ -29,10 +30,12 @@ class SettingsDialog(QtWidgets.QDialog):
         mock: bool = False,
         updater: Optional[SystemUpdater] = None,
         on_refresh: Optional[Callable[[], None]] = None,
+        client=None,
         parent: Optional[QtWidgets.QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.mock = mock
+        self.client = client
         self.updater = updater or SystemUpdater()
         self.on_refresh = on_refresh
         self.translator = Translator.get_instance()
@@ -80,6 +83,13 @@ class SettingsDialog(QtWidgets.QDialog):
             sys_layout.addWidget(self.btn_refresh)
         else:
             self.btn_refresh = None
+
+        if self.client is not None:
+            self.btn_downloads = QtWidgets.QPushButton(t("header.downloads"))
+            self.btn_downloads.clicked.connect(self._handle_downloads)
+            sys_layout.addWidget(self.btn_downloads)
+        else:
+            self.btn_downloads = None
 
         general_layout.addWidget(self.grp_system)
         general_layout.addStretch()
@@ -174,6 +184,15 @@ class SettingsDialog(QtWidgets.QDialog):
             prefs.set_language(lang_code)
             self.retranslate()
 
+    def _handle_downloads(self) -> None:
+        if self.client is None:
+            return
+        try:
+            dlg = DownloadsDialog(client=self.client, parent=self)
+            dlg.exec()
+        except Exception as e:
+            logger.debug("Could not open downloads dialog: %s", e)
+
     def _handle_check_updates(self) -> None:
         logger.info("Verificando atualizações no GitHub...")
         release = self.updater.check_for_updates()
@@ -222,6 +241,8 @@ class SettingsDialog(QtWidgets.QDialog):
         self.btn_update.setText(t("header.check_updates"))
         if self.btn_refresh is not None:
             self.btn_refresh.setText(t("header.refresh"))
+        if self.btn_downloads is not None:
+            self.btn_downloads.setText(t("header.downloads"))
         self.power_panel.retranslate()
         self.web_panel.retranslate()
         self.btn_close.setText(t("common.close"))

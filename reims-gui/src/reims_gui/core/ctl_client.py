@@ -430,6 +430,9 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
     else:
         cmd += ["--memory", f"{memory_mib}M"]
 
+    if req.prev_lang and str(req.prev_lang).strip():
+        cmd += ["--prev-lang", str(req.prev_lang).strip()]
+
     if req.ipsw:
         cmd += ["--ipsw", str(req.ipsw)]
     else:
@@ -458,6 +461,8 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
         cmd += ["--displays", str(int(req.displays))]
     if req.resolution:
         cmd += ["--resolution", str(req.resolution).strip()]
+    if req.refresh_rate and str(req.refresh_rate).strip():
+        cmd += ["--refresh-rate", str(req.refresh_rate).strip()]
     # Sempre tela cheia: a opção de janela foi removida.
     cmd += ["--borderless", "true"]
     if req.audio_enabled is not None:
@@ -468,6 +473,10 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
         cmd += ["--ssh-port", str(int(req.ssh_port))]
     if req.mac_address:
         cmd += ["--mac", str(req.mac_address).strip()]
+    for forward in req.forwards or []:
+        value = str(forward).strip()
+        if value:
+            cmd += ["--forward", value]
     if req.logs_enabled is not None:
         cmd += ["--logs", "true" if req.logs_enabled else "false"]
     if req.gpu and req.gpu.name and req.gpu.name.lower() != "auto":
@@ -492,9 +501,19 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
         cmd += ["--resolution", settings.resolution.strip()]
     # Sempre tela cheia (opção de janela removida).
     cmd += ["--borderless", "true"]
-    # `capture` exists only in some builds; sending it to a CLI that lacks it
+    # Options that exist only in newer builds: sending one to an older CLI
     # makes every settings save fail before any option is applied.
     set_help = _set_help_text(binary_path)
+    if settings.refresh_rate and settings.refresh_rate.strip():
+        if not set_help or re.search(r"(?m)^\s*--refresh-rate\b", set_help):
+            cmd += ["--refresh-rate", settings.refresh_rate.strip()]
+    if not set_help or re.search(r"(?m)^\s*--forward\b", set_help):
+        forwards = [str(f).strip() for f in (settings.forwards or []) if str(f).strip()]
+        if forwards:
+            for forward in forwards:
+                cmd += ["--forward", forward]
+        else:
+            cmd += ["--forward", "none"]
     if not set_help or re.search(r"(?m)^\s*--capture\b", set_help):
         cmd += ["--capture", "true" if settings.capture else "false"]
     cmd += ["--audio", "true" if settings.audio_enabled else "false"]
@@ -521,6 +540,47 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
     return cmd
 
 
+def _format_refresh_rate(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        if float(value).is_integer():
+            return str(int(value))
+        return format(float(value), "g")
+    return str(value).strip()
+
+
+def _format_forward(raw: Any) -> Optional[str]:
+    """Turn a `[[network.forwards]]` table or string into `--forward` spelling."""
+    if isinstance(raw, str):
+        value = raw.strip()
+        return value or None
+    if not isinstance(raw, dict):
+        return None
+    protocol = str(raw.get("protocol", "tcp") or "tcp").strip().lower()
+    if protocol not in ("tcp", "udp"):
+        protocol = "tcp"
+    bind_raw = str(raw.get("bind", "loopback") or "loopback").strip().lower()
+    if bind_raw in ("all", "0.0.0.0", "any"):
+        bind = "0.0.0.0"
+    elif bind_raw in ("loopback", "127.0.0.1", "localhost"):
+        bind = "127.0.0.1"
+    else:
+        bind = str(raw.get("bind"))
+    host_port = raw.get("host_port")
+    guest_port = raw.get("guest_port")
+    if host_port is None or guest_port is None:
+        return None
+    guest_addr = raw.get("guest_addr")
+    if guest_addr is not None and str(guest_addr).strip():
+        guest = f"{str(guest_addr).strip()}:{guest_port}"
+    else:
+        guest = f":{guest_port}"
+    return f"{protocol}:{bind}:{host_port}-{guest}"
+
+
 def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmSettings:
     """Parse a loaded `vm.toml` dictionary into a VmSettings object."""
     display = data.get("display", {})
@@ -529,6 +589,13 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
     network = data.get("network", {})
     logs = data.get("logs", {})
     q35 = data.get("q35", {})
+    raw_forwards = network.get("forwards") or []
+    forwards: List[str] = []
+    if isinstance(raw_forwards, list):
+        for raw_forward in raw_forwards:
+            formatted = _format_forward(raw_forward)
+            if formatted:
+                forwards.append(formatted)
     raw_extra_args = data.get("extra_args") or []
     if isinstance(raw_extra_args, list):
         import shlex
@@ -544,6 +611,7 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
         gpu_name=gpu.get("name") or None,
         displays=int(display.get("count", 1) or 1),
         resolution=str(display.get("resolution", "1920x1080")),
+        refresh_rate=_format_refresh_rate(display.get("refresh_rate")),
         borderless=True,
         capture=bool(display.get("capture", True)),
         audio_enabled=bool(audio.get("enabled", True)),
@@ -551,6 +619,7 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
         network_enabled=bool(network.get("enabled", True)),
         ssh_port=int(network.get("ssh_port", 0) or 0),
         mac_address=str(network.get("mac", "")),
+        forwards=forwards,
         disk_controller=str(q35.get("disk_controller", "ahci")),
         logs_enabled=bool(logs.get("enabled", False)),
         log_level=str(logs.get("level", "info")),
@@ -639,6 +708,11 @@ class ReimsCtlClient:
         self._mock_downloads: List[Dict[str, Any]] = [
             {"name": "tahoe-26.0", "size": "1.2 GB", "what": "macOS 26 Tahoe Recovery"},
         ]
+        self._mock_snapshots: Dict[str, List[Dict[str, str]]] = {
+            "macOS-Tahoe-Dev": [
+                {"name": "before-update", "taken": "2026-01-10 12:00:00", "space": "1.2 GB"},
+            ],
+        }
 
     def refresh_backend(self) -> None:
         """Re-detect the CLI after the setup window installs the upstream stack.
@@ -1408,6 +1482,101 @@ class ReimsCtlClient:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         if res.returncode != 0:
             raise RuntimeError((res.stderr or res.stdout or "reims-ctl disks failed").strip())
+        return (res.stdout or "").strip()
+
+    def list_snapshots(self, vm_name: str) -> List[Dict[str, str]]:
+        if self.mock:
+            return list(self._mock_snapshots.get(vm_name, []))
+        if self.backend != "upstream":
+            return []
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "list", vm_name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot list failed").strip())
+        snapshots: List[Dict[str, str]] = []
+        for raw in res.stdout.splitlines():
+            line = raw.strip()
+            if (
+                not line
+                or line.startswith("name ")
+                or line.startswith("not in snapshots")
+                or "has no snapshots" in line
+            ):
+                continue
+            parts = re.split(r"\s{2,}", line)
+            if len(parts) >= 2:
+                snapshots.append({
+                    "name": parts[0].strip(),
+                    "taken": parts[1].strip(),
+                    "space": parts[2].strip() if len(parts) > 2 else "",
+                })
+        return snapshots
+
+    def create_snapshot(self, vm_name: str, snapshot_name: Optional[str] = None) -> str:
+        snapshot = (snapshot_name or "").strip()
+        if self.mock:
+            entry = {
+                "name": snapshot or "snapshot",
+                "taken": "2026-01-10 12:00:00",
+                "space": "512 MB",
+            }
+            self._mock_snapshots.setdefault(vm_name, []).insert(0, entry)
+            return f"{vm_name}: took the snapshot {entry['name']!r}"
+        cmd = [self.binary_path, "snapshot", "take", vm_name]
+        if snapshot:
+            cmd.append(snapshot)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot take failed").strip())
+        return (res.stdout or "").strip()
+
+    def restore_snapshot(self, vm_name: str, snapshot_name: str) -> str:
+        if self.mock:
+            return f"{vm_name}: restored {snapshot_name!r}"
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "restore", vm_name, snapshot_name, "--yes"],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot restore failed").strip())
+        self._show_cache.pop(vm_name, None)
+        return (res.stdout or "").strip()
+
+    def delete_snapshot(self, vm_name: str, snapshot_name: str) -> str:
+        if self.mock:
+            snaps = self._mock_snapshots.get(vm_name, [])
+            self._mock_snapshots[vm_name] = [s for s in snaps if s["name"] != snapshot_name]
+            return f"{vm_name}: deleted {snapshot_name!r}"
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "delete", vm_name, snapshot_name, "--yes"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot delete failed").strip())
+        return (res.stdout or "").strip()
+
+    def rename_snapshot(self, vm_name: str, snapshot_name: str, new_name: str) -> str:
+        if self.mock:
+            for snap in self._mock_snapshots.get(vm_name, []):
+                if snap["name"] == snapshot_name:
+                    snap["name"] = new_name
+            return f"{vm_name}: renamed {snapshot_name!r} to {new_name!r}"
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "rename", vm_name, snapshot_name, new_name],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot rename failed").strip())
         return (res.stdout or "").strip()
 
     def list_downloads(self) -> List[Dict[str, str]]:

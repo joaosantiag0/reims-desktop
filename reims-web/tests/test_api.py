@@ -152,6 +152,47 @@ class TestWebApiWithAuth(unittest.TestCase):
         names = [v["name"] for v in self.tc.get("/api/vms", headers=self.headers).json()]
         self.assertIn("WebCreated", names)
 
+    def test_create_vm_accepts_extended_fields(self):
+        from unittest import mock
+
+        captured = {}
+        def fake_create(req, progress_callback=None):
+            captured["req"] = req
+            if progress_callback:
+                progress_callback(100, "done", "done")
+            return True
+
+        body = {
+            "name": "Extended",
+            "macos_release": "tahoe",
+            "cpus": 4,
+            "memory_mib": 8192,
+            "disk_size_gb": 64,
+            "ipsw": "latest",
+            "opencore_path": "/tmp/opencore.qcow2",
+            "prev_lang": "pt-BR:0",
+            "refresh_rate": "60",
+            "forwards": ["tcp:0.0.0.0:1445-:445"],
+            "logs_enabled": True,
+        }
+        with mock.patch.object(self.client, "create_vm", side_effect=fake_create):
+            res = self.tc.post("/api/vms", headers=self.headers, json=body)
+            self.assertEqual(res.status_code, 200)
+            task_id = res.json()["task_id"]
+            import time
+            for _ in range(50):
+                task = self.tc.get(f"/api/tasks/{task_id}", headers=self.headers).json()
+                if task["done"]:
+                    break
+                time.sleep(0.02)
+        req = captured["req"]
+        self.assertEqual(req.ipsw, "latest")
+        self.assertEqual(req.opencore_path, "/tmp/opencore.qcow2")
+        self.assertEqual(req.prev_lang, "pt-BR:0")
+        self.assertEqual(req.refresh_rate, "60")
+        self.assertEqual(req.forwards, ["tcp:0.0.0.0:1445-:445"])
+        self.assertTrue(req.logs_enabled)
+
     def test_create_vm_requires_name(self):
         res = self.tc.post("/api/vms", headers=self.headers, json={})
         self.assertEqual(res.status_code, 422)
@@ -301,10 +342,12 @@ class TestWebApiWithAuth(unittest.TestCase):
         data = res.json()
         for key in (
             "displays",
+            "refresh_rate",
             "capture",
             "audio_backend",
             "log_level",
             "mac_address",
+            "forwards",
             "stop_timeout_secs",
             "extra_args",
             "extra_env",
@@ -317,10 +360,12 @@ class TestWebApiWithAuth(unittest.TestCase):
             json={
                 **data,
                 "displays": 3,
+                "refresh_rate": "60",
                 "capture": False,
                 "audio_backend": "none",
                 "log_level": "debug",
                 "mac_address": "52:54:00:aa:bb:cc",
+                "forwards": ["tcp:0.0.0.0:1445-:445"],
                 "stop_timeout_secs": 30,
                 "extra_env": {"REIMS_VGPU_WINDOW": "0"},
             },
@@ -328,6 +373,8 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertEqual(patch_res.status_code, 200)
         patched = patch_res.json()
         self.assertEqual(patched["displays"], 3)
+        self.assertEqual(patched["refresh_rate"], "60")
+        self.assertEqual(patched["forwards"], ["tcp:0.0.0.0:1445-:445"])
         self.assertFalse(patched["capture"])
         self.assertEqual(patched["audio_backend"], "none")
         self.assertEqual(patched["extra_env"], {"REIMS_VGPU_WINDOW": "0"})

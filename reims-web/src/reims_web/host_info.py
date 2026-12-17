@@ -167,6 +167,7 @@ def _settings_to_dict(s: VmSettings) -> Dict[str, Any]:
         "gpu_name": s.gpu_name,
         "displays": s.displays,
         "resolution": s.resolution,
+        "refresh_rate": s.refresh_rate,
         "borderless": s.borderless,
         "capture": s.capture,
         "audio_enabled": s.audio_enabled,
@@ -174,6 +175,7 @@ def _settings_to_dict(s: VmSettings) -> Dict[str, Any]:
         "network_enabled": s.network_enabled,
         "ssh_port": s.ssh_port,
         "mac_address": s.mac_address,
+        "forwards": list(s.forwards),
         "disk_controller": s.disk_controller,
         "logs_enabled": s.logs_enabled,
         "log_level": s.log_level,
@@ -215,6 +217,13 @@ def update_vm_settings(
         if isinstance(raw_env, dict)
         else {}
     )
+    raw_forwards = payload.get("forwards") or []
+    if isinstance(raw_forwards, str):
+        forwards = [line.strip() for line in raw_forwards.splitlines() if line.strip()]
+    elif isinstance(raw_forwards, list):
+        forwards = [str(f).strip() for f in raw_forwards if str(f).strip()]
+    else:
+        forwards = []
     settings = VmSettings(
         cpus=max(1, int(payload.get("cpus", 4))),
         memory_mib=max(2048, int(payload.get("memory_mib", 8192))),
@@ -224,6 +233,7 @@ def update_vm_settings(
         gpu_name=str(payload["gpu_name"]).strip() if payload.get("gpu_name") else None,
         displays=max(1, min(4, int(payload.get("displays", 1)))),
         resolution=str(payload.get("resolution") or "1920x1080").strip(),
+        refresh_rate=str(payload.get("refresh_rate") or "").strip(),
         borderless=bool(payload.get("borderless", False)),
         capture=bool(payload.get("capture", True)),
         audio_enabled=bool(payload.get("audio_enabled", True)),
@@ -231,6 +241,7 @@ def update_vm_settings(
         network_enabled=bool(payload.get("network_enabled", True)),
         ssh_port=max(0, int(payload.get("ssh_port", 0) or 0)),
         mac_address=str(payload.get("mac_address") or "").strip(),
+        forwards=forwards,
         disk_controller=str(payload.get("disk_controller", "ahci"))
         if payload.get("disk_controller") in ("ahci", "nvme", "virtio")
         else "ahci",
