@@ -1,11 +1,20 @@
 name: Spike Golden Gate Linux build
 
-# Manual spike: prove or disprove that tqmane's pinned Golden Gate forks
+# Spike: prove or disprove that tqmane's pinned Golden Gate forks
 # (reims-vgpu and qemu-reims-vgpu) compile on Linux x86-64 (ubuntu-24.04).
 # Build only: no VM run, no GUI, no packaging, no release, no .deb publish.
+#
+# workflow_dispatch only works once this file exists on the default branch
+# (main); while it lives on the spike branch, pushes touching the workflow
+# trigger the build.
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - spike/golden-gate-linux-build
+    paths:
+      - .github/workflows/spike-golden-gate-linux.yml
 
 permissions:
   contents: read
@@ -85,6 +94,28 @@ jobs:
             exit 1
           fi
           echo "ldd: no missing libraries"
+
+      - name: Package build artifacts
+        if: success()
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp "$HOME/.cargo/bin/reims-ctl" dist/
+          cp "$HOME/.cargo/bin/reims-util" dist/
+          tar -chzf dist/reims-qemu-linux-x64.tar.gz \
+            -C "$HOME/.local/share/reims-ctl" qemu/current
+          (cd dist && sha256sum reims-ctl reims-util reims-qemu-linux-x64.tar.gz > SHA256SUMS)
+          ls -lh dist
+
+      - name: Upload build artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-gate-linux-x64
+          path: ${{ github.workspace }}/dist
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Upload build log
         if: always()
