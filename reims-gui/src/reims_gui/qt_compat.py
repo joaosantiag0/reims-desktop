@@ -129,11 +129,54 @@ if not QT_BACKEND:
         def windowTitle(self) -> str:
             return "Reims Control Center"
 
+    class _MockBoundSignal:
+        """Per-instance signal with real connect/emit semantics for tests."""
+
+        def __init__(self) -> None:
+            self._slots: list[Any] = []
+
+        def connect(self, slot: Any, *args: Any, **kwargs: Any) -> Any:
+            if slot not in self._slots:
+                self._slots.append(slot)
+            return slot
+
+        def disconnect(self, slot: Any = None, *args: Any, **kwargs: Any) -> None:
+            if slot is None:
+                self._slots.clear()
+            elif slot in self._slots:
+                self._slots.remove(slot)
+
+        def emit(self, *args: Any, **kwargs: Any) -> None:
+            for slot in list(self._slots):
+                try:
+                    slot(*args, **kwargs)
+                except Exception:
+                    logger.exception("MockQt signal slot failed")
+
+    class _MockSignal:
+        """Descriptor creating one _MockBoundSignal per object instance."""
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self._name = ""
+
+        def __set_name__(self, owner: Any, name: str) -> None:
+            self._name = name
+
+        def __get__(self, obj: Any, objtype: Any = None) -> Any:
+            if obj is None:
+                return self
+            slots = obj.__dict__.setdefault("_mock_signal_slots", {})
+            bound = slots.get(self._name)
+            if bound is None:
+                bound = _MockBoundSignal()
+                slots[self._name] = bound
+            return bound
+
     class _MockQtCore:
         QObject = _MockQtObject
         QTimer = _MockQtObject
         QThread = _MockQtObject
-        Signal = staticmethod(lambda *args, **kwargs: _MockQtObject())
+        Signal = staticmethod(lambda *args, **kwargs: _MockSignal())
         Slot = staticmethod(lambda *args, **kwargs: (lambda f: f))
 
         class Qt:
@@ -184,7 +227,7 @@ if not QT_BACKEND:
     QtGui = _MockQtGui()  # type: ignore
     QtWidgets = _MockQtWidgets()  # type: ignore
     QTimer = _MockQtObject  # type: ignore
-    Signal = lambda *args, **kwargs: _MockQtObject()  # type: ignore
+    Signal = lambda *args, **kwargs: _MockSignal()  # type: ignore
     Slot = lambda *args, **kwargs: (lambda f: f)  # type: ignore
 
     class _MockQt:
