@@ -262,6 +262,38 @@ class TestVmCreation(unittest.TestCase):
         self.assertIn(dev_id, req.usb_devices)
         dlg.close()
 
+    def test_wizard_golden_gate_release_and_ipsw(self):
+        if QT_BACKEND == "MockQt":
+            self.skipTest("MockQt não armazena item data de QComboBox")
+        dlg = NewVmDialog(
+            available_gpus=[],
+            host_ram_gb=32,
+            host_cpus=16,
+            free_disk_gb=512,
+        )
+        index = dlg.cmb_version.findData("golden-gate")
+        self.assertGreaterEqual(index, 0)
+        dlg.cmb_version.setCurrentIndex(index)
+        self.assertEqual(dlg._selected_release_id(), "golden-gate")
+        self.assertEqual(dlg.txt_name.text(), "Golden-Gate")
+        self.assertFalse(dlg.txt_ipsw.isHidden())
+        # Missing IPSW blocks advancing from the system step.
+        dlg.txt_ipsw.setText("")
+        self.assertFalse(dlg.validate_current_page())
+        with self.assertRaises(ValueError):
+            dlg.get_request()
+        ipsw = "/tmp/UniversalMac_27.2.1_26B131_Restore.ipsw"
+        dlg.txt_name.setText("Golden-Gate")
+        dlg.txt_ipsw.setText(ipsw)
+        self.assertTrue(dlg.validate_current_page())
+        req = dlg.get_request()
+        self.assertEqual(req.name, "Golden-Gate")
+        self.assertEqual(req.macos_release, "golden-gate")
+        self.assertEqual(req.ipsw, ipsw)
+        dlg.go_to_step(NewVmDialog.STEP_REVIEW)
+        self.assertIn("Golden Gate", dlg.lbl_review.text())
+        dlg.close()
+
     def test_gpu_combo_does_not_hold_python_objects(self):
         """Regressão: item data não pode guardar o dataclass GpuDevice.
 

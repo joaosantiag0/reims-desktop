@@ -30,6 +30,13 @@ with the EFI partition fix, and registers the VM with `reims-ctl` using the disk
 The VM then appears in the Reims Desktop Control Center and in the Reims Web Console on
 port 8006, with `graphics=reims-vgpu` and the discrete GPU automatically selected.
 
+The same build is available from the Reims Desktop Control Center: open **New VM**, choose
+**macOS 27 Golden Gate (26B131)** under **Select macOS Version**, enter the path to the Apple
+IPSW downloaded by you, and click **Create**. The wizard invokes
+`/usr/bin/reims-golden-gate build` with the selected CPU/RAM/GPU values, streams its progress
+and logs in the creation dialog, and registers the finished VM with `reims-ctl` so it can be
+started from the Control Center.
+
 To register an already built disk/OpenCore pair instead:
 
 ```bash

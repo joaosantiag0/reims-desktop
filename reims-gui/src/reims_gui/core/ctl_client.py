@@ -56,6 +56,34 @@ MACOS_RELEASE_MAP: Dict[str, str] = {
     "13": "13",
 }
 
+GOLDEN_GATE_RELEASES = {"golden-gate", "goldengate", "golden_gate", "27", "26b131"}
+
+
+def is_golden_gate_release(release: Any) -> bool:
+    value = str(release or "").strip().lower().replace(" ", "-")
+    return value in GOLDEN_GATE_RELEASES or "golden gate" in value
+
+
+def build_golden_gate_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
+    """Map a Golden Gate NewVmRequest onto `reims-golden-gate build` flags."""
+    cmd = [binary_path, "build", "--ipsw", str(req.ipsw or ""), "--name", str(req.name)]
+    cmd += ["--cpus", str(int(req.cpus))]
+    memory_mib = int(req.memory_mib)
+    if memory_mib % 1024 == 0:
+        cmd += ["--memory", f"{memory_mib // 1024}G"]
+    else:
+        cmd += ["--memory", f"{memory_mib}M"]
+    gpu_name = req.gpu.name.strip() if req.gpu and req.gpu.name else "auto"
+    cmd += ["--gpu", gpu_name or "auto"]
+    if req.ssh_port and int(req.ssh_port) > 0:
+        cmd += ["--ssh-port", str(int(req.ssh_port))]
+    if req.resolution:
+        cmd += ["--resolution", str(req.resolution).strip()]
+    cmd += ["--borderless", "true"]
+    out_dir = Path.home() / ".local/share/reims-ctl/golden-gate" / str(req.name)
+    cmd += ["--out-dir", str(out_dir)]
+    return cmd
+
 
 # VM-mode helper (reims-desktop-suspend): pauses/kills the LXQt desktop while a
 # VM runs and restores it afterwards, freeing CPU/RAM for the guest. Best-effort
@@ -1294,11 +1322,24 @@ class ReimsCtlClient:
             logger.error(f"Failed to stop VM {name}: {e}")
             return False
 
+    def _find_golden_gate_binary(self) -> Optional[str]:
+        override = os.environ.get("REIMS_GOLDEN_GATE_BIN")
+        candidates = [override] if override else []
+        candidates += [
+            shutil.which("reims-golden-gate"),
+            "/usr/bin/reims-golden-gate",
+        ]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        return None
+
     def _stream_create_command(
         self,
         cmd: List[str],
         req: NewVmRequest,
         progress_callback: Optional[Callable[[int, str, str], None]],
+        timeout_sec: int = 600,
     ) -> Tuple[int, str]:
         """Run a `create` command, streaming its output. Returns (rc, last line).
 
@@ -1325,7 +1366,23 @@ class ReimsCtlClient:
                     output_lines.append(line_str)
                     step_msg = None
                     m = re.search(r"(\d{1,3})%", line_str)
-                    if self.backend == "upstream":
+                    if is_golden_gate_release(req.macos_release):
+                        low = line_str.lower()
+                        if m:
+                            pct = min(max(int(m.group(1)), pct), 99)
+                        elif "verifying ipsw" in low:
+                            pct = max(pct, 15)
+                        elif "download" in low or "using cached" in low:
+                            pct = max(pct, 25)
+                        elif "git clone" in low or "cloning" in low or "fetch" in low:
+                            pct = max(pct, 30)
+                        elif "building golden gate" in low:
+                            pct = max(pct, 45)
+                        elif "preparing opencore" in low or "prepare_opencore" in low:
+                            pct = max(pct, 85)
+                        elif "registered in reims-ctl" in low or "created " in low:
+                            pct = max(pct, 99)
+                    elif self.backend == "upstream":
                         # Upstream streams free-form progress; bucket it by content.
                         low = line_str.lower()
                         if m:
@@ -1357,7 +1414,7 @@ class ReimsCtlClient:
                     if progress_callback:
                         progress_callback(pct, step_msg, line_str)
 
-            proc.wait(timeout=600)
+            proc.wait(timeout=timeout_sec or None)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -1369,6 +1426,7 @@ class ReimsCtlClient:
         req: NewVmRequest,
         progress_callback: Optional[Callable[[int, str, str], None]] = None,
     ) -> bool:
+        golden_gate = is_golden_gate_release(req.macos_release)
         if self.mock:
             if progress_callback:
                 step_init = t("wizard.creation.step_init")
@@ -1389,12 +1447,29 @@ class ReimsCtlClient:
                 disk_size_gb=float(req.disk_size_gb),
                 graphics=GraphicsType.REIMS_VGPU,
                 gpu_name=req.gpu.name if req.gpu else "Auto",
-                macos_version=f"macOS {req.macos_release.capitalize()}",
+                macos_version="macOS 27 Golden Gate" if golden_gate else f"macOS {req.macos_release.capitalize()}",
             )
             self._mock_vms.append(new_vm)
             return True
 
-        if self.backend == "upstream":
+        timeout_sec = 600
+        if golden_gate:
+            if not req.ipsw:
+                err = t("wizard.creation.err_ipsw_required")
+                self._last_create_output = err
+                if progress_callback:
+                    progress_callback(0, err, err)
+                return False
+            gg_bin = self._find_golden_gate_binary()
+            if not gg_bin:
+                err = t("wizard.creation.err_golden_gate_missing")
+                self._last_create_output = err
+                if progress_callback:
+                    progress_callback(0, err, err)
+                return False
+            cmd = build_golden_gate_create_cmd(gg_bin, req)
+            timeout_sec = 21600
+        elif self.backend == "upstream":
             # `create` chama qemu-img (disco) e o OpenCore; sem os links o
             # upstream aborta com "qemu-img is missing". Refaz antes de criar,
             # em vez de deixar o erro chegar ao usuário.
@@ -1418,7 +1493,7 @@ class ReimsCtlClient:
 
         try:
             self._last_create_output = ""
-            rc, last_output = self._stream_create_command(cmd, req, progress_callback)
+            rc, last_output = self._stream_create_command(cmd, req, progress_callback, timeout_sec=timeout_sec)
             # Safety net for any reims-ctl build whose help did not identify the
             # backend: the Rust binary rejects the bash flags ("unexpected
             # argument '--memory-mib'") before creating anything, so retrying
@@ -1429,7 +1504,7 @@ class ReimsCtlClient:
             combined_output = "\n".join(
                 part for part in (getattr(self, "_last_create_output", ""), last_output) if part
             )
-            if rc != 0 and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(combined_output):
+            if rc != 0 and not golden_gate and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(combined_output):
                 logger.info(
                     "reims-ctl rejected the fallback flags; switching to the upstream backend and retrying"
                 )

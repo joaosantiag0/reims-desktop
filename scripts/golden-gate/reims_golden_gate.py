@@ -208,6 +208,8 @@ def register_vm(
     memory: str,
     ssh_port: int,
     start: bool,
+    resolution: str = "1920x1080",
+    borderless: bool = True,
 ) -> None:
     disk = disk.expanduser().resolve()
     opencore_raw = opencore_raw.expanduser().resolve()
@@ -239,7 +241,8 @@ def register_vm(
         "--cpus", str(cpus), "--memory", memory,
         "--gpu", gpu,
         "--graphics", "reims-vgpu",
-        "--resolution", "1920x1080",
+        "--resolution", resolution,
+        "--borderless", "true" if borderless else "false",
         "--network", "true",
         "--audio", "false",
     ]
@@ -320,6 +323,7 @@ def cmd_build(args: argparse.Namespace) -> int:
             disk, opencore, qemu_img, firmware_code, firmware_vars,
             name=args.name, gpu=args.gpu, cpus=args.cpus, memory=args.memory,
             ssh_port=args.ssh_port, start=args.start,
+            resolution=args.resolution, borderless=(args.borderless == "true"),
         )
     return 0
 
@@ -331,6 +335,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         args.disk, args.opencore, qemu_img, firmware_code, firmware_vars,
         name=args.name, gpu=args.gpu, cpus=args.cpus, memory=args.memory,
         ssh_port=args.ssh_port, start=args.start,
+        resolution=args.resolution, borderless=(args.borderless == "true"),
     )
     return 0
 
@@ -342,6 +347,8 @@ def add_register_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--memory", default="8G")
     parser.add_argument("--ssh-port", type=int, default=2222)
     parser.add_argument("--start", action="store_true", help="start the VM after registering")
+    parser.add_argument("--resolution", default="1920x1080", help="reims-vgpu window resolution")
+    parser.add_argument("--borderless", choices=("true", "false"), default="true")
     parser.add_argument("--qemu-img", type=Path)
     parser.add_argument("--firmware-code", type=Path)
     parser.add_argument("--firmware-vars", type=Path)

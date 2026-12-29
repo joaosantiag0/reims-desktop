@@ -33,6 +33,20 @@ class TestTranslator(unittest.TestCase):
             self.assertIn(key, en, f"Missing key in en_US: {key}")
             self.assertIn(key, es, f"Missing key in es_ES: {key}")
 
+    def test_golden_gate_keys_all_languages(self):
+        tr = Translator.get_instance()
+        keys = (
+            "wizard.release.golden_gate",
+            "wizard.field.golden_gate_ipsw",
+            "wizard.creation.err_ipsw_required",
+            "wizard.creation.err_golden_gate_missing",
+            "wizard.review.installer_ipsw",
+        )
+        for lang in ("pt_BR", "en_US", "es_ES"):
+            tr.set_language(lang)
+            for key in keys:
+                self.assertNotEqual(t(key), key, f"{key} missing in {lang}")
+
     def test_translate_function_and_switch(self):
         tr = Translator.get_instance()
 

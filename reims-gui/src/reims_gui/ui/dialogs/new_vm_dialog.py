@@ -405,22 +405,43 @@ class NewVmDialog(QDialog):
         self.cmb_version.addItem("macOS 15 Sequoia", "sequoia")
         self.cmb_version.addItem("macOS 14 Sonoma", "sonoma")
         self.cmb_version.addItem("macOS 13 Ventura", "ventura")
+        self.cmb_version.addItem(t("wizard.release.golden_gate"), "golden-gate")
         self._selected_release = "tahoe"
         self.cmb_version.currentIndexChanged.connect(self._on_version_changed)
         card_layout.addWidget(self.cmb_version)
         layout.addWidget(card)
 
         card, card_layout = self._make_card()
+        self.lbl_ipsw = self._make_field_label(t("wizard.field.ipsw"))
+        card_layout.addWidget(self.lbl_ipsw)
+        self.txt_ipsw = QLineEdit()
+        self.txt_ipsw.setPlaceholderText(t("wizard.field.ipsw_placeholder"))
+        self.txt_ipsw.textChanged.connect(self._on_ipsw_changed)
+        card_layout.addWidget(self.txt_ipsw)
+        self.lbl_ipsw_hint = QLabel()
+        self.lbl_ipsw_hint.setObjectName("wizardHint")
+        self.lbl_ipsw_hint.setWordWrap(True)
+        self.lbl_ipsw_hint.setVisible(False)
+        card_layout.addWidget(self.lbl_ipsw_hint)
+        layout.addWidget(card)
+
+        self.lbl_sys_error = QLabel()
+        self.lbl_sys_error.setObjectName("wizardError")
+        self.lbl_sys_error.setWordWrap(True)
+        layout.addWidget(self.lbl_sys_error)
+
+        card, card_layout = self._make_card()
         self.chk_offline = QCheckBox(t("wizard.field.offline"))
         self.chk_offline.setChecked(False)
         card_layout.addWidget(self.chk_offline)
-        hint = QLabel(t("wizard.system.offline_hint"))
-        hint.setObjectName("wizardHint")
-        hint.setWordWrap(True)
-        card_layout.addWidget(hint)
+        self.lbl_offline_hint = QLabel(t("wizard.system.offline_hint"))
+        self.lbl_offline_hint.setObjectName("wizardHint")
+        self.lbl_offline_hint.setWordWrap(True)
+        card_layout.addWidget(self.lbl_offline_hint)
         layout.addWidget(card)
 
         layout.addStretch()
+        self._update_release_fields()
         return scroll
 
     def _build_hardware_page(self) -> QWidget:
@@ -642,9 +663,6 @@ class NewVmDialog(QDialog):
         self.cmb_disk_mode.addItem(t("wizard.disk_mode.in_place"), "in-place")
         add_field("wizard.field.disk_mode", self.cmb_disk_mode)
 
-        self.txt_ipsw = QLineEdit()
-        add_field("wizard.field.ipsw", self.txt_ipsw, t("wizard.field.ipsw_placeholder"))
-
         self.txt_opencore = QLineEdit()
         add_field(
             "wizard.field.opencore",
@@ -718,6 +736,8 @@ class NewVmDialog(QDialog):
         except Exception:
             ver_text = ""
         if isinstance(ver_text, str):
+            if "Golden Gate" in ver_text or "27" in ver_text or "26B131" in ver_text:
+                return "golden-gate"
             if "26" in ver_text or "Tahoe" in ver_text:
                 return "tahoe"
             if "15" in ver_text or "Sequoia" in ver_text:
@@ -734,12 +754,44 @@ class NewVmDialog(QDialog):
             "sequoia": "macOS 15 Sequoia",
             "sonoma": "macOS 14 Sonoma",
             "ventura": "macOS 13 Ventura",
+            "golden-gate": "macOS 27 Golden Gate",
         }.get(self._selected_release_id(), self._selected_release_id())
+
+    def _update_release_fields(self) -> None:
+        is_gg = self._selected_release_id() == "golden-gate"
+        if is_gg:
+            self.lbl_ipsw.setText(t("wizard.field.golden_gate_ipsw"))
+            self.txt_ipsw.setPlaceholderText(t("wizard.field.golden_gate_ipsw_placeholder"))
+            self.lbl_ipsw_hint.setText(t("wizard.field.golden_gate_ipsw_hint"))
+            self.lbl_ipsw_hint.setVisible(True)
+        else:
+            self.lbl_ipsw.setText(t("wizard.field.ipsw"))
+            self.txt_ipsw.setPlaceholderText(t("wizard.field.ipsw_placeholder"))
+            self.lbl_ipsw_hint.setText("")
+            self.lbl_ipsw_hint.setVisible(False)
+            self.lbl_sys_error.setText("")
+        for widget in (self.chk_offline, self.lbl_offline_hint):
+            if hasattr(widget, "setVisible"):
+                widget.setVisible(not is_gg)
 
     def _on_version_changed(self, _index: int = 0) -> None:
         data = self._combo_data(self.cmb_version, None)
         if isinstance(data, str) and data:
             self._selected_release = data
+            if data == "golden-gate" and self._text(self.txt_name).strip() in ("", "macOS-Tahoe"):
+                self.txt_name.setText("Golden-Gate")
+        self._update_release_fields()
+
+    def _on_ipsw_changed(self, *_args: Any) -> None:
+        if hasattr(self, "lbl_sys_error"):
+            self.lbl_sys_error.setText("")
+
+    def _validate_golden_gate(self) -> Optional[str]:
+        if self._selected_release_id() != "golden-gate":
+            return None
+        if not self._text(self.txt_ipsw).strip():
+            return t("wizard.creation.err_ipsw_required")
+        return None
 
     def _on_ram_text_changed(self, *_args: Any) -> None:
         self._update_ram_hint()
@@ -808,6 +860,10 @@ class NewVmDialog(QDialog):
         return None
 
     def validate_current_page(self) -> bool:
+        if self.current_step == self.STEP_SYSTEM:
+            error = self._validate_golden_gate()
+            self.lbl_sys_error.setText(error or "")
+            return error is None
         if self.current_step == self.STEP_HARDWARE:
             error = self._validate_hardware()
             self.lbl_hw_error.setText(error or "")
@@ -883,6 +939,11 @@ class NewVmDialog(QDialog):
 
     def _handle_create(self, *_args: Any) -> None:
         if not self.validate_current_page():
+            return
+        gg_error = self._validate_golden_gate()
+        if gg_error:
+            self.lbl_sys_error.setText(gg_error)
+            self.go_to_step(self.STEP_SYSTEM)
             return
         try:
             request = self.get_request()
@@ -961,7 +1022,10 @@ class NewVmDialog(QDialog):
         resolution = self._text(self.txt_resolution).strip() or "1920x1080"
         ssh_port = self._spin_int(self.spin_ssh, 0)
         install_txt = self._text(self.txt_installer).strip()
-        if install_txt:
+        ipsw_txt = self._text(self.txt_ipsw).strip()
+        if self._selected_release_id() == "golden-gate":
+            installer = t("wizard.review.installer_ipsw", path=ipsw_txt or "—")
+        elif install_txt:
             installer = t("wizard.review.installer_custom", path=install_txt)
         elif self.chk_offline.isChecked():
             installer = t("wizard.review.installer_offline")
@@ -1035,6 +1099,8 @@ class NewVmDialog(QDialog):
         mac_txt = self._text(self.txt_mac).strip()
         refresh_txt = self._text(self.txt_refresh_rate).strip()
         ipsw_txt = self._text(self.txt_ipsw).strip()
+        if release_id == "golden-gate" and not ipsw_txt:
+            raise ValueError(t("wizard.creation.err_ipsw_required"))
         opencore_txt = self._text(self.txt_opencore).strip()
         prev_lang_txt = self._text(self.txt_prev_lang).strip()
         forwards = [
