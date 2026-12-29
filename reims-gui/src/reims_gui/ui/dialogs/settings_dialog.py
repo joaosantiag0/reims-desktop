@@ -11,8 +11,14 @@ from reims_gui.core.prefs import (
 )
 from reims_gui.core import prefs
 from reims_gui.core.updater import SystemUpdater
-from reims_gui.i18n.translator import Translator, normalize_language_tag, t
+from reims_gui.i18n.translator import (
+    Translator,
+    detect_system_language,
+    normalize_language_tag,
+    t,
+)
 from reims_gui.qt_compat import QtCore, QtWidgets
+from reims_gui.ui.dialogs.downloads_dialog import DownloadsDialog
 from reims_gui.ui.dialogs.power_settings_dialog import PowerSettingsPanel
 from reims_gui.ui.dialogs.update_dialog import UpdateDialog
 from reims_gui.ui.dialogs.web_security_dialog import WebSecurityPanel
@@ -29,10 +35,12 @@ class SettingsDialog(QtWidgets.QDialog):
         mock: bool = False,
         updater: Optional[SystemUpdater] = None,
         on_refresh: Optional[Callable[[], None]] = None,
+        client=None,
         parent: Optional[QtWidgets.QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.mock = mock
+        self.client = client
         self.updater = updater or SystemUpdater()
         self.on_refresh = on_refresh
         self.translator = Translator.get_instance()
@@ -56,10 +64,13 @@ class SettingsDialog(QtWidgets.QDialog):
         self.grp_lang = QtWidgets.QGroupBox(t("settings.dialog.language_group"))
         lang_layout = QtWidgets.QVBoxLayout(self.grp_lang)
         self.cmb_lang = QtWidgets.QComboBox()
+        self.cmb_lang.addItem(t("settings.dialog.language_system"), "system")
         self.cmb_lang.addItem("🇧🇷 Português (BR)", "pt_BR")
         self.cmb_lang.addItem("🇺🇸 English (US)", "en_US")
         self.cmb_lang.addItem("🇪🇸 Español", "es_ES")
-        curr_idx = self.cmb_lang.findData(self.translator.current_language)
+        stored = normalize_language_tag(prefs.get_language() or "")
+        selected = stored or "system"
+        curr_idx = self.cmb_lang.findData(selected)
         if isinstance(curr_idx, int) and curr_idx >= 0:
             self.cmb_lang.setCurrentIndex(curr_idx)
         self.cmb_lang.currentIndexChanged.connect(self._handle_language_selection)
@@ -80,6 +91,13 @@ class SettingsDialog(QtWidgets.QDialog):
             sys_layout.addWidget(self.btn_refresh)
         else:
             self.btn_refresh = None
+
+        if self.client is not None:
+            self.btn_downloads = QtWidgets.QPushButton(t("header.downloads"))
+            self.btn_downloads.clicked.connect(self._handle_downloads)
+            sys_layout.addWidget(self.btn_downloads)
+        else:
+            self.btn_downloads = None
 
         general_layout.addWidget(self.grp_system)
         general_layout.addStretch()
@@ -167,12 +185,28 @@ class SettingsDialog(QtWidgets.QDialog):
 
     def _handle_language_selection(self, index: int) -> None:
         lang_code = self.cmb_lang.itemData(index)
-        if lang_code:
+        if not lang_code:
+            return
+        if lang_code == "system":
+            # Follow the operating system again: drop the stored override and
+            # re-detect instead of persisting the currently detected language.
+            prefs.clear_language()
+            self.translator.set_language(detect_system_language())
+        else:
             self.translator.set_language(lang_code)
             # Persist the explicit choice so it survives a restart instead of
             # being overwritten by the OS language detection on next launch.
             prefs.set_language(lang_code)
-            self.retranslate()
+        self.retranslate()
+
+    def _handle_downloads(self) -> None:
+        if self.client is None:
+            return
+        try:
+            dlg = DownloadsDialog(client=self.client, parent=self)
+            dlg.exec()
+        except Exception as e:
+            logger.debug("Could not open downloads dialog: %s", e)
 
     def _handle_check_updates(self) -> None:
         logger.info("Verificando atualizações no GitHub...")
@@ -218,10 +252,15 @@ class SettingsDialog(QtWidgets.QDialog):
         self.lbl_vm_services_desc.setText(t("settings.dialog.vm_services_desc"))
         self._populate_vm_services()
         self.grp_lang.setTitle(t("settings.dialog.language_group"))
+        sys_idx = self.cmb_lang.findData("system")
+        if isinstance(sys_idx, int) and sys_idx >= 0:
+            self.cmb_lang.setItemText(sys_idx, t("settings.dialog.language_system"))
         self.grp_system.setTitle(t("settings.dialog.system_group"))
         self.btn_update.setText(t("header.check_updates"))
         if self.btn_refresh is not None:
             self.btn_refresh.setText(t("header.refresh"))
+        if self.btn_downloads is not None:
+            self.btn_downloads.setText(t("header.downloads"))
         self.power_panel.retranslate()
         self.web_panel.retranslate()
         self.btn_close.setText(t("common.close"))

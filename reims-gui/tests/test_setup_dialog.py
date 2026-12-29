@@ -95,6 +95,33 @@ class TestSetupDialog(unittest.TestCase):
         dialog._on_finished(True, "")
         self.assertEqual(seen, [True])
 
+    def test_finish_with_reboot_required_asks_dialog_and_can_reboot(self):
+        from reims_gui.qt_compat import QtWidgets
+
+        dialog = SetupDialog(mock=True)
+        dialog._append_log(
+            "[reims-nvidia] Driver NVIDIA proprietario instalado. Reinicie o sistema para carregar os modulos nvidia."
+        )
+        self.assertTrue(dialog._reboot_required)
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as question, \
+             mock.patch.object(setup_assistant, "reboot_system", return_value=True) as reboot:
+            question.return_value = QtWidgets.QMessageBox.StandardButton.Yes
+            dialog._on_finished(True, "")
+        question.assert_called_once()
+        reboot.assert_called_once()
+        from reims_gui.i18n.translator import t
+
+        self.assertEqual(dialog.lbl_progress.text(), t("setup.download.done_reboot"))
+
+    def test_finish_without_reboot_does_not_ask_dialog(self):
+        from reims_gui.qt_compat import QtWidgets
+
+        dialog = SetupDialog(mock=True)
+        dialog._append_log("[reims-nvidia] Driver NVIDIA proprietario ja instalado; nada a fazer.")
+        with mock.patch.object(QtWidgets.QMessageBox, "question") as question:
+            dialog._on_finished(True, "")
+        question.assert_not_called()
+
     def test_closing_before_installing_asks_for_confirmation(self):
         from reims_gui.qt_compat import QtWidgets
 

@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Button, Card, ConfirmModal } from "@/components/ui/Primitives";
 import { useI18n } from "@/i18n";
-import type { LangCode } from "@/i18n";
+import type { LangCode, SystemLanguageChoice } from "@/i18n";
 import * as api from "@/services/api";
 import type {
   DoctorHealth,
@@ -37,7 +37,7 @@ export function SettingsPage({
   onAuthChanged?: (authRequired: boolean) => void;
   onToast?: (kind: ToastMessage["kind"], title: string, description?: string) => void;
 }) {
-  const { t, lang, setLanguage } = useI18n();
+  const { t, lang, followingSystem, setLanguage } = useI18n();
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [busyName, setBusyName] = useState<string | null>(null);
 
@@ -196,11 +196,14 @@ export function SettingsPage({
           {t("web.settings.language_label")}
         </div>
         <select
-          value={lang}
-          onChange={(e) => setLanguage(e.target.value as LangCode)}
+          value={followingSystem ? "system" : lang}
+          onChange={(e) =>
+            setLanguage(e.target.value as LangCode | SystemLanguageChoice)
+          }
           aria-label={t("web.settings.language_label")}
           className="rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
         >
+          <option value="system">{t("web.settings.language_system")}</option>
           <option value="en_US">English</option>
           <option value="pt_BR">Português (BR)</option>
           <option value="es_ES">Español</option>

@@ -66,7 +66,7 @@ class UpdateDialog(QDialog):
 
         self.txt_notes = QTextEdit()
         self.txt_notes.setReadOnly(True)
-        self.txt_notes.setPlainText(self.release.body or "Nenhuma nota de versão informada.")
+        self.txt_notes.setPlainText(self.release.body or t("update.dialog.no_release_notes"))
         self.txt_notes.setStyleSheet(
             "background-color: #0F172A; color: #CBD5E1; border: 1px solid #334155; border-radius: 6px; padding: 8px;"
         )

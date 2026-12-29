@@ -358,6 +358,33 @@ class TestLubuntuIsoWorkflow(unittest.TestCase):
         self.assertIn("build_all.sh --mock", text)
         self.assertIn("verify_iso_commit.sh", text)
 
+    def test_iso_packages_are_versioned_above_the_published_apt_repo(self):
+        """O firstboot não pode trocar os pacotes novos do ISO pelos do APT.
+
+        O workflow empacotava com a versão default 0.1.0; o APT estável tem
+        0.1.0+build.<UTC>+<sha>, então `apt-get install reims-core reims-gui
+        reims-web` no firstboot considerava o APT mais novo e substituía os
+        pacotes do ISO — apagando o reims-install-nvidia recém-criado. O ISO
+        precisa usar o mesmo esquema +build.<timestamp>+<sha> do apt-repo.
+        """
+        text = (WORKFLOWS / "build-iso-lubuntu.yml").read_text(encoding="utf-8")
+        version_line = (
+            'REIMS_VERSION="0.1.0+build.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"'
+        )
+        self.assertIn(version_line, text)
+        self.assertLess(
+            text.index(version_line),
+            text.index("build_all.sh --mock"),
+            "REIMS_VERSION precisa ser exportado antes de build_all.sh",
+        )
+        # Mesmo formato do apt-repo.yml (prefixo build no canal estável).
+        apt = (WORKFLOWS / "apt-repo.yml").read_text(encoding="utf-8")
+        self.assertIn('prefix="build"', apt)
+        self.assertIn(
+            'REIMS_VERSION="0.1.0+${prefix}.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"',
+            apt,
+        )
+
 
 class TestReleaseWorkflowCompleteness(unittest.TestCase):
     """O release roda os mesmos testes do CI, então precisa das mesmas deps."""
