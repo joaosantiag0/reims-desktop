@@ -13,7 +13,7 @@ HELPERS = REPO_ROOT / "scripts" / "golden-gate"
 class TestGoldenGateLinuxHelpers(unittest.TestCase):
 
     def test_required_files_exist_and_are_not_apple_binaries(self):
-        for name in ("linux-kvm.patch", "prepare_opencore.py", "boot_golden_gate.sh", "qmp_client.py", "README.md"):
+        for name in ("linux-kvm.patch", "prepare_opencore.py", "boot_golden_gate.sh", "qmp_client.py", "README.md", "reims_golden_gate.py"):
             self.assertTrue((HELPERS / name).is_file(), f"missing {name}")
         forbidden = (".ipsw", ".dmg", ".qcow2", ".tar.gz", ".zip")
         for path in HELPERS.rglob("*"):
@@ -68,6 +68,27 @@ class TestGoldenGateLinuxHelpers(unittest.TestCase):
             text=True,
         )
         self.assertEqual(res.returncode, 0, res.stderr)
+        cli = HELPERS / "reims_golden_gate.py"
+        res = subprocess.run(
+            [sys.executable, str(cli), "build", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--ipsw", res.stdout)
+        self.assertIn("--start", res.stdout)
+        res = subprocess.run(
+            [sys.executable, str(cli), "register", "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--opencore", res.stdout)
+        cli_text = cli.read_text(encoding="utf-8")
+        self.assertIn("5821cb106200de169bd72c8fe6247679fcfeeb55", cli_text)
+        self.assertIn("--disk-mode", cli_text)
+        self.assertIn("in-place", cli_text)
+        self.assertIn("979f1be555fe85601806f0dd046b076a791982608882e0710fa876052893aa14", cli_text)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,36 @@ host with KVM, `/dev/udmabuf`, Vulkan, and kernel >= 7.2.
 Nothing in this directory bundles Apple binaries. The `.ipsw`, OpenCore release, and
 `GoldenGateKit-macos.tar.gz` are downloaded from their upstream/Apple URLs by the user.
 
+## 0. Replicate on an installed Reims Desktop
+
+`reims-core` installs `reims-golden-gate` (`/usr/bin/reims-golden-gate`) and these helper
+files under `/usr/share/reims-desktop/golden-gate/`. On the installed OS, with the Apple
+IPSW downloaded by the user:
+
+```bash
+reims-golden-gate build \
+  --ipsw /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw \
+  --start
+```
+
+This verifies the IPSW, downloads/verifies `GoldenGateKit-macos.tar.gz`, clones the pinned
+upstream `tqmane/reims-golden-gate` checkout into the cache, applies `linux-kvm.patch`,
+uses the installed Reims OS QEMU/OVMF to build the zero-donor disk, prepares `OpenCore.img`
+with the EFI partition fix, and registers the VM with `reims-ctl` using the disk in place.
+The VM then appears in the Reims Desktop Control Center and in the Reims Web Console on
+port 8006, with `graphics=reims-vgpu` and the discrete GPU automatically selected.
+
+To register an already built disk/OpenCore pair instead:
+
+```bash
+reims-golden-gate register \
+  --disk /path/to/golden-gate.qcow2 \
+  --opencore /path/to/OpenCore.img
+```
+
+The helper never bundles Apple binaries; the IPSW must be supplied locally and ~120 GB of
+disk space is needed for the zero-donor build.
+
 ## 1. Adapt the upstream builder for Linux
 
 ```bash
