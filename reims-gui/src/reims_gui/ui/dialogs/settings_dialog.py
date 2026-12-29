@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import logging
 from typing import Callable, Optional
 
@@ -27,7 +28,45 @@ logger = logging.getLogger(__name__)
 
 
 class SettingsDialog(QtWidgets.QDialog):
-    """Unified settings dialog for general, power, and web interface preferences."""
+    """Unified settings dialog for general, power, web and About information."""
+
+    ABOUT_CREDITS = (
+        (
+            "about.credit.reims_desktop_title",
+            "about.credit.reims_desktop_desc",
+            "https://github.com/joaosantiag0/reims-desktop",
+        ),
+        (
+            "about.credit.reims_vgpu_title",
+            "about.credit.reims_vgpu_desc",
+            "https://github.com/steelbrain/reims-vgpu",
+        ),
+        (
+            "about.credit.tqmane_reims_vgpu_title",
+            "about.credit.tqmane_reims_vgpu_desc",
+            "https://github.com/tqmane/reims-vgpu",
+        ),
+        (
+            "about.credit.qemu_reims_vgpu_title",
+            "about.credit.qemu_reims_vgpu_desc",
+            "https://github.com/tqmane/qemu-reims-vgpu",
+        ),
+        (
+            "about.credit.reims_golden_gate_title",
+            "about.credit.reims_golden_gate_desc",
+            "https://github.com/tqmane/reims-golden-gate",
+        ),
+        (
+            "about.credit.reims_manager_title",
+            "about.credit.reims_manager_desc",
+            "https://github.com/tqmane/reims-manager",
+        ),
+        (
+            "about.credit.opencore_title",
+            "about.credit.opencore_desc",
+            "https://github.com/acidanthera/OpenCorePkg",
+        ),
+    )
 
     def __init__(
         self,
@@ -132,6 +171,69 @@ class SettingsDialog(QtWidgets.QDialog):
         self.list_vm_services.itemChanged.connect(self._handle_vm_service_toggled)
         services_layout.addWidget(self.list_vm_services)
         self.tabs.addTab(services_tab, t("settings.dialog.tab_vm_services"))
+
+        # --- Tab 5: About / Credits ---
+        about_tab = QtWidgets.QWidget()
+        about_outer = QtWidgets.QVBoxLayout(about_tab)
+        about_outer.setContentsMargins(0, 0, 0, 0)
+        about_scroll = QtWidgets.QScrollArea()
+        about_scroll.setWidgetResizable(True)
+        about_container = QtWidgets.QWidget()
+        about_layout = QtWidgets.QVBoxLayout(about_container)
+        about_layout.setSpacing(10)
+
+        self.lbl_about_title = QtWidgets.QLabel()
+        self.lbl_about_title.setStyleSheet("font-size: 18px; font-weight: 700; color: #FFFFFF;")
+        about_layout.addWidget(self.lbl_about_title)
+
+        self.lbl_about_version = QtWidgets.QLabel()
+        self.lbl_about_version.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        about_layout.addWidget(self.lbl_about_version)
+
+        self.lbl_about_description = QtWidgets.QLabel()
+        self.lbl_about_description.setWordWrap(True)
+        self.lbl_about_description.setStyleSheet("color: #CBD5E1; font-size: 12px;")
+        about_layout.addWidget(self.lbl_about_description)
+
+        self.about_disclaimer_frame = QtWidgets.QFrame()
+        self.about_disclaimer_frame.setStyleSheet(
+            "background-color: #121522; border: 1px solid #262A3A; border-radius: 10px;"
+        )
+        disclaimer_layout = QtWidgets.QVBoxLayout(self.about_disclaimer_frame)
+        disclaimer_layout.setContentsMargins(12, 10, 12, 10)
+        self.lbl_about_disclaimer = QtWidgets.QLabel()
+        self.lbl_about_disclaimer.setWordWrap(True)
+        self.lbl_about_disclaimer.setStyleSheet("color: #CBD5E1; font-size: 12px;")
+        disclaimer_layout.addWidget(self.lbl_about_disclaimer)
+        about_layout.addWidget(self.about_disclaimer_frame)
+
+        self.lbl_about_credits_heading = QtWidgets.QLabel()
+        self.lbl_about_credits_heading.setStyleSheet(
+            "font-size: 14px; font-weight: 700; color: #E2E8F0; margin-top: 6px;"
+        )
+        about_layout.addWidget(self.lbl_about_credits_heading)
+
+        self.lbl_about_credits_note = QtWidgets.QLabel()
+        self.lbl_about_credits_note.setWordWrap(True)
+        self.lbl_about_credits_note.setStyleSheet("color: #94A3B8; font-size: 12px;")
+        about_layout.addWidget(self.lbl_about_credits_note)
+
+        self.about_credit_labels = []
+        for _title_key, _desc_key, _url in self.ABOUT_CREDITS:
+            credit_lbl = QtWidgets.QLabel()
+            credit_lbl.setWordWrap(True)
+            credit_lbl.setOpenExternalLinks(True)
+            credit_lbl.setStyleSheet(
+                "padding: 8px; background-color: #0F1220; border: 1px solid #222638; border-radius: 8px;"
+            )
+            self.about_credit_labels.append(credit_lbl)
+            about_layout.addWidget(credit_lbl)
+
+        about_layout.addStretch()
+        about_scroll.setWidget(about_container)
+        about_outer.addWidget(about_scroll)
+        self.tabs.addTab(about_tab, t("settings.dialog.tab_about"))
+        self._render_about_tab()
 
         layout.addWidget(self.tabs)
 
@@ -243,12 +345,34 @@ class SettingsDialog(QtWidgets.QDialog):
                 t("update.dialog.up_to_date_msg", version=self.updater.current_version),
             )
 
+    def _render_about_tab(self) -> None:
+        self.lbl_about_title.setText(t("about.title"))
+        self.lbl_about_version.setText(
+            t("about.version", version=self.updater.current_version)
+        )
+        self.lbl_about_description.setText(t("about.description"))
+        self.lbl_about_disclaimer.setText(t("about.disclaimer"))
+        self.lbl_about_credits_heading.setText(t("about.credits_heading"))
+        self.lbl_about_credits_note.setText(t("about.credits_note"))
+        for credit_lbl, (title_key, desc_key, url) in zip(
+            self.about_credit_labels, self.ABOUT_CREDITS
+        ):
+            title = html.escape(t(title_key))
+            desc = html.escape(t(desc_key))
+            safe_url = html.escape(url, quote=True)
+            credit_lbl.setText(
+                f"<b style='color:#F8FAFC;'>{title}</b><br/>"
+                f"<a href='{safe_url}' style='color:#C4B5FD;'>{html.escape(url)}</a><br/>"
+                f"<span style='color:#94A3B8;'>{desc}</span>"
+            )
+
     def retranslate(self) -> None:
         self.setWindowTitle(t("settings.dialog.title"))
         self.tabs.setTabText(0, t("settings.dialog.tab_general"))
         self.tabs.setTabText(1, t("settings.dialog.tab_power"))
         self.tabs.setTabText(2, t("settings.dialog.tab_web"))
         self.tabs.setTabText(3, t("settings.dialog.tab_vm_services"))
+        self.tabs.setTabText(4, t("settings.dialog.tab_about"))
         self.lbl_vm_services_desc.setText(t("settings.dialog.vm_services_desc"))
         self._populate_vm_services()
         self.grp_lang.setTitle(t("settings.dialog.language_group"))
@@ -263,4 +387,5 @@ class SettingsDialog(QtWidgets.QDialog):
             self.btn_downloads.setText(t("header.downloads"))
         self.power_panel.retranslate()
         self.web_panel.retranslate()
+        self._render_about_tab()
         self.btn_close.setText(t("common.close"))

@@ -43,6 +43,30 @@ def test_settings_dialog_tabs_and_retranslate() -> None:
     dlg.close()
 
 
+def test_settings_dialog_about_tab_has_credits_and_disclaimer() -> None:
+    _get_app()
+    dlg = SettingsDialog(mock=True)
+    try:
+        credit_text = "\n".join(str(lbl.text()) for lbl in dlg.about_credit_labels)
+        assert "https://github.com/steelbrain/reims-vgpu" in credit_text
+        assert "https://github.com/tqmane/reims-vgpu" in credit_text
+        assert "https://github.com/tqmane/qemu-reims-vgpu" in credit_text
+        assert "https://github.com/tqmane/reims-golden-gate" in credit_text
+        assert "tqmane/reims-golden-gate" in credit_text
+        assert len(dlg.about_credit_labels) == len(SettingsDialog.ABOUT_CREDITS)
+        disclaimer = str(dlg.lbl_about_disclaimer.text())
+        assert "Apple Inc." in disclaimer
+        assert "steelbrain/reims-vgpu" in disclaimer
+        # Retranslating must rebuild the rich credit HTML, not leave keys raw.
+        dlg.retranslate()
+        refreshed = "\n".join(str(lbl.text()) for lbl in dlg.about_credit_labels)
+        assert "https://github.com/tqmane/reims-golden-gate" in refreshed
+        assert "about.credit" not in refreshed
+        assert str(dlg.lbl_about_disclaimer.text()) != "about.disclaimer"
+    finally:
+        dlg.close()
+
+
 def test_settings_dialog_embeds_power_and_web_panels() -> None:
     _get_app()
     dlg = SettingsDialog(mock=True)

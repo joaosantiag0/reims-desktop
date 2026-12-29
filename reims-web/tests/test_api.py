@@ -242,6 +242,17 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertEqual(req.macos_release, "golden-gate")
         self.assertEqual(req.ipsw, ipsw)
 
+    def test_i18n_exposes_about_credits(self):
+        res = self.tc.get("/api/i18n?lang=en_US")
+        self.assertEqual(res.status_code, 200)
+        translations = res.json()["translations"]
+        self.assertEqual(
+            translations["about.credit.reims_vgpu_title"],
+            "reims-vgpu (upstream)",
+        )
+        self.assertIn("tqmane/reims-golden-gate", translations["about.credit.reims_golden_gate_title"])
+        self.assertIn("Apple Inc.", translations["about.disclaimer"])
+
     def test_create_vm_requires_name(self):
         res = self.tc.post("/api/vms", headers=self.headers, json={})
         self.assertEqual(res.status_code, 422)

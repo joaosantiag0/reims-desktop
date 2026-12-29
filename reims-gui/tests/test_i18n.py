@@ -53,6 +53,36 @@ class TestTranslator(unittest.TestCase):
             for key in keys:
                 self.assertNotEqual(t(key), key, f"{key} missing in {lang}")
 
+    def test_about_credits_keys_all_languages(self):
+        tr = Translator.get_instance()
+        keys = (
+            "settings.dialog.tab_about",
+            "about.title",
+            "about.version",
+            "about.description",
+            "about.disclaimer",
+            "about.credits_heading",
+            "about.credits_note",
+            "about.credit.reims_desktop_title",
+            "about.credit.reims_desktop_desc",
+            "about.credit.reims_vgpu_title",
+            "about.credit.reims_vgpu_desc",
+            "about.credit.tqmane_reims_vgpu_title",
+            "about.credit.tqmane_reims_vgpu_desc",
+            "about.credit.qemu_reims_vgpu_title",
+            "about.credit.qemu_reims_vgpu_desc",
+            "about.credit.reims_golden_gate_title",
+            "about.credit.reims_golden_gate_desc",
+            "about.credit.reims_manager_title",
+            "about.credit.reims_manager_desc",
+            "about.credit.opencore_title",
+            "about.credit.opencore_desc",
+        )
+        for lang in ("pt_BR", "en_US", "es_ES"):
+            tr.set_language(lang)
+            for key in keys:
+                self.assertNotEqual(t(key), key, f"{key} missing in {lang}")
+
     def test_translate_function_and_switch(self):
         tr = Translator.get_instance()
 
