@@ -76,7 +76,10 @@ The script fetches OpenCore 1.0.8 (pinned SHA-256) and the Golden Gate profile h
 the pinned upstream `tqmane/reims-manager` commit into `~/.cache/reims-golden-gate`, applies
 the Golden Gate kext/patch profile to the exported `.gg-oc` bundle, fills OpenCore 1.0.8's
 required `HideVerbose` driver key, generates an `iMac20,1` serial/MLB with OpenCore's Linux
-`macserial`, validates with `ocvalidate`, and writes `vm/OpenCore.img`.
+`macserial`, validates with `ocvalidate`, and writes `vm/OpenCore.img`. The image's FAT
+partition is marked with MBR type `0xEF` (EFI System Partition) so macOS does not try to
+auto-mount the OpenCore disk with FSKit on boot; that mount hangs `diskarbitrationd` and
+`Setup Assistant` stays forever on the Apple logo progress screen.
 
 ## 4. Boot and inspect
 

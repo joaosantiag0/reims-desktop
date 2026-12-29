@@ -60,6 +60,8 @@ class TestGoldenGateLinuxHelpers(unittest.TestCase):
         self.assertIn("--gg-oc", res.stdout)
         prepare_text = (HELPERS / "prepare_opencore.py").read_text(encoding="utf-8")
         self.assertIn('setdefault("HideVerbose", False)', prepare_text)
+        self.assertIn("0xEF", prepare_text)
+        self.assertIn('f.write(b"\\xef")', prepare_text)
         res = subprocess.run(
             [sys.executable, "-m", "py_compile", str(HELPERS / "qmp_client.py")],
             capture_output=True,

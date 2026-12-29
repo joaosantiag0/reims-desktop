@@ -122,6 +122,7 @@ def main() -> int:
 
         with zipfile.ZipFile(oc_zip) as zf:
             zf.extractall(pkg)
+
     if not (pkg / "Docs" / "Sample.plist").is_file():
         raise SystemExit(f"Invalid extracted OpenCore package: {pkg}")
 
@@ -208,11 +209,21 @@ def main() -> int:
     partial = out / "OpenCore.img.partial"
     partial.unlink(missing_ok=True)
     run([str(args.qemu_img), "convert", "-f", "vvfat", "-O", "raw", f"fat:{efi}", str(partial)])
-    data = partial.read_bytes()[:512]
+    with partial.open("rb") as f:
+        data = f.read(512)
     if data[510:512] != b"\x55\xaa":
         raise SystemExit("vvfat did not produce an MBR")
-    if data[450] not in (0x06, 0x0E):
+    if data[450] not in (0x06, 0x0E, 0xEF):
         raise SystemExit(f"Unexpected vvfat partition type: {data[450]:#x}")
+    if data[450] != 0xEF:
+        # Mark the FAT partition as an EFI System Partition. Leaving it as a
+        # FAT data partition makes macOS DiskArb try to auto-mount the
+        # OpenCore disk through FSKit on boot; that mount hangs and blocks
+        # diskarbitrationd, so Setup Assistant stalls forever on its own
+        # first-boot disk image attach (Apple logo progress screen).
+        with partial.open("r+b") as f:
+            f.seek(450)
+            f.write(b"\xef")
     partial.replace(image)
     print(f"OpenCore image ready: {image} ({image.stat().st_size} bytes)")
     return 0
