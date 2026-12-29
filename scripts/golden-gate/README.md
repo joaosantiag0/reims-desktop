@@ -9,8 +9,13 @@ Nothing in this directory bundles Apple binaries. The `.ipsw`, OpenCore release,
 ## 0. Replicate on an installed Reims Desktop
 
 `reims-core` installs `reims-golden-gate` (`/usr/bin/reims-golden-gate`) and these helper
-files under `/usr/share/reims-desktop/golden-gate/`. On the installed OS, with the Apple
-IPSW downloaded by the user:
+files under `/usr/share/reims-desktop/golden-gate/`. The `reims-vgpu` package pins the
+Golden Gate engine (`tqmane/reims-vgpu` `000f4824` + `qemu-reims-vgpu` `335289fb`), whose
+`metal2vulkan` enables the NVIDIA unified-memory path that fixes Safari's Liquid Glass
+toolbar/backdrop flicker on discrete GPUs; without that pin the generic Reims engine
+renders the Safari URL bar with glitches on Golden Gate.
+
+On the installed OS, with the Apple IPSW downloaded by the user:
 
 ```bash
 reims-golden-gate build \

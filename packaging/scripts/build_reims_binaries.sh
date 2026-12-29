@@ -10,6 +10,16 @@ DIST_DIR="${REPO_ROOT}/dist"
 STAGE_DIR="${REPO_ROOT}/build/stage-reims-vgpu"
 SRC_CACHE="${REPO_ROOT}/build/reims-vgpu-src"
 
+# Golden Gate engine pin: tqmane's reims-vgpu fork pins metal2vulkan with the
+# NVIDIA unified-memory Liquid Glass fix (5dc848d6). The generic upstream
+# engine renders Safari's glass toolbar/backdrops with artifacts on discrete
+# NVIDIA GPUs with x86-64 macOS 27 guests; this is the engine the Golden Gate
+# kit and manifest pins were validated against.
+REIMS_VGPU_REPO="${REIMS_VGPU_REPO:-https://github.com/tqmane/reims-vgpu.git}"
+REIMS_VGPU_PIN="${REIMS_VGPU_PIN:-000f4824e0b0d02b5a286965df8892234c9fb89e}"
+REIMS_QEMU_REPO="${REIMS_QEMU_REPO:-https://github.com/tqmane/qemu-reims-vgpu.git}"
+REIMS_QEMU_PIN="${REIMS_QEMU_PIN:-335289fb4ab646198c869545cb97bc12e47f0ef2}"
+
 UPSTREAM_BUILD=""
 for arg in "${@:-}"; do
     case "${arg}" in
@@ -68,20 +78,31 @@ sed -i.bak "s/^Version: .*/Version: ${REIMS_VERSION}/" "${STAGE_DIR}/DEBIAN/cont
 rm -f "${STAGE_DIR}/DEBIAN/control.bak"
 
 if [[ "${UPSTREAM_BUILD}" == "true" ]]; then
-    echo "==> Clonando e compilando steelbrain/reims-vgpu em ambiente Linux..."
-    if [[ ! -d "${SRC_CACHE}" ]]; then
-        git clone https://github.com/steelbrain/reims-vgpu "${SRC_CACHE}"
-    else
-        git -C "${SRC_CACHE}" pull
+    echo "==> Cloning and building pinned Golden Gate reims-vgpu (${REIMS_VGPU_PIN}) ..."
+    if [[ -d "${SRC_CACHE}/.git" ]] && [[ "$(git -C "${SRC_CACHE}" remote get-url origin 2>/dev/null || true)" != "${REIMS_VGPU_REPO}" ]]; then
+        rm -rf "${SRC_CACHE}"
+    fi
+    if [[ ! -d "${SRC_CACHE}/.git" ]]; then
+        git clone "${REIMS_VGPU_REPO}" "${SRC_CACHE}"
+    fi
+    git -C "${SRC_CACHE}" fetch --tags origin
+    git -C "${SRC_CACHE}" checkout --detach --force "${REIMS_VGPU_PIN}"
+    if [[ "$(git -C "${SRC_CACHE}" rev-parse HEAD)" != "${REIMS_VGPU_PIN}" ]]; then
+        echo "reims-vgpu checkout is not at pinned commit ${REIMS_VGPU_PIN}" >&2
+        exit 1
+    fi
+    if [[ ! -f "${SRC_CACHE}/vendor/qemu/configure" ]] || [[ "$(git -C "${SRC_CACHE}/vendor/qemu" rev-parse HEAD 2>/dev/null || true)" != "${REIMS_QEMU_PIN}" ]]; then
+        rm -rf "${SRC_CACHE}/vendor/qemu"
+        git clone "${REIMS_QEMU_REPO}" "${SRC_CACHE}/vendor/qemu"
+        git -C "${SRC_CACHE}/vendor/qemu" checkout --detach --force "${REIMS_QEMU_PIN}"
+        if [[ "$(git -C "${SRC_CACHE}/vendor/qemu" rev-parse HEAD)" != "${REIMS_QEMU_PIN}" ]]; then
+            echo "qemu-reims-vgpu checkout is not at pinned commit ${REIMS_QEMU_PIN}" >&2
+            exit 1
+        fi
     fi
 
     cd "${SRC_CACHE}"
-    # Compila QEMU e ctl se ainda não existirem
-    if [[ ! -f "${HOME}/.local/share/reims-ctl/qemu/current/bin/qemu-system-x86_64" ]]; then
-        scripts/install-ctl.sh --yes || true
-    else
-        scripts/install-ctl.sh --yes --skip-qemu || true
-    fi
+    REIMS_INSTALL_SKIP_HOST_CHECKS=1 scripts/install-ctl.sh --yes
 
     if [[ -f "${HOME}/.cargo/bin/reims-ctl" ]]; then
         cp "${HOME}/.cargo/bin/reims-ctl" "${STAGE_DIR}/usr/bin/reims-desktop-ctl"
