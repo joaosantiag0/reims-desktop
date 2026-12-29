@@ -56,6 +56,8 @@ class TestTranslator(unittest.TestCase):
     def test_about_credits_keys_all_languages(self):
         tr = Translator.get_instance()
         keys = (
+            "header.about",
+            "about.tooltip",
             "settings.dialog.tab_about",
             "about.title",
             "about.version",

@@ -188,6 +188,13 @@ class MainWindow(QMainWindow):
         self.btn_restore_desktop.setVisible(False)
         top_row.addWidget(self.btn_restore_desktop)
 
+        # About button (opens the About tab in Settings directly)
+        self.btn_about = QPushButton(t("header.about"))
+        self.btn_about.setObjectName("ghostBtn")
+        self.btn_about.setToolTip(t("about.tooltip"))
+        self.btn_about.clicked.connect(self._handle_about)
+        top_row.addWidget(self.btn_about)
+
         # Settings Button
         self.btn_settings = QPushButton(t("header.settings"))
         self.btn_settings.setObjectName("secondaryBtn")
@@ -751,6 +758,17 @@ class MainWindow(QMainWindow):
             if creation_dlg.exec():
                 self.refresh_data()
 
+    def _handle_about(self):
+        dlg = SettingsDialog(
+            mock=getattr(self.client, "mock", False),
+            updater=self.updater,
+            on_refresh=self.refresh_data,
+            client=self.client,
+            parent=self,
+            initial_tab=4,
+        )
+        dlg.exec()
+
     def _handle_settings(self):
         dlg = SettingsDialog(
             mock=getattr(self.client, "mock", False),
@@ -765,6 +783,8 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(t("app.title"))
         self.lbl_brand_title.setText(t("app.title"))
         self.lbl_brand_subtitle.setText(t("app.subtitle"))
+        self.btn_about.setText(t("header.about"))
+        self.btn_about.setToolTip(t("about.tooltip"))
         self.btn_settings.setText(t("header.settings"))
         self.btn_new_vm.setText(t("header.new_vm"))
         self.btn_restore_desktop.setText(t("desktop.restore.button"))

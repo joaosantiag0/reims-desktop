@@ -76,6 +76,7 @@ class SettingsDialog(QtWidgets.QDialog):
         on_refresh: Optional[Callable[[], None]] = None,
         client=None,
         parent: Optional[QtWidgets.QWidget] = None,
+        initial_tab: int = 0,
     ) -> None:
         super().__init__(parent)
         self.mock = mock
@@ -83,6 +84,7 @@ class SettingsDialog(QtWidgets.QDialog):
         self.updater = updater or SystemUpdater()
         self.on_refresh = on_refresh
         self.translator = Translator.get_instance()
+        self.initial_tab = initial_tab
 
         self.setWindowTitle(t("settings.dialog.title"))
         self.setMinimumWidth(480)
@@ -233,6 +235,11 @@ class SettingsDialog(QtWidgets.QDialog):
         about_scroll.setWidget(about_container)
         about_outer.addWidget(about_scroll)
         self.tabs.addTab(about_tab, t("settings.dialog.tab_about"))
+        try:
+            if 0 <= int(self.initial_tab) < self.tabs.count():
+                self.tabs.setCurrentIndex(int(self.initial_tab))
+        except Exception:
+            pass
         self._render_about_tab()
 
         layout.addWidget(self.tabs)

@@ -20,13 +20,14 @@ def _get_app() -> QtWidgets.QApplication:
     return app
 
 
-def test_main_window_header_only_has_settings_and_new_vm() -> None:
+def test_main_window_header_only_has_settings_about_and_new_vm() -> None:
     _get_app()
     client = ReimsCtlClient(mock=True)
     win = MainWindow(client=client)
 
     assert "btn_new_vm" in win.__dict__
     assert "btn_settings" in win.__dict__
+    assert "btn_about" in win.__dict__
     assert "btn_power_settings" not in win.__dict__
     assert "btn_web_settings" not in win.__dict__
     assert "btn_refresh" not in win.__dict__
@@ -65,6 +66,28 @@ def test_settings_dialog_about_tab_has_credits_and_disclaimer() -> None:
         assert str(dlg.lbl_about_disclaimer.text()) != "about.disclaimer"
     finally:
         dlg.close()
+
+
+def test_main_window_about_button_opens_the_about_tab(monkeypatch) -> None:
+    import reims_gui.ui.main_window as mw
+
+    _get_app()
+    captured = {}
+
+    class FakeSettingsDialog:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        def exec(self):
+            return 0
+
+    monkeypatch.setattr(mw, "SettingsDialog", FakeSettingsDialog)
+    win = MainWindow(client=ReimsCtlClient(mock=True))
+    try:
+        win._handle_about()
+        assert captured.get("initial_tab") == 4
+    finally:
+        win.close()
 
 
 def test_settings_dialog_embeds_power_and_web_panels() -> None:
