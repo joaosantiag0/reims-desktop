@@ -205,6 +205,43 @@ class TestWebApiWithAuth(unittest.TestCase):
         self.assertEqual(req.forwards, ["tcp:0.0.0.0:1445-:445"])
         self.assertTrue(req.logs_enabled)
 
+    def test_create_vm_golden_gate_passes_ipsw_and_release(self):
+        from unittest import mock
+
+        captured = {}
+
+        def fake_create(req, progress_callback=None):
+            captured["req"] = req
+            if progress_callback:
+                progress_callback(100, "done", "done")
+            return True
+
+        ipsw = "/tmp/UniversalMac_27.2.1_26B131_Restore.ipsw"
+        body = {
+            "name": "Golden-Gate",
+            "macos_release": "golden-gate",
+            "cpus": 4,
+            "memory_mib": 8192,
+            "disk_size_gb": 100,
+            "ipsw": ipsw,
+        }
+        with mock.patch.object(self.client, "create_vm", side_effect=fake_create):
+            res = self.tc.post("/api/vms", headers=self.headers, json=body)
+            self.assertEqual(res.status_code, 200)
+            task_id = res.json()["task_id"]
+            import time
+
+            task = None
+            for _ in range(50):
+                task = self.tc.get(f"/api/tasks/{task_id}", headers=self.headers).json()
+                if task["done"]:
+                    break
+                time.sleep(0.02)
+        self.assertTrue(task["done"])
+        req = captured["req"]
+        self.assertEqual(req.macos_release, "golden-gate")
+        self.assertEqual(req.ipsw, ipsw)
+
     def test_create_vm_requires_name(self):
         res = self.tc.post("/api/vms", headers=self.headers, json={})
         self.assertEqual(res.status_code, 422)

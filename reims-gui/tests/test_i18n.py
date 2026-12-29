@@ -41,6 +41,12 @@ class TestTranslator(unittest.TestCase):
             "wizard.creation.err_ipsw_required",
             "wizard.creation.err_golden_gate_missing",
             "wizard.review.installer_ipsw",
+            "web.create.releaseGoldenGate",
+            "web.create.goldenGateIpswLabel",
+            "web.create.goldenGateIpswPlaceholder",
+            "web.create.goldenGateIpswHint",
+            "web.create.goldenGateIpswRequired",
+            "web.create.reviewIpsw",
         )
         for lang in ("pt_BR", "en_US", "es_ES"):
             tr.set_language(lang)

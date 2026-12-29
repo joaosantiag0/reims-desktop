@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 FRONTEND_DIR = Path(__file__).resolve().parents[1] / "frontend"
-TEST_FILE = "tests/language.test.mjs"
+TEST_FILES = sorted((FRONTEND_DIR / "tests").glob("*.test.mjs"))
 
 
 def _node() -> "str | None":
@@ -44,19 +44,26 @@ class TestFrontendLanguageDetection(unittest.TestCase):
         if not _node_supports_type_stripping(cls.node):
             raise unittest.SkipTest("node >= 22.6 is required for --experimental-strip-types")
 
-    def test_language_detection_suite(self) -> None:
-        result = subprocess.run(
-            [self.node, "--experimental-strip-types", "--test", TEST_FILE],
-            cwd=FRONTEND_DIR,
-            capture_output=True,
-            text=True,
-            timeout=180,
-        )
-        self.assertEqual(
-            result.returncode,
-            0,
-            f"node test failed:\n{result.stdout}\n{result.stderr}",
-        )
+    def test_frontend_node_suites(self) -> None:
+        self.assertTrue(TEST_FILES, "no frontend node tests found")
+        for test_file in TEST_FILES:
+            result = subprocess.run(
+                [
+                    self.node,
+                    "--experimental-strip-types",
+                    "--test",
+                    str(test_file.relative_to(FRONTEND_DIR)),
+                ],
+                cwd=FRONTEND_DIR,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(
+                result.returncode,
+                0,
+                f"node test failed ({test_file.name}):\n{result.stdout}\n{result.stderr}",
+            )
 
 
 if __name__ == "__main__":

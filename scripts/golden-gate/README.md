@@ -35,7 +35,9 @@ The same build is available from the Reims Desktop Control Center: open **New VM
 IPSW downloaded by you, and click **Create**. The wizard invokes
 `/usr/bin/reims-golden-gate build` with the selected CPU/RAM/GPU values, streams its progress
 and logs in the creation dialog, and registers the finished VM with `reims-ctl` so it can be
-started from the Control Center.
+started from the Control Center. The Reims Web Console creation wizard exposes the same
+**macOS 27 Golden Gate (26B131)** release with the required Golden Gate IPSW field and
+configures the VM through the same `reims-golden-gate build` helper.
 
 To register an already built disk/OpenCore pair instead:
 
