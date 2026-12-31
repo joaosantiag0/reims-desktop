@@ -57,6 +57,11 @@ class SettingsDialog(QtWidgets.QDialog):
             "https://github.com/tqmane/reims-golden-gate",
         ),
         (
+            "about.credit.liberator_title",
+            "about.credit.liberator_desc",
+            "https://github.com/nullmoth/liberator",
+        ),
+        (
             "about.credit.reims_manager_title",
             "about.credit.reims_manager_desc",
             "https://github.com/tqmane/reims-manager",

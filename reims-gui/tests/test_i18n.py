@@ -75,6 +75,8 @@ class TestTranslator(unittest.TestCase):
             "about.credit.qemu_reims_vgpu_desc",
             "about.credit.reims_golden_gate_title",
             "about.credit.reims_golden_gate_desc",
+            "about.credit.liberator_title",
+            "about.credit.liberator_desc",
             "about.credit.reims_manager_title",
             "about.credit.reims_manager_desc",
             "about.credit.opencore_title",

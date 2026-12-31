@@ -430,5 +430,6 @@ See [reims-web/README.md](reims-web/README.md) for the full API surface and the 
 ## 📄 License, Trademarks & Compliance
 
 * **Open-Source Licensing:** Distributed under open-source licenses (GPL/MIT). Refer to individual component packaging control files and license headers for details.
+* **Golden Gate Translator Notice:** The Golden Gate build downloads NullMoth Liberator Beta 12 at build time for noncommercial use under the PolyForm Noncommercial License 1.0.0 (`Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.com)`). The archive is not bundled in this repository, ISO images, or packages; see [scripts/golden-gate/LIBERATOR-NOTICE.md](scripts/golden-gate/LIBERATOR-NOTICE.md).
 * **No Apple Proprietary Code:** This repository, generated `.deb` packages, and ISO builds do **not** host, distribute, or bundle any Apple intellectual property, proprietary macOS binaries, firmware, or recovery files.
 * **Trademarks & Affiliation:** macOS, OS X, and Apple are registered trademarks of Apple Inc. Reims Desktop is an independent open-source community effort and has no affiliation, connection, or endorsement with Apple Inc. or the upstream Reims repository.
