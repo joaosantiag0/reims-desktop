@@ -50,7 +50,7 @@ cp -f "${CUSTOM_DIR}/lxqt.conf" "${STAGE_DIR}/etc/xdg/lxqt/lxqt.conf"
 # Reims Desktop install can build/register a macOS 27 Golden Gate VM.
 GOLDEN_DIR="${REPO_ROOT}/scripts/golden-gate"
 mkdir -p "${STAGE_DIR}/usr/share/reims-desktop/golden-gate"
-for f in linux-kvm.patch prepare_opencore.py boot_golden_gate.sh qmp_client.py README.md; do
+for f in linux-kvm.patch liberator-kvm.patch liberator_system.py prepare_opencore.py boot_golden_gate.sh qmp_client.py README.md; do
     cp -f "${GOLDEN_DIR}/${f}" "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/${f}"
 done
 cp -f "${GOLDEN_DIR}/reims_golden_gate.py" "${STAGE_DIR}/usr/bin/reims-golden-gate"
@@ -59,6 +59,8 @@ chmod 755 "${STAGE_DIR}/usr/bin/reims-golden-gate" \
           "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/boot_golden_gate.sh" \
           "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/qmp_client.py"
 chmod 644 "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/linux-kvm.patch" \
+          "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/liberator-kvm.patch" \
+          "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/liberator_system.py" \
           "${STAGE_DIR}/usr/share/reims-desktop/golden-gate/README.md"
 
 # Branding do Calamares (dados de identidade visual)

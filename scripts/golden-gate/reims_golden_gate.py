@@ -36,6 +36,15 @@ def default_assets_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def _liberator_system():
+    assets = default_assets_dir()
+    if str(assets) not in sys.path:
+        sys.path.insert(0, str(assets))
+    import liberator_system
+
+    return liberator_system
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as f:
@@ -83,10 +92,41 @@ def ensure_kit(kit_arg: Path | None, cache_dir: Path) -> Path:
     )
 
 
-def ensure_repo(repo_dir: Path, assets: Path) -> Path:
+def ensure_liberator_kit(kit_arg: Path | None, cache_dir: Path) -> Path:
+    lib = _liberator_system()
+    if kit_arg is not None:
+        kit = kit_arg.expanduser().resolve()
+        if not kit.is_file():
+            raise SystemExit(f"Liberator kit not found: {kit}")
+        actual = sha256_file(kit)
+        if actual != lib.LIBERATOR_KIT_SHA256:
+            raise SystemExit(
+                f"SHA-256 mismatch for Liberator kit {kit}: {actual} != {lib.LIBERATOR_KIT_SHA256}"
+            )
+        return kit
+    return download_verified(
+        lib.LIBERATOR_KIT_URL,
+        cache_dir / lib.LIBERATOR_KIT_NAME,
+        lib.LIBERATOR_KIT_SHA256,
+    )
+
+
+def ensure_a2x_hook(kit_tar: Path, cache_dir: Path) -> Path:
+    lib = _liberator_system()
+    dest = cache_dir / "liberator-beta12"
+    return lib.extract_a2x_kext(kit_tar, dest)
+
+
+def ensure_repo(repo_dir: Path, assets: Path, extra_patches: tuple[str, ...] = ()) -> Path:
     patch = assets / "linux-kvm.patch"
     if not patch.is_file():
         raise SystemExit(f"Missing linux-kvm.patch in {assets}; reinstall reims-core")
+    patches = [patch]
+    for name in extra_patches:
+        extra = assets / name
+        if not extra.is_file():
+            raise SystemExit(f"Missing {name} in {assets}; reinstall reims-core")
+        patches.append(extra)
     repo = repo_dir.expanduser().resolve()
     if not (repo / ".git").is_dir():
         repo.parent.mkdir(parents=True, exist_ok=True)
@@ -103,16 +143,17 @@ def ensure_repo(repo_dir: Path, assets: Path) -> Path:
     run(["git", "-C", str(repo), "checkout", "--detach", "--force", REPO_COMMIT])
     run(["git", "-C", str(repo), "reset", "--hard", REPO_COMMIT])
     run(["git", "-C", str(repo), "clean", "-fd"])
-    apply_check = subprocess.run(
-        ["git", "-C", str(repo), "apply", "--check", str(patch)],
-        check=False,
-    )
-    if apply_check.returncode != 0:
-        raise SystemExit(
-            f"linux-kvm.patch does not apply to {REPO_COMMIT}; "
-            f"update scripts/golden-gate/linux-kvm.patch"
+    for item in patches:
+        apply_check = subprocess.run(
+            ["git", "-C", str(repo), "apply", "--check", str(item)],
+            check=False,
         )
-    run(["git", "-C", str(repo), "apply", str(patch)])
+        if apply_check.returncode != 0:
+            raise SystemExit(
+                f"{item.name} does not apply to {REPO_COMMIT}; "
+                f"update scripts/golden-gate/{item.name}"
+            )
+        run(["git", "-C", str(repo), "apply", str(item)])
     return repo
 
 
@@ -276,6 +317,11 @@ def cmd_build(args: argparse.Namespace) -> int:
     for required in ("linux-kvm.patch", "prepare_opencore.py"):
         if not (assets / required).is_file():
             raise SystemExit(f"Missing {required} in {assets}; reinstall reims-core")
+    translator = getattr(args, "translator", "liberator")
+    if translator == "liberator":
+        for required in ("liberator-kvm.patch", "liberator_system.py"):
+            if not (assets / required).is_file():
+                raise SystemExit(f"Missing {required} in {assets}; reinstall reims-core")
     ipsw = args.ipsw.expanduser().resolve()
     if not ipsw.is_file():
         raise SystemExit(f"IPSW not found: {ipsw}")
@@ -289,12 +335,25 @@ def cmd_build(args: argparse.Namespace) -> int:
     if disk.exists() or gg_oc.exists():
         raise SystemExit(f"{disk} or {gg_oc} already exists; remove it or choose another --out-dir")
     kit = ensure_kit(args.kit, cache_dir)
-    repo = ensure_repo(args.repo_dir or (cache_dir / "reims-golden-gate"), assets)
+    extra_patches = ("liberator-kvm.patch",) if translator == "liberator" else ()
+    repo = ensure_repo(args.repo_dir or (cache_dir / "reims-golden-gate"), assets, extra_patches)
     qemu_exe, qemu_img = resolve_qemu(args.qemu_exe, args.qemu_img)
     firmware_code, firmware_vars = resolve_firmware(args.firmware_code, args.firmware_vars)
 
+    liberator_kit = None
+    a2x_hook = None
+    if translator == "liberator":
+        liberator_kit = ensure_liberator_kit(
+            getattr(args, "liberator_kit", None), cache_dir
+        )
+        a2x_hook = ensure_a2x_hook(liberator_kit, cache_dir)
+        print(
+            f"==> Using Liberator Beta 12 (a2x) system package: {liberator_kit.name}",
+            flush=True,
+        )
+
     print("==> Building Golden Gate disk (zero-donor Recovery); this takes a while ...", flush=True)
-    run([
+    build_cmd = [
         sys.executable, "-u", str(repo / "tools" / "ipsw_builder.py"),
         "--ipsw", str(ipsw),
         "--out-qcow2", str(disk),
@@ -303,7 +362,10 @@ def cmd_build(args: argparse.Namespace) -> int:
         "--qemu-exe", str(qemu_exe),
         "--qemu-img", str(qemu_img),
         "--zero-donor",
-    ], cwd=repo)
+    ]
+    if liberator_kit is not None:
+        build_cmd += ["--liberator-kit", str(liberator_kit)]
+    run(build_cmd, cwd=repo)
     if not disk.is_file() or not gg_oc.is_dir():
         raise SystemExit("Builder did not produce the expected disk and .gg-oc bundle")
 
@@ -316,6 +378,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     ]
     if args.opencore_pkg:
         prep += ["--opencore-pkg", str(args.opencore_pkg.expanduser().resolve())]
+    if a2x_hook is not None:
+        prep += ["--a2x-hook-kext", str(a2x_hook)]
     run(prep)
     opencore = opencore_dir / "OpenCore.img"
     if not args.no_register:
@@ -361,6 +425,17 @@ def build_parser() -> argparse.ArgumentParser:
     b = sub.add_parser("build", help="build a Golden Gate disk from an Apple IPSW and register it")
     b.add_argument("--ipsw", type=Path, required=True, help="Apple UniversalMac 27.2.1 26B131 IPSW")
     b.add_argument("--kit", type=Path, help="GoldenGateKit-macos.tar.gz (downloaded when omitted)")
+    b.add_argument(
+        "--translator",
+        choices=("liberator", "hao"),
+        default="liberator",
+        help="Apple-silicon app runtime installed in the disk (default: Liberator Beta 12 a2x)",
+    )
+    b.add_argument(
+        "--liberator-kit",
+        type=Path,
+        help="nullmoth-v3-kit-3.0.0-beta.12.tar.gz (downloaded and verified when omitted)",
+    )
     b.add_argument("--out-dir", type=Path, default=Path.home() / ".local/share/reims-ctl/golden-gate")
     b.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache/reims-golden-gate")
     b.add_argument("--repo-dir", type=Path, help="scratch checkout of reims-golden-gate")

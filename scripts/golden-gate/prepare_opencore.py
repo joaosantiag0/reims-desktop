@@ -70,6 +70,47 @@ def ensure_helpers(helpers_dir: Path) -> Path:
     return helpers_dir
 
 
+A2X_HOOK_KEXT = "a2x_exec_hook.kext"
+A2X_BOOT_ARGS = ("a2xbootarm=1", "a2x_conlive=1", "amfi=0x80")
+
+
+def apply_a2x_hook(config: dict) -> None:
+    """Swap OpenCore's HaoExec hook for Liberator's a2x exec hook and add its boot args."""
+    kernel = config.setdefault("Kernel", {})
+    entries = kernel.setdefault("Add", [])
+    replaced = False
+    output = []
+    for entry in entries:
+        if isinstance(entry, dict) and entry.get("BundlePath") == "HaoExec.kext":
+            entry = dict(entry)
+            entry["BundlePath"] = A2X_HOOK_KEXT
+            entry["ExecutablePath"] = "Contents/MacOS/a2x_exec_hook"
+            entry["Comment"] = "a2x exec hook (Liberator Beta 12)"
+            output.append(entry)
+            replaced = True
+        else:
+            output.append(entry)
+    if not replaced:
+        output.append({
+            "Arch": "x86_64",
+            "BundlePath": A2X_HOOK_KEXT,
+            "Comment": "a2x exec hook (Liberator Beta 12)",
+            "Enabled": True,
+            "ExecutablePath": "Contents/MacOS/a2x_exec_hook",
+            "MaxKernel": "27.99.99",
+            "MinKernel": "27.0.0",
+            "PlistPath": "Contents/Info.plist",
+        })
+    kernel["Add"] = output
+    nvram = config.setdefault("NVRAM", {}).setdefault("Add", {})
+    apple = nvram.setdefault("7C436110-AB2A-4BBB-A880-FE41995C9F82", {})
+    tokens = str(apple.get("boot-args", "")).split()
+    for token in A2X_BOOT_ARGS:
+        if token not in tokens:
+            tokens.append(token)
+    apple["boot-args"] = " ".join(tokens)
+
+
 def ensure_opencore_zip(cache_dir: Path) -> Path:
     cache_dir.mkdir(parents=True, exist_ok=True)
     dest = cache_dir / f"OpenCore-{OPEN_CORE_VERSION}-RELEASE.zip"
@@ -100,6 +141,11 @@ def main() -> int:
     ap.add_argument("--cache-dir", type=Path, default=Path.home() / ".cache" / "reims-golden-gate")
     ap.add_argument("--helpers-dir", type=Path)
     ap.add_argument("--model", default="iMac20,1")
+    ap.add_argument(
+        "--a2x-hook-kext",
+        type=Path,
+        help="extracted Liberator a2x_exec_hook.kext directory (replaces HaoExec in the config)",
+    )
     args = ap.parse_args()
 
     gg = args.gg_oc.resolve()
@@ -147,6 +193,20 @@ def main() -> int:
         if kext.is_dir():
             shutil.copytree(kext, efi / "EFI/OC/Kexts" / kext.name, dirs_exist_ok=True)
 
+    if args.a2x_hook_kext:
+        hook_src = args.a2x_hook_kext.resolve()
+        if not (hook_src / "Contents/Info.plist").is_file() or not (
+            hook_src / "Contents/MacOS/a2x_exec_hook"
+        ).is_file():
+            raise SystemExit(f"Invalid a2x_exec_hook.kext directory: {hook_src}")
+        hook_dst = efi / "EFI/OC/Kexts" / A2X_HOOK_KEXT
+        if hook_dst.exists():
+            shutil.rmtree(hook_dst)
+        shutil.copytree(hook_src, hook_dst)
+        hao_exec = efi / "EFI/OC/Kexts/HaoExec.kext"
+        if hao_exec.exists():
+            shutil.rmtree(hao_exec)
+
     plist = efi / "EFI/OC/config.plist"
     run([sys.executable, str(helpers / "base.py"), str(pkg / "Docs/Sample.plist"), str(plist)])
     patched = efi / "EFI/OC/config.golden-gate.plist"
@@ -170,6 +230,8 @@ def main() -> int:
     # OpenCore 1.0.8 expects HideVerbose on every UEFI driver entry; the upstream
     # golden-gate-profile.py adds the APFS entry without it.
     cfg = plistlib.loads(plist.read_bytes())
+    if args.a2x_hook_kext:
+        apply_a2x_hook(cfg)
     for driver in cfg.get("UEFI", {}).get("Drivers", []):
         if isinstance(driver, dict):
             driver.setdefault("HideVerbose", False)

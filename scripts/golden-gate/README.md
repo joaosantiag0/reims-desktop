@@ -30,6 +30,16 @@ with the EFI partition fix, and registers the VM with `reims-ctl` using the disk
 The VM then appears in the Reims Desktop Control Center and in the Reims Web Console on
 port 8006, with `graphics=reims-vgpu` and the discrete GPU automatically selected.
 
+By default `build` also uses NullMoth Liberator Beta 12 (`v3.0.0-beta.12`) for Apple-silicon
+programs: it downloads and verifies `nullmoth-v3-kit-3.0.0-beta.12.tar.gz`, applies
+`liberator-kvm.patch` on top of `linux-kvm.patch`, installs the patched a2x system package
+into the target APFS volumes from Recovery, swaps `HaoExec.kext` for `a2x_exec_hook.kext`
+in OpenCore, and adds the a2x boot arguments. Reims uses the virtual ReimsGraphics display,
+so the package's NVIDIA WindowServer/loginwindow gates and 26B123 DriverKit recipe stay off;
+the target's `shasum`/`cmp`/`file` tools are used from Recovery. Pass `--translator hao` to
+keep the previous tqmane Hao runtime, or `--liberator-kit PATH` for an already downloaded
+kit.
+
 The same build is available from the Reims Desktop Control Center: open **New VM**, choose
 **macOS 27 Golden Gate (26B131)** under **Select macOS Version**, enter the path to the Apple
 IPSW downloaded by you, and click **Create**. The wizard invokes
@@ -78,6 +88,12 @@ stages the sealed `golden_gate_userspace` payload directory directly (without th
 `REIMS_GG_ALLOW_INTERNAL_DISK=1`, resolves the target APFS container before installing the
 patched hao runtime and arm64 tools, and works around Recovery's limited toolset (KDK
 expansion on the work volume, `python3` wrappers for recipe `make.sh`, and owner fixes).
+
+`liberator-kvm.patch` is applied after `linux-kvm.patch` when `--translator liberator` is
+selected. It serves the Liberator kit and `tools/liberator_system.py` over the Recovery
+bridge, passes `--liberator-kit-url` to the guest driver, and makes the guest install the
+a2x system package cross-volume instead of the Hao runtime/tools. `--translator hao` applies
+only `linux-kvm.patch` and keeps the original Hao behavior.
 
 On a host where `/tmp` is tmpfs, make sure the output `.qcow2` lives on a disk-backed
 filesystem with enough free space (~120 GB). Pre-downloading the pinned `InstallAssistant.pkg`
