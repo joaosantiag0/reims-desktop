@@ -251,6 +251,8 @@ class TestWebApiWithAuth(unittest.TestCase):
             "reims-vgpu (upstream)",
         )
         self.assertIn("tqmane/reims-golden-gate", translations["about.credit.reims_golden_gate_title"])
+        self.assertIn("nullmoth/liberator", translations["about.credit.liberator_title"])
+        self.assertIn("PolyForm Noncommercial", translations["about.credit.liberator_desc"])
         self.assertIn("Apple Inc.", translations["about.disclaimer"])
 
     def test_create_vm_requires_name(self):

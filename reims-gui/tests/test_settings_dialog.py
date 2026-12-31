@@ -53,6 +53,8 @@ def test_settings_dialog_about_tab_has_credits_and_disclaimer() -> None:
         assert "https://github.com/tqmane/reims-vgpu" in credit_text
         assert "https://github.com/tqmane/qemu-reims-vgpu" in credit_text
         assert "https://github.com/tqmane/reims-golden-gate" in credit_text
+        assert "https://github.com/nullmoth/liberator" in credit_text
+        assert "PolyForm Noncommercial" in credit_text
         assert "tqmane/reims-golden-gate" in credit_text
         assert len(dlg.about_credit_labels) == len(SettingsDialog.ABOUT_CREDITS)
         disclaimer = str(dlg.lbl_about_disclaimer.text())

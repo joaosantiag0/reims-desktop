@@ -40,6 +40,9 @@ LIBERATOR_KIT_URL = (
     f"{LIBERATOR_TAG}/{LIBERATOR_KIT_NAME}"
 )
 LIBERATOR_KIT_SHA256 = "252f94b17d1fb63524f6e05964eb9ff46573767afa5f0a79b8524b370b2ced62"
+LIBERATOR_LICENSE = "PolyForm Noncommercial 1.0.0"
+LIBERATOR_LICENSE_URL = "https://polyformproject.org/licenses/noncommercial/1.0.0"
+LIBERATOR_REQUIRED_NOTICE = "Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.com)"
 LIBERATOR_A2X_KEXT = "a2x_exec_hook.kext"
 REIMS_BUILD = "26B131"
 

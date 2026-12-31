@@ -347,8 +347,14 @@ def cmd_build(args: argparse.Namespace) -> int:
             getattr(args, "liberator_kit", None), cache_dir
         )
         a2x_hook = ensure_a2x_hook(liberator_kit, cache_dir)
+        lib = _liberator_system()
         print(
             f"==> Using Liberator Beta 12 (a2x) system package: {liberator_kit.name}",
+            flush=True,
+        )
+        print(
+            f"NOTE: Liberator is {lib.LIBERATOR_LICENSE} ({lib.LIBERATOR_LICENSE_URL}); "
+            f"{lib.LIBERATOR_REQUIRED_NOTICE}",
             flush=True,
         )
 

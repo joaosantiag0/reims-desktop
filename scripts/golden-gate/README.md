@@ -38,7 +38,9 @@ in OpenCore, and adds the a2x boot arguments. Reims uses the virtual ReimsGraphi
 so the package's NVIDIA WindowServer/loginwindow gates and 26B123 DriverKit recipe stay off;
 the target's `shasum`/`cmp`/`file` tools are used from Recovery. Pass `--translator hao` to
 keep the previous tqmane Hao runtime, or `--liberator-kit PATH` for an already downloaded
-kit.
+kit. Liberator is licensed under PolyForm Noncommercial 1.0.0 (`Required Notice: Copyright
+(c) 2026 NullMoth Systems (https://nullmothsystems.com)`); the kit is downloaded but not
+bundled here, and license/notice details live in `LIBERATOR-NOTICE.md`.
 
 The same build is available from the Reims Desktop Control Center: open **New VM**, choose
 **macOS 27 Golden Gate (26B131)** under **Select macOS Version**, enter the path to the Apple

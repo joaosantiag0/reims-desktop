@@ -91,6 +91,9 @@ class TestDebianPackaging(unittest.TestCase):
                 self.assertTrue(
                     any("usr/share/reims-desktop/golden-gate/prepare_opencore.py" in n for n in names)
                 )
+                self.assertTrue(
+                    any("usr/share/reims-desktop/golden-gate/LIBERATOR-NOTICE.md" in n for n in names)
+                )
                 self.assertTrue(any("themes/reims/theme.txt" in n for n in names))
                 self.assertTrue(any("themes/reims/background.png" in n for n in names))
                 # Assets exigidos por reims-boot-theme-apply / touchpad / Calamares / LXQt

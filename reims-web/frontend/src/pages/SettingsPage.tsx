@@ -52,6 +52,11 @@ const ABOUT_CREDITS = [
     url: "https://github.com/tqmane/reims-golden-gate",
   },
   {
+    titleKey: "about.credit.liberator_title",
+    descKey: "about.credit.liberator_desc",
+    url: "https://github.com/nullmoth/liberator",
+  },
+  {
     titleKey: "about.credit.reims_manager_title",
     descKey: "about.credit.reims_manager_desc",
     url: "https://github.com/tqmane/reims-manager",
