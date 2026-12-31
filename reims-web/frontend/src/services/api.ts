@@ -16,6 +16,9 @@ import type {
   VmInfo,
   VmSettings,
   VmSnapshot,
+  VgpuCapabilities,
+  VgpuTestReport,
+  VgpuVersion,
   WebSecurityStatus,
 } from "@/types/vm";
 
@@ -181,6 +184,7 @@ export async function createVm(payload: CreateVmPayload): Promise<{ task_id: str
       forwards: payload.forwards || [],
       prev_lang: payload.prev_lang || "",
       logs_enabled: payload.logs_enabled,
+      vgpu_version: payload.vgpu_version || null,
     }),
   });
 }
@@ -346,6 +350,56 @@ export async function updateVmSettings(
   return request(`/api/vms/${encodeURIComponent(name)}/settings`, {
     method: "PATCH",
     body: JSON.stringify(settings),
+  });
+}
+
+export async function listVgpuVersions(): Promise<VgpuVersion[]> {
+  return request("/api/vgpu/versions");
+}
+
+export async function getVgpuCapabilities(version?: string): Promise<VgpuCapabilities> {
+  const query = version ? `?version=${encodeURIComponent(version)}` : "";
+  return request(`/api/vgpu/capabilities${query}`);
+}
+
+export async function getVmCapabilities(name: string): Promise<VgpuCapabilities> {
+  return request(`/api/vms/${encodeURIComponent(name)}/vgpu-capabilities`);
+}
+
+export async function getVgpuDefault(): Promise<{ version: string | null }> {
+  return request("/api/vgpu/default");
+}
+
+export async function setVgpuDefault(version: string | null): Promise<{ ok: boolean; version: string | null }> {
+  return request("/api/vgpu/default", {
+    method: "POST",
+    body: JSON.stringify({ version }),
+  });
+}
+
+export async function getVmVersion(name: string): Promise<{ name: string; version: string | null }> {
+  return request(`/api/vms/${encodeURIComponent(name)}/vgpu-version`);
+}
+
+export async function setVmVersion(
+  name: string,
+  version: string | null
+): Promise<{ ok: boolean; name: string; version: string | null }> {
+  return request(`/api/vms/${encodeURIComponent(name)}/vgpu-version`, {
+    method: "POST",
+    body: JSON.stringify({ version }),
+  });
+}
+
+export async function testVmVersions(
+  name: string,
+  versions: string[],
+  bootWait = 25,
+  pinBest = false
+): Promise<VgpuTestReport> {
+  return request(`/api/vms/${encodeURIComponent(name)}/vgpu-test`, {
+    method: "POST",
+    body: JSON.stringify({ versions, boot_wait: bootWait, headless: true, pin_best: pinBest }),
   });
 }
 

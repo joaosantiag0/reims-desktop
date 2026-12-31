@@ -62,6 +62,40 @@ reims-golden-gate register \
 The helper never bundles Apple binaries; the IPSW must be supplied locally and ~120 GB of
 disk space is needed for the zero-donor build.
 
+### Per-VM reims-vgpu versions and candidate testing
+
+Each VM can pin a complete reims-vgpu stack (matching `reims-ctl`, `reims-util`, QEMU binaries and,
+for Golden Gate, a `GoldenGateKit`) independently of the host default. The catalog lives in
+`~/.local/share/reims-desktop/vgpu-versions/<id>/manifest.json`, and the pin is stored as
+`.reims-desktop-vgpu.json` inside the VM directory.
+
+```bash
+# Register an existing stack directory (or copy it with --copy)
+reims-desktop-vgpu add gg-000f4824 /path/to/reims-vgpu-stack \
+  --label "Golden Gate pinned" --repo https://github.com/tqmane/reims-vgpu \
+  --commit 000f4824 --kit /path/to/GoldenGateKit-macos.tar.gz
+
+# Or install a release archive (local file or URL) with optional SHA-256 check
+reims-desktop-vgpu add-archive nightly-2026-12-30 \
+  https://github.com/steelbrain/reims-vgpu/releases/download/.../reims-vgpu-...tar.gz \
+  --sha256 <hex>
+
+reims-desktop-vgpu list
+reims-desktop-vgpu pin Golden-Gate gg-000f4824
+reims-desktop-vgpu default-golden-gate gg-000f4824   # default for new Golden Gate VMs
+
+# Boot the stopped VM with each candidate headless, observe its log, then pin the winner
+reims-desktop-vgpu test-golden-gate Golden-Gate \
+  --versions gg-000f4824,nightly-2026-12-30 --boot-wait 25 --pin-best
+```
+
+Each candidate runs with `REIMS_CTL_QEMU` (and `REIMS_CTL_BIN`/`REIMS_GOLDEN_GATE_KIT` when
+present) pointing at its own stack, so guest kexts, option ROM and QEMU stay matched. Capabilities
+are probed from each version's `reims-ctl --help`; the GUI/Web disable unsupported fields and the
+command builders omit flags the selected version does not expose. Results and
+log tails are saved under `~/.local/share/reims-desktop/vgpu-tests/`. The same controls are exposed
+in the Control Center VM settings (`reims-vgpu` tab) and in the Web Console.
+
 ## 1. Adapt the upstream builder for Linux
 
 ```bash

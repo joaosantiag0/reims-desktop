@@ -26,6 +26,8 @@ import type {
   VmInfo,
   VmSettings,
   VmSnapshot,
+  VgpuTestReport,
+  VgpuVersion,
 } from "@/types/vm";
 import { STATUS_META, formatUptime } from "@/utils/format";
 
@@ -92,6 +94,19 @@ export function VmDetailPage({
   const [hostDisks, setHostDisks] = useState<HostDiskInfo[]>([]);
   const [expandGb, setExpandGb] = useState(50);
   const [maintBusy, setMaintBusy] = useState(false);
+  const [vgpuVersion, setVgpuVersion] = useState("");
+  const [vgpuVersions, setVgpuVersions] = useState<VgpuVersion[]>([]);
+  const [vgpuTestIds, setVgpuTestIds] = useState<string[]>([]);
+  const [vgpuBootWait, setVgpuBootWait] = useState(25);
+  const [vgpuTestBusy, setVgpuTestBusy] = useState(false);
+  const [vgpuTestReport, setVgpuTestReport] = useState<VgpuTestReport | null>(null);
+  const activeCapsVersion = vgpuVersion || "system";
+  const activeCaps =
+    vgpuVersions.find((v) => v.id === activeCapsVersion)?.capabilities || null;
+  const canSet = (key: string) =>
+    activeCaps ? activeCaps.supports?.[key] !== false : true;
+  const canCommand = (name: string) =>
+    activeCaps ? activeCaps.commands.includes(name) : true;
   const meta = STATUS_META[vm.status] || STATUS_META.stopped;
 
   const loadLogs = async (useSerial = serialLogs) => {
@@ -121,6 +136,17 @@ export function VmDetailPage({
       setHostDisks(disks);
     } catch {
       // Optional on non-Linux hosts
+    }
+    try {
+      const [versions, current] = await Promise.all([
+        api.listVgpuVersions(),
+        api.getVmVersion(vm.name),
+      ]);
+      setVgpuVersions(versions);
+      setVgpuVersion(current.version || "");
+      setVgpuTestIds(versions.filter((v) => v.id !== "system").map((v) => v.id));
+    } catch {
+      // Optional on hosts without the version catalog
     }
   };
 
@@ -153,6 +179,7 @@ export function VmDetailPage({
           .filter(Boolean),
       };
       const updated = await api.updateVmSettings(vm.name, payload);
+      await api.setVmVersion(vm.name, vgpuVersion || null);
       setSettings(updated);
       setEnvText(formatEnvText(updated.extra_env));
       setForwardsText((updated.forwards || []).join("\n"));
@@ -576,6 +603,7 @@ export function VmDetailPage({
                   </label>
                   <select
                     value={settings.gpu_name || ""}
+                    disabled={!canSet("set_gpu")}
                     onChange={(e) => setSettings({ ...settings, gpu_name: e.target.value || null })}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   >
@@ -597,6 +625,7 @@ export function VmDetailPage({
                     min={1}
                     max={4}
                     value={settings.displays}
+                    disabled={!canSet("set_displays")}
                     onChange={(e) => setSettings({ ...settings, displays: Number(e.target.value) })}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   />
@@ -610,6 +639,7 @@ export function VmDetailPage({
                     type="text"
                     list="res-presets"
                     value={settings.resolution}
+                    disabled={!canSet("set_resolution")}
                     onChange={(e) => setSettings({ ...settings, resolution: e.target.value })}
                     placeholder="1920x1080"
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
@@ -631,6 +661,7 @@ export function VmDetailPage({
                   <input
                     type="text"
                     value={settings.refresh_rate || ""}
+                    disabled={!canSet("set_refresh_rate")}
                     onChange={(e) => setSettings({ ...settings, refresh_rate: e.target.value })}
                     placeholder="auto"
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
@@ -643,6 +674,7 @@ export function VmDetailPage({
                   </label>
                   <select
                     value={settings.audio_backend || "auto"}
+                    disabled={!canSet("set_audio_backend")}
                     onChange={(e) => setSettings({ ...settings, audio_backend: e.target.value })}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   >
@@ -660,6 +692,7 @@ export function VmDetailPage({
                   </label>
                   <select
                     value={settings.disk_controller}
+                    disabled={!canSet("set_disk_controller")}
                     onChange={(e) =>
                       setSettings({
                         ...settings,
@@ -683,6 +716,7 @@ export function VmDetailPage({
                     min={0}
                     max={65535}
                     value={settings.ssh_port}
+                    disabled={!canSet("set_ssh_port")}
                     onChange={(e) => setSettings({ ...settings, ssh_port: Number(e.target.value) })}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   />
@@ -695,6 +729,7 @@ export function VmDetailPage({
                   <input
                     type="text"
                     value={settings.mac_address}
+                    disabled={!canSet("set_mac")}
                     onChange={(e) => setSettings({ ...settings, mac_address: e.target.value })}
                     placeholder="52:54:00:12:34:56"
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
@@ -710,6 +745,7 @@ export function VmDetailPage({
                     min={0}
                     max={3600}
                     value={settings.stop_timeout_secs}
+                    disabled={!canSet("set_stop_timeout")}
                     onChange={(e) => setSettings({ ...settings, stop_timeout_secs: Number(e.target.value) })}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                   />
@@ -722,6 +758,7 @@ export function VmDetailPage({
                   <input
                     type="text"
                     value={settings.log_level}
+                    disabled={!canSet("set_log_level")}
                     onChange={(e) => setSettings({ ...settings, log_level: e.target.value })}
                     placeholder="info"
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
@@ -737,6 +774,7 @@ export function VmDetailPage({
                   <input
                     type="text"
                     value={settings.extra_args}
+                    disabled={!canSet("set_extra_args")}
                     onChange={(e) => setSettings({ ...settings, extra_args: e.target.value })}
                     placeholder="-device ..."
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
@@ -749,6 +787,7 @@ export function VmDetailPage({
                   <textarea
                     rows={3}
                     value={envText}
+                    disabled={!canSet("set_env")}
                     onChange={(e) => setEnvText(e.target.value)}
                     placeholder="REIMS_VGPU_WINDOW=0"
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
@@ -761,6 +800,7 @@ export function VmDetailPage({
                   <textarea
                     rows={3}
                     value={forwardsText}
+                    disabled={!canSet("set_forward")}
                     onChange={(e) => setForwardsText(e.target.value)}
                     placeholder={"tcp:0.0.0.0:1445-:445\ntcp:127.0.0.1:2222-:22"}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
@@ -786,6 +826,13 @@ export function VmDetailPage({
                     <input
                       type="checkbox"
                       checked={Boolean(settings[opt.key as keyof VmSettings])}
+                      disabled={
+                        (opt.key === "audio_enabled" && !canSet("set_audio")) ||
+                        (opt.key === "network_enabled" && !canSet("set_network")) ||
+                        (opt.key === "borderless" && !canSet("set_borderless")) ||
+                        (opt.key === "capture" && !canSet("set_capture")) ||
+                        (opt.key === "logs_enabled" && !canSet("set_logs"))
+                      }
                       onChange={(e) =>
                         setSettings({ ...settings, [opt.key]: e.target.checked })
                       }
@@ -794,6 +841,115 @@ export function VmDetailPage({
                     <span>{opt.label}</span>
                   </label>
                 ))}
+              </div>
+
+              <div className="rounded-xl border border-[#292A3A] bg-[#090A10] p-4 space-y-3">
+                <div>
+                  <h4 className="text-sm font-semibold text-white">{t("web.vgpu.section")}</h4>
+                  <p className="mt-1 text-[11px] text-slate-400">{t("web.vgpu.hint")}</p>
+                  {activeCaps && (
+                    <p className="mt-1 text-[11px] text-amber-300/80">{t("web.vgpu.capsHint")}</p>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1.5 block font-medium text-slate-300">{t("web.vgpu.versionLabel")}</label>
+                    <select
+                      value={vgpuVersion}
+                      onChange={(e) => setVgpuVersion(e.target.value)}
+                      className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white"
+                    >
+                      <option value="">{t("web.vgpu.system")}</option>
+                      {vgpuVersions.filter((v) => v.id !== "system").map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label && v.label !== v.id ? `${v.label} (${v.id})` : v.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block font-medium text-slate-300">{t("web.vgpu.bootWait")}</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      value={vgpuBootWait}
+                      onChange={(e) => setVgpuBootWait(Number(e.target.value))}
+                      className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <div className="font-medium text-slate-300">{t("web.vgpu.testCandidates")}</div>
+                  <div className="flex flex-wrap gap-2">
+                    {vgpuVersions.filter((v) => v.id !== "system").map((v) => (
+                      <label key={v.id} className="flex items-center gap-2 rounded-lg border border-[#292A3A] px-2.5 py-1.5 text-slate-200">
+                        <input
+                          type="checkbox"
+                          checked={vgpuTestIds.includes(v.id)}
+                          onChange={(e) =>
+                            setVgpuTestIds(
+                              e.target.checked
+                                ? [...vgpuTestIds, v.id]
+                                : vgpuTestIds.filter((id) => id !== v.id)
+                            )
+                          }
+                          className="h-3.5 w-3.5 accent-violet-500"
+                        />
+                        <span>{v.id}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={vgpuTestBusy}
+                    disabled={vgpuTestBusy || vgpuTestIds.length === 0}
+                    onClick={async () => {
+                      setVgpuTestBusy(true);
+                      setVgpuTestReport(null);
+                      try {
+                        const report = await api.testVmVersions(vm.name, vgpuTestIds, vgpuBootWait, false);
+                        setVgpuTestReport(report);
+                        onToast("success", t("web.vgpu.testDone"), report.winner || "");
+                      } catch (err) {
+                        onToast("error", t("web.vgpu.testFailed"), String(err));
+                      } finally {
+                        setVgpuTestBusy(false);
+                      }
+                    }}
+                  >
+                    {t("web.vgpu.btnTest")}
+                  </Button>
+                  {vgpuTestReport?.winner && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await api.setVmVersion(vm.name, vgpuTestReport.winner);
+                          setVgpuVersion(vgpuTestReport.winner || "");
+                          onToast("success", t("web.vgpu.pinned"), vgpuTestReport.winner || "");
+                        } catch (err) {
+                          onToast("error", t("web.vgpu.pinFailed"), String(err));
+                        }
+                      }}
+                    >
+                      {t("web.vgpu.btnPinBest")}
+                    </Button>
+                  )}
+                </div>
+                {vgpuTestReport && (
+                  <pre className="max-h-48 overflow-auto rounded-lg border border-[#292A3A] bg-[#090A10] p-2.5 font-mono text-[11px] text-slate-300">
+                    {vgpuTestReport.results
+                      .map((r) => `${r.version}: ${r.ok ? "OK" : "FAIL"} - ${r.detail}`)
+                      .join("\n")}
+                  </pre>
+                )}
               </div>
 
               <div className="flex justify-end border-t border-[#292A3A] pt-4">
@@ -814,16 +970,16 @@ export function VmDetailPage({
                     placeholder={t("web.vmdetail.maintenance.installerPlaceholder")}
                     className="flex-1 min-w-[220px] rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
                   />
-                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy || !installerPath.trim()} onClick={handleInsertInstaller}>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy || !installerPath.trim() || !canCommand("insert")} onClick={handleInsertInstaller}>
                     {t("web.vmdetail.maintenance.attachInstaller")}
                   </Button>
-                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleEjectInstaller}>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy || !canCommand("eject")} onClick={handleEjectInstaller}>
                     {t("web.vmdetail.maintenance.ejectInstaller")}
                   </Button>
-                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleUpdateOpenCore}>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy || !canCommand("update-opencore")} onClick={handleUpdateOpenCore}>
                     {t("web.vmdetail.maintenance.updateOpenCore")}
                   </Button>
-                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleReport}>
+                  <Button type="button" variant="secondary" size="sm" disabled={maintBusy || !canCommand("report")} onClick={handleReport}>
                     {t("web.vmdetail.maintenance.generateReport")}
                   </Button>
                   <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">

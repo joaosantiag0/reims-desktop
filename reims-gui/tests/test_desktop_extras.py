@@ -210,6 +210,21 @@ class TestUpstreamNetworkAndDisplayOptions(unittest.TestCase):
         client.delete_snapshot("macOS-Sequoia-Test", "renamed")
         self.assertEqual(client.list_snapshots("macOS-Sequoia-Test"), [])
 
+    def test_mock_backups_crud_and_restore(self):
+        client = ReimsCtlClient(mock=True)
+        self.assertEqual(client.list_backups("macOS-Sequoia-Test"), [])
+        created = client.create_backup("macOS-Sequoia-Test", "before-update")
+        self.assertEqual(created["label"], "before-update")
+        backups = client.list_backups("macOS-Sequoia-Test")
+        self.assertEqual([b["id"] for b in backups], [created["id"]])
+        restored = client.restore_backup("macOS-Sequoia-Test", created["id"])
+        self.assertTrue(restored["ok"])
+        client.delete_backup("macOS-Sequoia-Test", created["id"])
+        self.assertEqual(client.list_backups("macOS-Sequoia-Test"), [])
+        # Running VM is refused for backup creation and restore.
+        with self.assertRaises(RuntimeError):
+            client.create_backup("macOS-Tahoe-Dev", "live")
+
     def test_list_snapshots_parses_upstream_table(self):
         client = ReimsCtlClient.__new__(ReimsCtlClient)
         client.mock = False
@@ -314,6 +329,21 @@ class TestDesktopDialogsExtras(unittest.TestCase):
             snap_dlg._handle_create()
         self.assertIn("unit-test", [s["name"] for s in snap_dlg._snapshots])
         snap_dlg.close()
+        # Backups tab uses the shared backup manager (stopped VM).
+        bkp_dlg = SnapshotsDialog("macOS-Sequoia-Test", client)
+        bkp_dlg.txt_backup_label.setText("bkp-unit")
+        with mock.patch("reims_gui.ui.dialogs.snapshots_dialog.QMessageBox"):
+            bkp_dlg._handle_create_backup()
+        self.assertIn("bkp-unit", [b["label"] for b in bkp_dlg._backups])
+        with mock.patch("reims_gui.ui.dialogs.snapshots_dialog.QMessageBox") as box:
+            box.question.return_value = box.StandardButton.Yes
+            bkp_dlg._handle_restore_backup()
+            self.assertTrue(box.information.called)
+        with mock.patch("reims_gui.ui.dialogs.snapshots_dialog.QMessageBox") as box:
+            box.question.return_value = box.StandardButton.Yes
+            bkp_dlg._handle_delete_backup()
+        self.assertEqual(bkp_dlg._backups, [])
+        bkp_dlg.close()
 
         dl = DownloadsDialog(client)
         self.assertGreaterEqual(len(dl._items), 1)

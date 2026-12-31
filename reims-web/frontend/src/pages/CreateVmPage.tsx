@@ -3,7 +3,7 @@ import { Check, ChevronLeft, ChevronRight, Cpu, Globe, Laptop, Monitor, ShieldCh
 import { Button, Card } from "@/components/ui/Primitives";
 import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
-import type { CreationTask, CreateVmPayload, GpuDevice, HostOverview } from "@/types/vm";
+import type { CreationTask, CreateVmPayload, GpuDevice, HostOverview, VgpuCapabilities, VgpuVersion } from "@/types/vm";
 import { formatBytes } from "@/utils/format";
 import { defaultNameForRelease, goldenGateIpswMissing, isGoldenGateRelease } from "@/utils/goldenGate";
 
@@ -60,10 +60,31 @@ export function CreateVmPage({
     forwards: [],
     prev_lang: "",
     logs_enabled: false,
+    vgpu_version: "",
     remote_access: true,
     remote_protocol: "mjpeg-xdotool",
   });
   const [forwardsText, setForwardsText] = useState("");
+  const [vgpuVersions, setVgpuVersions] = useState<VgpuVersion[]>([]);
+  const [systemCaps, setSystemCaps] = useState<VgpuCapabilities | null>(null);
+  const [vgpuDefault, setVgpuDefault] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.listVgpuVersions(), api.getVgpuDefault()])
+      .then(([versions, def]) => {
+        if (cancelled) return;
+        setSystemCaps(versions.find((v) => v.id === "system")?.capabilities || null);
+        setVgpuVersions(versions.filter((v) => v.id !== "system"));
+        setVgpuDefault(def.version || null);
+      })
+      .catch(() => {
+        // Version catalog is optional on hosts without extra stacks.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const maxCpus = host?.cpu.threads ?? 16;
   const hostRamTotalGb = host?.memory.total_bytes
@@ -84,6 +105,13 @@ export function CreateVmPage({
   const nameValid = /^[A-Za-z0-9._-]+$/.test(form.name.trim());
   const isGoldenGate = isGoldenGateRelease(form.macos_release);
   const ggIpswMissing = goldenGateIpswMissing(form.macos_release, form.ipsw);
+  const selectedVersionId = form.vgpu_version || (isGoldenGate ? vgpuDefault || "system" : "system");
+  const activeCaps =
+    selectedVersionId === "system"
+      ? systemCaps
+      : vgpuVersions.find((v) => v.id === selectedVersionId)?.capabilities || null;
+  const canCreate = (key: string) =>
+    activeCaps ? activeCaps.supports?.[key] !== false : true;
 
   useEffect(() => {
     if (!task || task.done) return;
@@ -275,7 +303,37 @@ export function CreateVmPage({
                     {t("web.create.goldenGateIpswRequired")}
                   </p>
                 )}
+                {vgpuVersions.length > 0 && (
+                  <div className="mt-3">
+                    <label className="mb-1.5 block text-xs font-medium text-slate-200">
+                      {t("web.vgpu.versionLabel")}
+                    </label>
+                    <select
+                      value={form.vgpu_version || ""}
+                      onChange={(e) => setForm({ ...form, vgpu_version: e.target.value })}
+                      className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                    >
+                      <option value="">
+                        {t("web.vgpu.defaultOption", {
+                          version: vgpuDefault || t("web.vgpu.system"),
+                        })}
+                      </option>
+                      {vgpuVersions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label && v.label !== v.id ? `${v.label} (${v.id})` : v.id}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1.5 text-[11px] text-slate-400">{t("web.vgpu.createHint")}</p>
+                  </div>
+                )}
               </div>
+            )}
+
+            {activeCaps && (
+              <p className="rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-[11px] text-slate-400">
+                {t("web.vgpu.capsHint")}
+              </p>
             )}
 
             {!isGoldenGate && (
@@ -283,6 +341,7 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={Boolean(form.offline_installer)}
+                  disabled={!canCreate("create_offline")}
                   onChange={(e) => setForm({ ...form, offline_installer: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -302,6 +361,7 @@ export function CreateVmPage({
                   <input
                     type="text"
                     value={form.custom_installer_path || ""}
+                    disabled={!canCreate("create_installer")}
                     onChange={(e) => setForm({ ...form, custom_installer_path: e.target.value })}
                     placeholder={t("web.create.customInstallerPlaceholder")}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
@@ -315,12 +375,14 @@ export function CreateVmPage({
                     <input
                       type="text"
                       value={form.existing_disk_path || ""}
+                      disabled={!canCreate("create_disk")}
                       onChange={(e) => setForm({ ...form, existing_disk_path: e.target.value })}
                       placeholder={t("web.create.existingDiskPlaceholder")}
                       className="flex-1 rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
                     />
                     <select
                       value={form.disk_mode || "copy"}
+                      disabled={!canCreate("create_disk_mode")}
                       onChange={(e) => setForm({ ...form, disk_mode: e.target.value as "copy" | "in-place" })}
                       className="rounded-xl border border-[#292A3A] bg-[#141520] px-2.5 py-2 text-xs text-white"
                     >
@@ -362,6 +424,7 @@ export function CreateVmPage({
                   <input
                     type="text"
                     value={form.prev_lang || ""}
+                    disabled={!canCreate("create_prev_lang")}
                     onChange={(e) => setForm({ ...form, prev_lang: e.target.value })}
                     placeholder="en-US:0"
                     className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
@@ -512,6 +575,7 @@ export function CreateVmPage({
                 <input
                   type="text"
                   value={form.refresh_rate || ""}
+                  disabled={!canCreate("create_refresh_rate")}
                   onChange={(e) => setForm({ ...form, refresh_rate: e.target.value })}
                   placeholder="auto"
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
@@ -524,6 +588,7 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={Boolean(form.borderless)}
+                  disabled={!canCreate("create_borderless")}
                   onChange={(e) => setForm({ ...form, borderless: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -533,6 +598,7 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={form.audio_enabled ?? true}
+                  disabled={!canCreate("create_audio")}
                   onChange={(e) => setForm({ ...form, audio_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -542,6 +608,7 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={form.network_enabled ?? true}
+                  disabled={!canCreate("create_network")}
                   onChange={(e) => setForm({ ...form, network_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -551,6 +618,7 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={Boolean(form.logs_enabled)}
+                  disabled={!canCreate("create_logs")}
                   onChange={(e) => setForm({ ...form, logs_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -584,6 +652,7 @@ export function CreateVmPage({
                   min={0}
                   max={65535}
                   value={form.ssh_port ?? 0}
+                  disabled={!canCreate("create_ssh_port")}
                   onChange={(e) => setForm({ ...form, ssh_port: Number(e.target.value) })}
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 />
@@ -597,6 +666,7 @@ export function CreateVmPage({
               <textarea
                 rows={3}
                 value={forwardsText}
+                disabled={!canCreate("create_forward")}
                 onChange={(e) => setForwardsText(e.target.value)}
                 placeholder={"tcp:0.0.0.0:1445-:445\ntcp:127.0.0.1:2222-:22"}
                 className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white placeholder-slate-500"
@@ -617,6 +687,7 @@ export function CreateVmPage({
                 <input
                   type="text"
                   value={form.mac_address || ""}
+                  disabled={!canCreate("create_mac")}
                   onChange={(e) => setForm({ ...form, mac_address: e.target.value })}
                   placeholder="52:54:00:12:34:56"
                   className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white"

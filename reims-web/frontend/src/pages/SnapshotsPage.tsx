@@ -69,9 +69,17 @@ export function SnapshotsPage({
   };
 
   const handleRestoreSnapshot = async (s: VmSnapshot) => {
+    if (
+      !window.confirm(
+        t("web.snapshots.restore_confirm", { snapshot: s.name, vm: s.vm_name })
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     try {
       await api.restoreSnapshot(s.vm_name, s.id);
+      await refresh();
       onToast(
         "success",
         t("web.snapshots.restored_title", { name: s.name, vm: s.vm_name })
@@ -125,9 +133,17 @@ export function SnapshotsPage({
   };
 
   const handleRestoreBackup = async (b: VmBackup) => {
+    if (
+      !window.confirm(
+        t("web.snapshots.backup_restore_confirm", { backup: b.label, vm: b.vm_name })
+      )
+    ) {
+      return;
+    }
     setBusy(true);
     try {
       await api.restoreBackup(b.vm_name, b.id);
+      await refresh();
       onToast(
         "success",
         t("web.snapshots.backup_restored_title", { label: b.label, vm: b.vm_name })

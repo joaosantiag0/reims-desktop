@@ -355,6 +355,7 @@ def create_app(
             else [],
             prev_lang=str(body.get("prev_lang") or "").strip(),
             logs_enabled=body.get("logs_enabled") if "logs_enabled" in body else None,
+            vgpu_version=body.get("vgpu_version") or None,
         )
         return {"task_id": tasks.start(ctl, req)}
 
@@ -483,6 +484,72 @@ def create_app(
     @app.get("/api/gpus", dependencies=[Depends(require_auth)])
     def gpus() -> List[Dict[str, Any]]:
         return [serialize_gpu(gpu) for gpu in ctl.list_gpus()]
+
+    @app.get("/api/vgpu/versions", dependencies=[Depends(require_auth)])
+    def list_vgpu_versions() -> List[Dict[str, Any]]:
+        return ctl.list_vgpu_versions()
+
+    @app.get("/api/vgpu/default", dependencies=[Depends(require_auth)])
+    def get_vgpu_default() -> Dict[str, Any]:
+        return {"version": ctl.get_golden_gate_default_version()}
+
+    @app.get("/api/vgpu/capabilities", dependencies=[Depends(require_auth)])
+    def get_vgpu_capabilities(version: Optional[str] = None) -> Dict[str, Any]:
+        try:
+            return ctl.get_version_capabilities(version)
+        except ValueError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+
+    @app.get("/api/vms/{name}/vgpu-capabilities", dependencies=[Depends(require_auth)])
+    def get_vm_vgpu_capabilities(name: str) -> Dict[str, Any]:
+        try:
+            return ctl.get_vm_capabilities(name)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/vgpu/default", dependencies=[Depends(require_auth)])
+    def set_vgpu_default(body: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            value = ctl.set_golden_gate_default_version(body.get("version"))
+            return {"ok": True, "version": value}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.get("/api/vms/{name}/vgpu-version", dependencies=[Depends(require_auth)])
+    def get_vm_vgpu_version(name: str) -> Dict[str, Any]:
+        return {"name": name, "version": ctl.get_vm_vgpu_version(name)}
+
+    @app.post("/api/vms/{name}/vgpu-version", dependencies=[Depends(require_auth)])
+    def set_vm_vgpu_version(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            value = ctl.set_vm_vgpu_version(name, body.get("version") or None)
+            return {"ok": True, "name": name, "version": value}
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
+
+    @app.post("/api/vms/{name}/vgpu-test", dependencies=[Depends(require_auth)])
+    def test_vm_vgpu_versions(name: str, body: Dict[str, Any]) -> Dict[str, Any]:
+        versions = body.get("versions") or []
+        if not isinstance(versions, list):
+            raise HTTPException(status_code=422, detail="versions_required")
+        versions = [str(v).strip() for v in versions if str(v).strip()]
+        if not versions:
+            raise HTTPException(status_code=422, detail="versions_required")
+        try:
+            report = ctl.test_golden_gate_versions(
+                name,
+                versions,
+                boot_wait=float(body.get("boot_wait", 25.0)),
+                headless=bool(body.get("headless", True)),
+                pin_best=bool(body.get("pin_best", False)),
+            )
+            return {"ok": bool(report.get("winner")), **report}
+        except FileNotFoundError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except RuntimeError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
     @app.get("/api/host", dependencies=[Depends(require_auth)])
     def host() -> Dict[str, Any]:

@@ -556,6 +556,72 @@ class TestWebApiWithAuth(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed")
+class TestVgpuVersionApi(unittest.TestCase):
+    def setUp(self):
+        self.auth = AuthManager("s3cret")
+        self.client = ReimsCtlClient(mock=True)
+        self.app = create_app(mock=True, auth_manager=self.auth, client=self.client)
+        self.tc = TestClient(self.app)
+        res = self.tc.post("/api/login", json={"password": "s3cret"})
+        self.headers = {"Authorization": f"Bearer {res.json()['token']}"}
+
+    def test_list_versions_pin_default_and_test(self):
+        res = self.tc.get("/api/vgpu/versions", headers=self.headers)
+        self.assertEqual(res.status_code, 200)
+        ids = [v["id"] for v in res.json()]
+        self.assertIn("gg-000f4824-335289fb", ids)
+
+        res = self.tc.post(
+            "/api/vms/macOS-Tahoe-Dev/vgpu-version",
+            json={"version": "gg-000f4824-335289fb"},
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["version"], "gg-000f4824-335289fb")
+        res = self.tc.get("/api/vms/macOS-Tahoe-Dev/vgpu-version", headers=self.headers)
+        self.assertEqual(res.json()["version"], "gg-000f4824-335289fb")
+
+        res = self.tc.post(
+            "/api/vgpu/default",
+            json={"version": "gg-000f4824-335289fb"},
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(
+            self.tc.get("/api/vgpu/default", headers=self.headers).json()["version"],
+            "gg-000f4824-335289fb",
+        )
+
+        caps = self.tc.get("/api/vgpu/capabilities", headers=self.headers)
+        self.assertEqual(caps.status_code, 200)
+        self.assertTrue(caps.json()["supports"]["set_forward"])
+        vm_caps = self.tc.get(
+            "/api/vms/macOS-Tahoe-Dev/vgpu-capabilities", headers=self.headers
+        )
+        self.assertEqual(vm_caps.status_code, 200)
+        self.assertEqual(vm_caps.json()["version_id"], "system")
+
+        res = self.tc.post(
+            "/api/vms/macOS-Tahoe-Dev/vgpu-test",
+            json={
+                "versions": ["gg-000f4824-335289fb", "system"],
+                "boot_wait": 0,
+                "pin_best": True,
+            },
+            headers=self.headers,
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["winner"], "gg-000f4824-335289fb")
+        self.assertEqual(len(body["results"]), 2)
+
+    def test_vgpu_endpoints_require_auth(self):
+        for path in ("/api/vgpu/versions", "/api/vgpu/default", "/api/vms/x/vgpu-version"):
+            self.assertEqual(self.tc.get(path).status_code, 401, path)
+
+
+@unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed")
 class TestWebApiOpenMode(unittest.TestCase):
     """Without a configured password the API is open (local/dev usage)."""
 

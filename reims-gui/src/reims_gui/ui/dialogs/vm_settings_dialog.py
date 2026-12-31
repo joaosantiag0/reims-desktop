@@ -28,6 +28,7 @@ from reims_gui.core.ctl_client import ReimsCtlClient
 from reims_gui.core.models import GpuDevice, VmSettings
 from reims_gui.i18n.translator import t
 from reims_gui.ui.dialogs.snapshots_dialog import SnapshotsDialog
+from reims_gui.ui.dialogs.vgpu_test_dialog import VgpuTestDialog
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +71,7 @@ class VmSettingsDialog(QDialog):
         self.disk_resized = False
         self._usb_devices: List[Dict] = []
         self._host_disks: List[Dict] = []
+        self._vgpu_caps: Dict[str, Dict] = {}
         self.setWindowTitle(t("vm_settings.title", name=vm_name))
         self.setMinimumWidth(680)
         self.resize(760, 760)
@@ -120,7 +122,9 @@ class VmSettingsDialog(QDialog):
         self.tabs.addTab(self._build_network_tab(), t("vm_settings.tab.network"))
         self.tabs.addTab(self._build_devices_tab(), t("vm_settings.tab.devices"))
         self.tabs.addTab(self._build_advanced_tab(), t("vm_settings.tab.advanced"))
+        self.tabs.addTab(self._build_vgpu_tab(), t("vm_settings.tab.vgpu"))
         self.tabs.addTab(self._build_maintenance_tab(), t("vm_settings.tab.maintenance"))
+        self._apply_vgpu_capabilities(self._caps_for_version(self._selected_vgpu_version()))
 
         self._reload_usb_devices()
         self._reload_host_disks()
@@ -484,6 +488,166 @@ class VmSettingsDialog(QDialog):
         layout.addStretch()
         return scroll
 
+    def _build_vgpu_tab(self) -> QWidget:
+        scroll, layout = self._make_tab()
+
+        form = self._add_card(
+            layout,
+            "vm_settings.card.vgpu",
+            "vm_settings.hint.vgpu",
+        )
+
+        self.cmb_vgpu_version = QComboBox()
+        self.cmb_vgpu_version.addItem(t("vm_settings.vgpu.system"), "")
+        try:
+            versions = list(self.client.list_vgpu_versions())
+        except Exception as exc:
+            logger.debug("Could not list reims-vgpu versions: %s", exc)
+            versions = []
+        for version in versions:
+            vid = str(version.get("id") or "")
+            caps = version.get("capabilities") if isinstance(version, dict) else None
+            if vid == "system":
+                if isinstance(caps, dict):
+                    self._vgpu_caps[""] = caps
+                continue
+            if not vid:
+                continue
+            if isinstance(caps, dict):
+                self._vgpu_caps[vid] = caps
+            label = str(version.get("label") or vid)
+            text = f"{label} ({vid})" if label != vid else vid
+            self.cmb_vgpu_version.addItem(text, vid)
+        try:
+            self.cmb_vgpu_version.currentIndexChanged.connect(self._handle_vgpu_version_changed)
+        except Exception:
+            pass
+        try:
+            current = self.client.get_vm_vgpu_version(self.vm_name) or ""
+        except Exception:
+            current = ""
+        idx = self.cmb_vgpu_version.findData(current) if hasattr(self.cmb_vgpu_version, "findData") else -1
+        if isinstance(idx, int) and idx >= 0:
+            self.cmb_vgpu_version.setCurrentIndex(idx)
+        form.addRow(t("vm_settings.vgpu.version"), self.cmb_vgpu_version)
+
+        try:
+            gg_default = self.client.get_golden_gate_default_version() or ""
+        except Exception:
+            gg_default = ""
+        self.chk_vgpu_default = QCheckBox(t("vm_settings.vgpu.make_default"))
+        self.chk_vgpu_default.setChecked(bool(gg_default and gg_default == current))
+        form.addRow("", self.chk_vgpu_default)
+
+        self.lbl_vgpu_default = QLabel(
+            t("vm_settings.vgpu.current_default", version=gg_default or t("vm_settings.vgpu.system"))
+        )
+        self.lbl_vgpu_default.setObjectName("settingsHint")
+        self.lbl_vgpu_default.setWordWrap(True)
+        form.addRow("", self.lbl_vgpu_default)
+
+        self.lbl_vgpu_caps = QLabel("")
+        self.lbl_vgpu_caps.setObjectName("settingsHint")
+        self.lbl_vgpu_caps.setWordWrap(True)
+        form.addRow("", self.lbl_vgpu_caps)
+
+        self.btn_test_vgpu = QPushButton(t("vm_settings.vgpu.btn_test"))
+        self.btn_test_vgpu.setObjectName("secondaryBtn")
+        self.btn_test_vgpu.clicked.connect(self._handle_test_vgpu)
+        form.addRow("", self.btn_test_vgpu)
+
+        layout.addStretch()
+        return scroll
+
+    def _handle_vgpu_version_changed(self, *_args) -> None:
+        self._apply_vgpu_capabilities(self._caps_for_version(self._selected_vgpu_version()))
+
+    def _caps_for_version(self, version_id: str) -> Optional[Dict]:
+        caps = self._vgpu_caps.get(version_id or "")
+        if caps is None:
+            caps = self._vgpu_caps.get("")
+        return caps
+
+    @staticmethod
+    def _set_enabled(widget, enabled: bool) -> None:
+        if widget is None:
+            return
+        try:
+            widget.setEnabled(bool(enabled))
+        except Exception:
+            pass
+
+    def _apply_vgpu_capabilities(self, caps: Optional[Dict]) -> None:
+        supports = (caps or {}).get("supports") or {}
+        if not supports:
+            return
+        mapping = {
+            "set_gpu": ["cmb_gpu"],
+            "set_displays": ["spin_displays"],
+            "set_resolution": ["txt_resolution"],
+            "set_refresh_rate": ["txt_refresh_rate"],
+            "set_capture": ["chk_capture"],
+            "set_audio": ["chk_audio"],
+            "set_audio_backend": ["cmb_audio_backend"],
+            "set_network": ["chk_network"],
+            "set_ssh_port": ["spin_ssh"],
+            "set_mac": ["txt_mac"],
+            "set_forward": ["txt_forwards"],
+            "set_disk_controller": ["cmb_disk_ctrl"],
+            "set_stop_timeout": ["spin_stop_timeout"],
+            "set_logs": ["chk_logs"],
+            "set_log_level": ["txt_log_level"],
+            "set_extra_args": ["txt_extra_args"],
+            "set_env": ["txt_extra_env"],
+            "update_opencore": ["btn_opencore"],
+            "insert": ["btn_insert"],
+            "eject": ["btn_eject"],
+            "report": ["btn_report"],
+        }
+        disabled: List[str] = []
+        for key, attr_names in mapping.items():
+            supported = bool(supports.get(key, True))
+            for attr in attr_names:
+                self._set_enabled(getattr(self, attr, None), supported)
+            if not supported:
+                disabled.append(key)
+        if hasattr(self, "lbl_vgpu_caps"):
+            try:
+                self.lbl_vgpu_caps.setText(
+                    t("vm_settings.vgpu.caps_hint") if disabled else ""
+                )
+            except Exception:
+                pass
+
+    def _handle_test_vgpu(self) -> None:
+        try:
+            dlg = VgpuTestDialog(self.vm_name, self.client, parent=self)
+            dlg.exec()
+            self._reload_vgpu_combo()
+        except Exception as exc:
+            QMessageBox.warning(self, t("vm_settings.card.vgpu"), str(exc))
+
+    def _reload_vgpu_combo(self) -> None:
+        try:
+            current = self.client.get_vm_vgpu_version(self.vm_name) or ""
+            idx = self.cmb_vgpu_version.findData(current)
+            if isinstance(idx, int) and idx >= 0:
+                self.cmb_vgpu_version.setCurrentIndex(idx)
+            gg_default = self.client.get_golden_gate_default_version() or ""
+            self.lbl_vgpu_default.setText(
+                t("vm_settings.vgpu.current_default", version=gg_default or t("vm_settings.vgpu.system"))
+            )
+            self._apply_vgpu_capabilities(self._caps_for_version(self._selected_vgpu_version()))
+        except Exception as exc:
+            logger.debug("Could not refresh reims-vgpu version controls: %s", exc)
+
+    def _selected_vgpu_version(self) -> str:
+        try:
+            data = self.cmb_vgpu_version.currentData()
+            return str(data) if data else ""
+        except Exception:
+            return ""
+
     def _build_maintenance_tab(self) -> QWidget:
         scroll, layout = self._make_tab()
 
@@ -597,6 +761,14 @@ class VmSettingsDialog(QDialog):
 
     def _handle_save(self, *_args) -> None:
         if not self._shared_folder_is_valid():
+            return
+        try:
+            selected = self._selected_vgpu_version()
+            self.client.set_vm_vgpu_version(self.vm_name, selected or None)
+            if self.chk_vgpu_default.isChecked():
+                self.client.set_golden_gate_default_version(selected or None)
+        except Exception as exc:
+            QMessageBox.warning(self, t("vm_settings.card.vgpu"), str(exc))
             return
         self.accept()
 

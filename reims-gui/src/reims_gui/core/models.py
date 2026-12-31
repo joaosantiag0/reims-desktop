@@ -43,6 +43,7 @@ class VmInfo:
     ssh_port: Optional[int] = None
     pid: Optional[int] = None
     ip_address: Optional[str] = None
+    vgpu_version: Optional[str] = None
 
     @property
     def memory_gib(self) -> float:
@@ -135,3 +136,4 @@ class NewVmRequest:
     prev_lang: str = ""
     logs_enabled: Optional[bool] = None
     usb_devices: List[str] = field(default_factory=list)
+    vgpu_version: Optional[str] = None

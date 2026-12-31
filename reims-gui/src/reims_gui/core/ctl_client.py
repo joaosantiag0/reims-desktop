@@ -24,6 +24,8 @@ from reims_gui.core.models import (
     VmStatus,
 )
 from reims_gui.core.vm_network import resolve_vm_ip
+from reims_gui.core import vgpu_versions, version_caps
+from reims_gui.core.snapshots import SnapshotManager
 from reims_gui.i18n.translator import t
 
 logger = logging.getLogger(__name__)
@@ -521,117 +523,161 @@ def vm_info_from_upstream(item: dict, show_fields: Optional[Dict[str, str]] = No
     )
 
 
-def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
-    """Map a NewVmRequest onto upstream `reims-ctl create` flags."""
-    cmd = [binary_path, "create", req.name]
-    if req.vm_dir:
-        cmd += ["--dir", str(req.vm_dir)]
-    cmd += ["--cpus", str(req.cpus)]
-    memory_mib = int(req.memory_mib)
-    if memory_mib % 1024 == 0:
-        cmd += ["--memory", f"{memory_mib // 1024}G"]
-    else:
-        cmd += ["--memory", f"{memory_mib}M"]
+def _cap_support(capabilities: Optional[Dict[str, Any]], key: str) -> bool:
+    if capabilities is None:
+        return True
+    supports = capabilities.get("supports") or {}
+    return bool(supports.get(key, False))
 
-    if req.prev_lang and str(req.prev_lang).strip():
+
+def build_upstream_create_cmd(
+    binary_path: str,
+    req: NewVmRequest,
+    capabilities: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Map a NewVmRequest onto upstream `reims-ctl create` flags.
+
+    When ``capabilities`` is given, flags unknown to that pinned version are
+    omitted instead of failing the whole create command.
+    """
+    cmd = [binary_path, "create", req.name]
+    if req.vm_dir and _cap_support(capabilities, "create_dir"):
+        cmd += ["--dir", str(req.vm_dir)]
+    if _cap_support(capabilities, "create_cpus"):
+        cmd += ["--cpus", str(req.cpus)]
+    memory_mib = int(req.memory_mib)
+    if _cap_support(capabilities, "create_memory"):
+        if memory_mib % 1024 == 0:
+            cmd += ["--memory", f"{memory_mib // 1024}G"]
+        else:
+            cmd += ["--memory", f"{memory_mib}M"]
+
+    if req.prev_lang and str(req.prev_lang).strip() and _cap_support(capabilities, "create_prev_lang"):
         cmd += ["--prev-lang", str(req.prev_lang).strip()]
 
     if req.ipsw:
-        cmd += ["--ipsw", str(req.ipsw)]
+        if _cap_support(capabilities, "create_ipsw"):
+            cmd += ["--ipsw", str(req.ipsw)]
     else:
-        if req.existing_disk_path:
+        if req.existing_disk_path and _cap_support(capabilities, "create_disk"):
             cmd += ["--disk", str(req.existing_disk_path)]
-            if req.disk_mode in ("copy", "in-place"):
+            if req.disk_mode in ("copy", "in-place") and _cap_support(capabilities, "create_disk_mode"):
                 cmd += ["--disk-mode", req.disk_mode]
-        else:
+        elif _cap_support(capabilities, "create_disk_size"):
             cmd += ["--disk-size", f"{format_disk_size(req.disk_size_gb)}G"]
 
-        if req.opencore_path:
+        if req.opencore_path and _cap_support(capabilities, "create_opencore"):
             cmd += ["--opencore", str(req.opencore_path)]
 
-        if req.custom_installer_path:
+        if req.custom_installer_path and _cap_support(capabilities, "create_installer"):
             cmd += ["--installer", str(req.custom_installer_path)]
-        elif not req.existing_disk_path:
+        elif not req.existing_disk_path and _cap_support(capabilities, "create_macos"):
             raw_rel = str(req.macos_release).strip()
             macos = MACOS_RELEASE_MAP.get(raw_rel.lower(), raw_rel or "latest")
             cmd += ["--macos", macos]
-            if req.offline_installer:
+            if req.offline_installer and _cap_support(capabilities, "create_offline"):
                 cmd.append("--offline")
 
-    if req.graphics in ("reims-vgpu", "vmware-svga") and req.graphics != "reims-vgpu":
+    if req.graphics in ("reims-vgpu", "vmware-svga") and req.graphics != "reims-vgpu" and _cap_support(capabilities, "create_graphics"):
         cmd += ["--graphics", req.graphics]
-    if req.displays and int(req.displays) > 1:
+    if req.displays and int(req.displays) > 1 and _cap_support(capabilities, "create_displays"):
         cmd += ["--displays", str(int(req.displays))]
-    if req.resolution:
+    if req.resolution and _cap_support(capabilities, "create_resolution"):
         cmd += ["--resolution", str(req.resolution).strip()]
-    if req.refresh_rate and str(req.refresh_rate).strip():
+    if req.refresh_rate and str(req.refresh_rate).strip() and _cap_support(capabilities, "create_refresh_rate"):
         cmd += ["--refresh-rate", str(req.refresh_rate).strip()]
     # Sempre tela cheia: a opção de janela foi removida.
-    cmd += ["--borderless", "true"]
-    if req.audio_enabled is not None:
+    if _cap_support(capabilities, "create_borderless"):
+        cmd += ["--borderless", "true"]
+    if req.audio_enabled is not None and _cap_support(capabilities, "create_audio"):
         cmd += ["--audio", "true" if req.audio_enabled else "false"]
-    if req.network_enabled is not None:
+    if req.network_enabled is not None and _cap_support(capabilities, "create_network"):
         cmd += ["--network", "true" if req.network_enabled else "false"]
-    if req.ssh_port is not None and int(req.ssh_port) > 0:
+    if req.ssh_port is not None and int(req.ssh_port) > 0 and _cap_support(capabilities, "create_ssh_port"):
         cmd += ["--ssh-port", str(int(req.ssh_port))]
-    if req.mac_address:
+    if req.mac_address and _cap_support(capabilities, "create_mac"):
         cmd += ["--mac", str(req.mac_address).strip()]
     for forward in req.forwards or []:
         value = str(forward).strip()
-        if value:
+        if value and _cap_support(capabilities, "create_forward"):
             cmd += ["--forward", value]
-    if req.logs_enabled is not None:
+    if req.logs_enabled is not None and _cap_support(capabilities, "create_logs"):
         cmd += ["--logs", "true" if req.logs_enabled else "false"]
-    if req.gpu and req.gpu.name and req.gpu.name.lower() != "auto":
+    if req.gpu and req.gpu.name and req.gpu.name.lower() != "auto" and _cap_support(capabilities, "create_gpu"):
         cmd += ["--gpu", req.gpu.name]
     return cmd
 
 
-def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) -> List[str]:
-    """Map a VmSettings instance onto upstream `reims-ctl set` flags."""
+def build_upstream_set_cmd(
+    binary_path: str,
+    name: str,
+    settings: VmSettings,
+    capabilities: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    """Map a VmSettings instance onto upstream `reims-ctl set` flags.
+
+    When ``capabilities`` is given, flags unknown to that pinned version are
+    omitted. Without it, the legacy help-text probe is used for compatibility.
+    """
     import shlex
 
     cmd = [binary_path, "set", name]
-    cmd += ["--cpus", str(max(1, int(settings.cpus)))]
-    mem_mib = max(2048, int(settings.memory_mib))
-    cmd += ["--memory", f"{mem_mib}M"]
-    if settings.graphics in ("reims-vgpu", "vmware-svga"):
+    set_help = "" if capabilities is not None else _set_help_text(binary_path)
+
+    def can(key: str, flag: str) -> bool:
+        if capabilities is not None:
+            return _cap_support(capabilities, key)
+        if key in ("set_refresh_rate", "set_forward", "set_capture"):
+            return not set_help or bool(re.search(rf"(?m)^\s*--{re.escape(flag)}\b", set_help))
+        return True
+
+    if can("set_cpus", "cpus"):
+        cmd += ["--cpus", str(max(1, int(settings.cpus)))]
+    if can("set_memory", "memory"):
+        mem_mib = max(2048, int(settings.memory_mib))
+        cmd += ["--memory", f"{mem_mib}M"]
+    if settings.graphics in ("reims-vgpu", "vmware-svga") and can("set_graphics", "graphics"):
         cmd += ["--graphics", settings.graphics]
-    cmd += ["--gpu", settings.gpu_name.strip() if settings.gpu_name else "auto"]
-    if settings.graphics == "reims-vgpu":
+    if can("set_gpu", "gpu"):
+        cmd += ["--gpu", settings.gpu_name.strip() if settings.gpu_name else "auto"]
+    if settings.graphics == "reims-vgpu" and can("set_displays", "displays"):
         cmd += ["--displays", str(max(1, min(4, int(settings.displays))))]
-    if settings.resolution.strip():
+    if settings.resolution.strip() and can("set_resolution", "resolution"):
         cmd += ["--resolution", settings.resolution.strip()]
     # Sempre tela cheia (opção de janela removida).
-    cmd += ["--borderless", "true"]
+    if can("set_borderless", "borderless"):
+        cmd += ["--borderless", "true"]
     # Options that exist only in newer builds: sending one to an older CLI
     # makes every settings save fail before any option is applied.
-    set_help = _set_help_text(binary_path)
-    if settings.refresh_rate and settings.refresh_rate.strip():
-        if not set_help or re.search(r"(?m)^\s*--refresh-rate\b", set_help):
-            cmd += ["--refresh-rate", settings.refresh_rate.strip()]
-    if not set_help or re.search(r"(?m)^\s*--forward\b", set_help):
+    if settings.refresh_rate and settings.refresh_rate.strip() and can("set_refresh_rate", "refresh-rate"):
+        cmd += ["--refresh-rate", settings.refresh_rate.strip()]
+    if can("set_forward", "forward"):
         forwards = [str(f).strip() for f in (settings.forwards or []) if str(f).strip()]
         if forwards:
             for forward in forwards:
                 cmd += ["--forward", forward]
         else:
             cmd += ["--forward", "none"]
-    if not set_help or re.search(r"(?m)^\s*--capture\b", set_help):
+    if can("set_capture", "capture"):
         cmd += ["--capture", "true" if settings.capture else "false"]
-    cmd += ["--audio", "true" if settings.audio_enabled else "false"]
-    if settings.audio_backend:
+    if can("set_audio", "audio"):
+        cmd += ["--audio", "true" if settings.audio_enabled else "false"]
+    if settings.audio_backend and can("set_audio_backend", "audio-backend"):
         cmd += ["--audio-backend", settings.audio_backend]
-    cmd += ["--network", "true" if settings.network_enabled else "false"]
-    cmd += ["--ssh-port", str(max(0, int(settings.ssh_port or 0)))]
-    if settings.mac_address.strip():
+    if can("set_network", "network"):
+        cmd += ["--network", "true" if settings.network_enabled else "false"]
+    if can("set_ssh_port", "ssh-port"):
+        cmd += ["--ssh-port", str(max(0, int(settings.ssh_port or 0)))]
+    if settings.mac_address.strip() and can("set_mac", "mac"):
         cmd += ["--mac", settings.mac_address.strip()]
-    if settings.disk_controller in ("ahci", "nvme", "virtio"):
+    if settings.disk_controller in ("ahci", "nvme", "virtio") and can("set_disk_controller", "disk-controller"):
         cmd += ["--disk-controller", settings.disk_controller]
-    cmd += ["--logs", "true" if settings.logs_enabled else "false"]
-    if settings.log_level.strip():
+    if can("set_logs", "logs"):
+        cmd += ["--logs", "true" if settings.logs_enabled else "false"]
+    if settings.log_level.strip() and can("set_log_level", "log-level"):
         cmd += ["--log-level", settings.log_level.strip()]
-    cmd += ["--stop-timeout", str(max(0, int(settings.stop_timeout_secs)))]
+    if can("set_stop_timeout", "stop-timeout"):
+        cmd += ["--stop-timeout", str(max(0, int(settings.stop_timeout_secs)))]
     user_extra = (settings.extra_args or "").strip()
     extra_tokens: List[str] = []
     if user_extra:
@@ -642,16 +688,18 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
         # Drop a previous generated copy if one came through extra_args.
         _, extra_tokens = extract_shared_folder_args(extra_tokens)
         extra_tokens.extend(build_shared_folder_extra_args(shared_folder))
-    if extra_tokens:
-        cmd += ["--extra-args", " ".join(shlex.quote(tok) for tok in extra_tokens)]
-    elif settings.extra_args is not None:
-        # Explicit empty value clears previously saved extra args (and shared
-        # folder args) in the VM config.
-        cmd += ["--extra-args", ""]
-    for key, val in settings.extra_env.items():
-        k = key.strip()
-        if k:
-            cmd += ["--env", f"{k}={val}"]
+    if can("set_extra_args", "extra-args"):
+        if extra_tokens:
+            cmd += ["--extra-args", " ".join(shlex.quote(tok) for tok in extra_tokens)]
+        elif settings.extra_args is not None:
+            # Explicit empty value clears previously saved extra args (and shared
+            # folder args) in the VM config.
+            cmd += ["--extra-args", ""]
+    if can("set_env", "env"):
+        for key, val in settings.extra_env.items():
+            k = key.strip()
+            if k:
+                cmd += ["--env", f"{k}={val}"]
     return cmd
 
 
@@ -891,6 +939,9 @@ class ReimsCtlClient:
         self._mock_downloads: List[Dict[str, Any]] = [
             {"name": "tahoe-26.0", "size": "1.2 GB", "what": "macOS 26 Tahoe Recovery"},
         ]
+        self._mock_vgpu_versions: Dict[str, str] = {}
+        self._mock_gg_default: Optional[str] = None
+        self._backup_manager = SnapshotManager(mock=self.mock)
         self._mock_snapshots: Dict[str, List[Dict[str, str]]] = {
             "macOS-Tahoe-Dev": [
                 {"name": "before-update", "taken": "2026-01-10 12:00:00", "space": "1.2 GB"},
@@ -989,11 +1040,13 @@ class ReimsCtlClient:
             logger.warning("Could not parse GPU list from `%s gpus`; returning none", self.binary_path)
         return gpus
 
-    def _upstream_vm_runtime(self, name: str) -> Tuple[Optional[str], Optional[int]]:
+    def _upstream_vm_runtime(
+        self, name: str, binary_path: Optional[str] = None
+    ) -> Tuple[Optional[str], Optional[int]]:
         """Query `reims-ctl list --json` for a running upstream VM's dir and PID."""
         try:
             res = subprocess.run(
-                [self.binary_path, "list", "--json"],
+                [binary_path or self.binary_path, "list", "--json"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1206,6 +1259,12 @@ class ReimsCtlClient:
                 # têm borderless=false no vm.toml; garante aqui para que o start
                 # já abra sem bordas, sem exigir recriar a VM.
                 self._force_fullscreen(name)
+            launch_binary, launch_env, _version_id = vgpu_versions.vm_launch_context(
+                name, base_binary=self.binary_path, base_env=env
+            )
+            env = launch_env
+            if _version_id:
+                logger.info("VM %s using pinned reims-vgpu version %s", name, _version_id)
             # VM mode: free CPU/RAM for the guest before the VM window opens
             # (idempotent no-op when REIMS_VM_MODE=off or nothing to suspend).
             suspend_desktop_for_vm()
@@ -1219,7 +1278,7 @@ class ReimsCtlClient:
                 log_fh = open(log_path, "w", encoding="utf-8") if log_path else None
                 try:
                     proc = subprocess.Popen(
-                        [self.binary_path, "start", name],
+                        [launch_binary, "start", name],
                         stdout=log_fh if log_fh else subprocess.DEVNULL,
                         stderr=subprocess.STDOUT if log_fh else subprocess.DEVNULL,
                         env=env,
@@ -1244,7 +1303,7 @@ class ReimsCtlClient:
                 if started:
                     suspend_bin = find_suspend_binary()
                     if suspend_bin:
-                        vm_dir, vm_pid = self._upstream_vm_runtime(name)
+                        vm_dir, vm_pid = self._upstream_vm_runtime(name, launch_binary)
                         pidfile = (
                             Path(vm_dir) / "qemu.pid"
                             if vm_dir
@@ -1257,7 +1316,7 @@ class ReimsCtlClient:
                             "--vm",
                             name,
                             "--ctl",
-                            self.binary_path,
+                            launch_binary,
                         ]
                         if vm_pid:
                             watch_cmd += ["--pid", str(vm_pid)]
@@ -1272,7 +1331,7 @@ class ReimsCtlClient:
                     resume_desktop_after_vm()
                 return started
             res = subprocess.run(
-                [self.binary_path, "start", name],
+                [launch_binary, "start", name],
                 check=True,
                 timeout=15,
                 env=env,
@@ -1306,14 +1365,21 @@ class ReimsCtlClient:
                     return True
             return False
 
-        cmd = [self.binary_path, "stop", name]
+        env = dict(os.environ)
+        try:
+            stop_binary, env, _version_id = vgpu_versions.vm_launch_context(
+                name, base_binary=self.binary_path, base_env=env
+            )
+        except Exception:
+            stop_binary = self.binary_path
+        cmd = [stop_binary, "stop", name]
         if force:
             cmd.append("--force")
         if timeout is not None and self.backend == "upstream":
             cmd.extend(["--timeout", str(max(0, int(timeout)))])
         try:
             wait_timeout = 10 if self.backend == "desktop" else max(120, (int(timeout) + 30) if timeout else 120)
-            subprocess.run(cmd, check=True, timeout=wait_timeout)
+            subprocess.run(cmd, check=True, timeout=wait_timeout, env=env)
             self._show_cache.pop(name, None)
             # VM mode: bring the desktop back once the guest is gone.
             resume_desktop_after_vm()
@@ -1340,6 +1406,7 @@ class ReimsCtlClient:
         req: NewVmRequest,
         progress_callback: Optional[Callable[[int, str, str], None]],
         timeout_sec: int = 600,
+        env: Optional[Dict[str, str]] = None,
     ) -> Tuple[int, str]:
         """Run a `create` command, streaming its output. Returns (rc, last line).
 
@@ -1352,6 +1419,7 @@ class ReimsCtlClient:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            env=env,
         )
         pct = 10
         last_output = ""
@@ -1453,6 +1521,39 @@ class ReimsCtlClient:
             return True
 
         timeout_sec = 600
+        create_env = dict(os.environ)
+        create_binary = self.binary_path
+        selected_version = (req.vgpu_version or "").strip() or None
+        if golden_gate and not selected_version:
+            selected_version = vgpu_versions.get_golden_gate_default()
+        if selected_version:
+            try:
+                version = vgpu_versions.get_version(selected_version)
+                if version is None:
+                    raise RuntimeError(f"Unknown reims-vgpu version: {selected_version}")
+                if version.get("reims_ctl") and Path(str(version["reims_ctl"])).is_file():
+                    create_binary = str(version["reims_ctl"])
+                if version.get("qemu_system_x86_64") and Path(str(version["qemu_system_x86_64"])).is_file():
+                    create_env["REIMS_QEMU_EXE"] = str(version["qemu_system_x86_64"])
+                    create_env["REIMS_CTL_QEMU"] = str(version["qemu_system_x86_64"])
+                if version.get("qemu_img") and Path(str(version["qemu_img"])).is_file():
+                    create_env["REIMS_QEMU_IMG"] = str(version["qemu_img"])
+                if version.get("golden_gate_kit") and Path(str(version["golden_gate_kit"])).is_file():
+                    create_env["REIMS_GOLDEN_GATE_KIT"] = str(version["golden_gate_kit"])
+                create_env["REIMS_CTL_BIN"] = create_binary
+            except Exception as e:
+                err = str(e)
+                self._last_create_output = err
+                if progress_callback:
+                    progress_callback(0, err, err)
+                return False
+        create_caps = None
+        if not golden_gate:
+            create_caps = version_caps.probe_capabilities(
+                create_binary,
+                selected_version or "system",
+                env=create_env,
+            )
         if golden_gate:
             if not req.ipsw:
                 err = t("wizard.creation.err_ipsw_required")
@@ -1474,10 +1575,10 @@ class ReimsCtlClient:
             # upstream aborta com "qemu-img is missing". Refaz antes de criar,
             # em vez de deixar o erro chegar ao usuário.
             self._ensure_upstream_qemu_links(force=True)
-            cmd = build_upstream_create_cmd(self.binary_path, req)
+            cmd = build_upstream_create_cmd(create_binary, req, capabilities=create_caps)
         else:
             cmd = [
-                self.binary_path,
+                create_binary,
                 "create",
                 req.name,
                 f"--cpus={req.cpus}",
@@ -1493,7 +1594,12 @@ class ReimsCtlClient:
 
         try:
             self._last_create_output = ""
-            rc, last_output = self._stream_create_command(cmd, req, progress_callback, timeout_sec=timeout_sec)
+            stream_kwargs: Dict[str, Any] = {"timeout_sec": timeout_sec}
+            if create_env != dict(os.environ):
+                stream_kwargs["env"] = create_env
+            rc, last_output = self._stream_create_command(
+                cmd, req, progress_callback, **stream_kwargs
+            )
             # Safety net for any reims-ctl build whose help did not identify the
             # backend: the Rust binary rejects the bash flags ("unexpected
             # argument '--memory-mib'") before creating anything, so retrying
@@ -1510,10 +1616,21 @@ class ReimsCtlClient:
                 )
                 self.backend = "upstream"
                 self._ensure_upstream_qemu_links(force=True)
+                retry_kwargs: Dict[str, Any] = {}
+                if create_env != dict(os.environ):
+                    retry_kwargs["env"] = create_env
                 rc, last_output = self._stream_create_command(
-                    build_upstream_create_cmd(self.binary_path, req), req, progress_callback
+                    build_upstream_create_cmd(create_binary, req, capabilities=create_caps),
+                    req,
+                    progress_callback,
+                    **retry_kwargs,
                 )
             if rc == 0:
+                if selected_version:
+                    try:
+                        vgpu_versions.pin_vm(req.name, selected_version)
+                    except Exception as pin_exc:
+                        logger.warning("Could not pin %s to %s: %s", req.name, selected_version, pin_exc)
                 return True
             # Erros comuns do upstream merecem mensagem amigável.
             if "is not empty" in last_output:
@@ -1535,10 +1652,17 @@ class ReimsCtlClient:
             return True
 
         try:
-            cmd = [self.binary_path, "delete", name, "--yes"]
+            env = dict(os.environ)
+            try:
+                delete_binary, env, _ = vgpu_versions.vm_launch_context(
+                    name, base_binary=self.binary_path, base_env=env
+                )
+            except Exception:
+                delete_binary = self.binary_path
+            cmd = [delete_binary, "delete", name, "--yes"]
             if keep_files and self.backend == "upstream":
                 cmd.append("--keep-files")
-            subprocess.run(cmd, check=True, timeout=10)
+            subprocess.run(cmd, check=True, timeout=10, env=env)
             self._show_cache.pop(name, None)
             return True
         except Exception as e:
@@ -1597,8 +1721,16 @@ class ReimsCtlClient:
                     vm.ssh_port = settings.ssh_port or None
             return settings
 
-        cmd = build_upstream_set_cmd(self.binary_path, name, settings)
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        env = dict(os.environ)
+        try:
+            set_binary, env, _ = vgpu_versions.vm_launch_context(
+                name, base_binary=self.binary_path, base_env=env
+            )
+        except Exception:
+            set_binary = self.binary_path
+        caps = version_caps.probe_capabilities(set_binary, "system", env=env)
+        cmd = build_upstream_set_cmd(set_binary, name, settings, capabilities=caps)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
         if res.returncode != 0:
             err = (res.stderr or res.stdout or "reims-ctl set failed").strip()
             raise RuntimeError(err)
@@ -1805,6 +1937,27 @@ class ReimsCtlClient:
             raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot rename failed").strip())
         return (res.stdout or "").strip()
 
+    # --------------------------------------------------------- VM backups
+    def _vm_for_backup(self, name: str):
+        vm = next((v for v in self.list_vms() if v.name == name), None)
+        if vm is None:
+            raise FileNotFoundError(f"VM '{name}' not found")
+        return vm
+
+    def list_backups(self, vm_name: Optional[str] = None) -> List[Dict[str, Any]]:
+        return self._backup_manager.list_backups(vm_name=vm_name)
+
+    def create_backup(self, vm_name: str, label: str = "") -> Dict[str, Any]:
+        return self._backup_manager.create_backup(vm_name, label, self._vm_for_backup(vm_name))
+
+    def restore_backup(self, vm_name: str, backup_id: str) -> Dict[str, Any]:
+        return self._backup_manager.restore_backup(
+            vm_name, backup_id, self._vm_for_backup(vm_name)
+        )
+
+    def delete_backup(self, vm_name: str, backup_id: str) -> None:
+        self._backup_manager.delete_backup(vm_name, backup_id)
+
     def list_downloads(self) -> List[Dict[str, str]]:
         if self.mock:
             return list(self._mock_downloads)
@@ -1855,6 +2008,145 @@ class ReimsCtlClient:
             if line.startswith("wrote "):
                 return line[len("wrote "):].strip()
         return out
+
+    # ---------------------------------------------------- reims-vgpu versions
+    def get_version_capabilities(
+        self,
+        version_id: Optional[str] = None,
+        vm_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if self.mock:
+            return version_caps.all_capabilities(version_id or "system", self.binary_path)
+        if vm_name:
+            binary, env, resolved = vgpu_versions.vm_launch_context(
+                vm_name, base_binary=self.binary_path
+            )
+            return version_caps.probe_capabilities(binary, resolved or "system", env=env)
+        if version_id and version_id != vgpu_versions.SYSTEM_VERSION_ID:
+            version = vgpu_versions.get_version(version_id)
+            if version is None:
+                raise ValueError(f"Unknown reims-vgpu version: {version_id}")
+            binary = str(version.get("reims_ctl") or self.binary_path)
+            return version_caps.probe_capabilities(binary, version_id)
+        return version_caps.probe_capabilities(self.binary_path, "system")
+
+    def get_vm_capabilities(self, name: str) -> Dict[str, Any]:
+        return self.get_version_capabilities(vm_name=name)
+
+    def list_vgpu_versions(self) -> List[Dict[str, Any]]:
+        if self.mock:
+            return [
+                {
+                    "id": "system",
+                    "label": "System installed",
+                    "source": "system",
+                    "created_at": "",
+                    "qemu_system_x86_64": "/usr/lib/reims/qemu-system-x86_64",
+                    "reims_ctl": "/usr/bin/reims-ctl",
+                    "has_qemu_system_x86_64": True,
+                    "has_reims_ctl": True,
+                    "capabilities": version_caps.all_capabilities("system", "/usr/bin/reims-ctl"),
+                },
+                {
+                    "id": "gg-000f4824-335289fb",
+                    "label": "Golden Gate pinned",
+                    "source": "archive",
+                    "created_at": "2026-12-05T00:00:00Z",
+                    "qemu_system_x86_64": "/home/user/.local/share/reims-desktop/vgpu-versions/gg-000f4824-335289fb/qemu/bin/qemu-system-x86_64",
+                    "reims_ctl": "/home/user/.local/share/reims-desktop/vgpu-versions/gg-000f4824-335289fb/bin/reims-ctl",
+                    "has_qemu_system_x86_64": True,
+                    "has_reims_ctl": True,
+                    "capabilities": version_caps.all_capabilities(
+                        "gg-000f4824-335289fb",
+                        "/home/user/.local/share/reims-desktop/vgpu-versions/gg-000f4824-335289fb/bin/reims-ctl",
+                    ),
+                },
+            ]
+        versions = vgpu_versions.list_versions()
+        for entry in versions:
+            vid = str(entry.get("id") or "system")
+            binary = str(entry.get("reims_ctl") or self.binary_path)
+            entry["capabilities"] = version_caps.probe_capabilities(binary, vid)
+        return versions
+
+    def get_vm_vgpu_version(self, name: str) -> Optional[str]:
+        if self.mock:
+            return self._mock_vgpu_versions.get(name)
+        return vgpu_versions.read_vm_version(name)
+
+    def set_vm_vgpu_version(self, name: str, version_id: Optional[str]) -> Optional[str]:
+        if self.mock:
+            if version_id and version_id != vgpu_versions.SYSTEM_VERSION_ID:
+                self._mock_vgpu_versions[name] = version_id
+            else:
+                self._mock_vgpu_versions.pop(name, None)
+            return self._mock_vgpu_versions.get(name)
+        return vgpu_versions.pin_vm(name, version_id)
+
+    def get_golden_gate_default_version(self) -> Optional[str]:
+        if self.mock:
+            return self._mock_gg_default
+        return vgpu_versions.get_golden_gate_default()
+
+    def set_golden_gate_default_version(self, version_id: Optional[str]) -> Optional[str]:
+        if self.mock:
+            self._mock_gg_default = (
+                None
+                if not version_id or version_id == vgpu_versions.SYSTEM_VERSION_ID
+                else str(version_id)
+            )
+            return self._mock_gg_default
+        return vgpu_versions.set_golden_gate_default(version_id)
+
+    def test_golden_gate_versions(
+        self,
+        name: str,
+        version_ids: List[str],
+        *,
+        boot_wait: float = 25.0,
+        headless: bool = True,
+        pin_best: bool = False,
+    ) -> Dict[str, Any]:
+        if self.mock:
+            results = [
+                {
+                    "version": vid,
+                    "label": vid,
+                    "ok": vid == version_ids[0],
+                    "detail": "mock result",
+                    "started": True,
+                    "running": True,
+                    "start_rc": 0,
+                    "duration_sec": 0.0,
+                    "stdout": "",
+                    "stderr": "",
+                    "log_tail": [],
+                    "binary": self.binary_path,
+                    "qemu": None,
+                }
+                for vid in version_ids
+            ]
+            winner = version_ids[0] if version_ids else None
+            if pin_best and winner:
+                self.set_vm_vgpu_version(name, winner)
+            return {
+                "vm": name,
+                "started_at": "",
+                "boot_wait_sec": boot_wait,
+                "headless": headless,
+                "results": results,
+                "winner": winner,
+                "pinned": winner if pin_best else None,
+                "report_path": "",
+            }
+        return vgpu_versions.test_golden_gate(
+            name,
+            version_ids,
+            boot_wait=boot_wait,
+            headless=headless,
+            pin_best=pin_best,
+            default_binary=self.binary_path,
+        )
 
     def resize_vm_disk(
         self,

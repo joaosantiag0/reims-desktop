@@ -38,10 +38,22 @@ VM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VM_NAME="$(basename "${VM_DIR}")"
 
 QEMU_BIN=""
-if [[ -x "/usr/lib/reims/qemu-system-x86_64" ]] && file -bL "/usr/lib/reims/qemu-system-x86_64" 2>/dev/null | grep -q "ELF"; then
-    QEMU_BIN="/usr/lib/reims/qemu-system-x86_64"
-else
-    QEMU_BIN="$(command -v qemu-system-x86_64 || echo "/usr/bin/qemu-system-x86_64")"
+VGPU_VERSION=""
+if [[ -f "${VM_DIR}/.reims-desktop-vgpu.json" ]] && command -v python3 >/dev/null 2>&1; then
+    VGPU_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("version",""))' "${VM_DIR}/.reims-desktop-vgpu.json" 2>/dev/null || true)"
+fi
+if [[ -z "${VGPU_VERSION}" ]]; then
+    VGPU_VERSION="$(grep -o '"vgpu_version": "[^"]*"' "${VM_DIR}/config.json" 2>/dev/null | cut -d'"' -f4 || true)"
+fi
+if [[ -n "${VGPU_VERSION}" && -f "${HOME}/.local/share/reims-desktop/vgpu-versions/${VGPU_VERSION}/manifest.json" ]]; then
+    QEMU_BIN="$(python3 -c 'import json,os,sys; base=sys.argv[1]; m=json.load(open(os.path.join(base,"manifest.json"))); q=m.get("qemu_system_x86_64",""); print(q if os.path.isabs(q) else os.path.join(base,q))' "${HOME}/.local/share/reims-desktop/vgpu-versions/${VGPU_VERSION}" 2>/dev/null || true)"
+fi
+if [[ -z "${QEMU_BIN}" || ! -x "${QEMU_BIN}" ]]; then
+    if [[ -x "/usr/lib/reims/qemu-system-x86_64" ]] && file -bL "/usr/lib/reims/qemu-system-x86_64" 2>/dev/null | grep -q "ELF"; then
+        QEMU_BIN="/usr/lib/reims/qemu-system-x86_64"
+    else
+        QEMU_BIN="$(command -v qemu-system-x86_64 || echo "/usr/bin/qemu-system-x86_64")"
+    fi
 fi
 
 CONFIG_FILE="${VM_DIR}/config.json"
@@ -208,6 +220,7 @@ case "${CMD}" in
         MACOS="tahoe"
         GPU="Auto"
         INSTALLER=""
+        VGPU_VERSION=""
         START_NOW=false
 
         while [[ $# -gt 0 ]]; do
@@ -234,6 +247,10 @@ case "${CMD}" in
                     ;;
                 --installer=*)
                     INSTALLER="${1#*=}"
+                    shift
+                    ;;
+                --vgpu-version=*)
+                    VGPU_VERSION="${1#*=}"
                     shift
                     ;;
                 --start)
@@ -286,6 +303,7 @@ case "${CMD}" in
   "gpu": "${GPU}",
   "macos_release": "${MACOS}",
   "installer": "${INSTALLER}",
+  "vgpu_version": "${VGPU_VERSION}",
   "created_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF

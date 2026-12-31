@@ -77,6 +77,13 @@ def download_verified(url: str, dest: Path, expected_sha256: str) -> Path:
 
 
 def ensure_kit(kit_arg: Path | None, cache_dir: Path) -> Path:
+    if kit_arg is None:
+        env_kit = os.environ.get("REIMS_GOLDEN_GATE_KIT")
+        if env_kit:
+            kit = Path(env_kit).expanduser().resolve()
+            if not kit.is_file():
+                raise SystemExit(f"Kit not found: {kit}")
+            return kit
     if kit_arg is not None:
         kit = kit_arg.expanduser().resolve()
         if not kit.is_file():
@@ -221,7 +228,8 @@ def resolve_firmware(code_arg: Path | None, vars_arg: Path | None) -> tuple[Path
 
 
 def find_reims_ctl() -> Path:
-    for candidate in (shutil.which("reims-ctl"), "/usr/bin/reims-ctl"):
+    override = os.environ.get("REIMS_CTL_BIN")
+    for candidate in (override, shutil.which("reims-ctl"), "/usr/bin/reims-ctl"):
         if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return Path(candidate)
     raise SystemExit("reims-ctl not found; install Reims Desktop first")
