@@ -246,6 +246,63 @@ class TestUpstreamBackend(unittest.TestCase):
         self.assertEqual(gpus[0].name, "NVIDIA GeForce RTX 3060 Mobile")
         self.assertEqual(gpus[0].vendor_id, 0x10DE)
 
+    def test_parse_usb_devices_upstream_formats(self):
+        output = "\n".join(
+            [
+                " 1. [ ] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it",
+                " 2. [x] Chicony Electronics Co.,Ltd. HD User Facing  [04f2:b64f]  camera, you can't open it",
+                " 3. Intel Corp. AX201 Bluetooth  [8087:0026]  Bluetooth, you can't open it",
+                " 4. [ ] Device On Port  [1234:abcd]  3-1.4  audio",
+                "Give macOS-Tahoe one with: reims-ctl usb macOS-Tahoe --add NUMBER",
+            ]
+        )
+        devices = ctl_client.parse_usb_devices(output)
+        self.assertEqual(len(devices), 4)
+        self.assertEqual(devices[0]["id"], "0781:5567")
+        self.assertEqual(devices[0]["name"], "SanDisk Cruzer Blade")
+        self.assertFalse(devices[0]["attached"])
+        self.assertEqual(devices[0]["port"], "")
+        self.assertTrue(devices[1]["attached"])
+        self.assertEqual(devices[1]["name"], "Chicony Electronics Co.,Ltd. HD User Facing")
+        self.assertFalse(devices[2]["attached"])
+        self.assertEqual(devices[3]["port"], "3-1.4")
+        self.assertTrue(devices[3]["attached"] is False)
+
+    def test_parse_host_disks_upstream_format(self):
+        output = "\n".join(
+            [
+                " 1. [ ] SAMSUNG MZVL2512HCJQ-00BT7, 512.1 GB  /dev/disk/by-id/nvme-SAMSUNG_S6W1NX0R912282  (holds this VM's own disk, you can't open it)",
+                " 2. [x] SanDisk Cruzer Blade, 15.7 GB  /dev/disk/by-id/usb-SanDisk_Cruzer_4C5303-0:0  (you can't open it)",
+                "Give macOS-Tahoe one with: reims-ctl disks macOS-Tahoe --add NUMBER",
+            ]
+        )
+        disks = ctl_client.parse_host_disks(output)
+        self.assertEqual(len(disks), 2)
+        self.assertEqual(
+            disks[0]["path"],
+            "/dev/disk/by-id/nvme-SAMSUNG_S6W1NX0R912282",
+        )
+        self.assertEqual(disks[0]["name"], "SAMSUNG MZVL2512HCJQ-00BT7, 512.1 GB")
+        self.assertFalse(disks[0]["attached"])
+        self.assertTrue(disks[1]["attached"])
+
+    def test_list_usb_devices_uses_real_output_parser(self):
+        client = ReimsCtlClient.__new__(ReimsCtlClient)
+        client.mock = False
+        client.binary_path = "/usr/bin/reims-ctl"
+        client.backend = "upstream"
+        fake = mock.Mock(
+            returncode=0,
+            stdout=" 1. [x] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it\n",
+            stderr="",
+        )
+        with mock.patch.object(ctl_client.subprocess, "run", return_value=fake) as run:
+            devices = client.list_usb_devices("macOS-Tahoe")
+        self.assertEqual(len(devices), 1)
+        self.assertTrue(devices[0]["attached"])
+        self.assertEqual(devices[0]["id"], "0781:5567")
+        self.assertEqual(run.call_args[0][0], ["/usr/bin/reims-ctl", "usb", "macOS-Tahoe"])
+
     def test_parse_upstream_show_and_list(self):
         show = "\n".join(
             [
@@ -487,6 +544,7 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             subcommands = self._subcommands(invoked)
             self.assertEqual(subcommands[0], "pause")
             self.assertEqual(subcommands[-1], "resume")
+            self.assertTrue(client.last_start_error)
 
     def test_start_vm_upstream_wraps_with_suspend(self):
         """Solo mode: upstream start daemonizes QEMU, then watch-pid restores
@@ -760,7 +818,7 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         last_line = "For more information, try '--help'."
         calls = []
 
-        def fake_stream(cmd, req, progress_callback):
+        def fake_stream(cmd, req, progress_callback, timeout_sec=600):
             calls.append(cmd)
             if len(calls) == 1:
                 client._last_create_output = full_error
@@ -880,7 +938,10 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertEqual(settings.stop_timeout_secs, 45)
         self.assertEqual(settings.extra_env, {"REIMS_VGPU_WINDOW": "0"})
 
-        cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        with mock.patch.object(
+            ctl_client, "_set_help_text", return_value="  --capture [<CAPTURE>]"
+        ):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
         self.assertIn("--displays", cmd)
         self.assertIn("3", cmd)
         self.assertIn("--capture", cmd)
@@ -893,6 +954,46 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
         self.assertIn("--extra-args", cmd)
         self.assertIn("--env", cmd)
         self.assertIn("REIMS_VGPU_WINDOW=0", cmd)
+
+    def test_build_upstream_set_cmd_omits_capture_when_the_cli_lacks_it(self):
+        """Current upstream `reims-ctl set` has no `--capture`.
+
+        Sending it made every save fail with
+        `error: unexpected argument '--capture' found`, and no setting was
+        applied. The command must follow the flags the CLI advertises.
+        """
+        settings = ctl_client.parse_vm_toml_data(
+            {
+                "cpus": 6,
+                "memory_mib": 12288,
+                "graphics": "reims-vgpu",
+                "display": {"count": 1, "resolution": "1920x1080", "capture": False},
+            }
+        )
+        help_without_capture = (
+            "Usage: reims-ctl set [OPTIONS] <NAME>\n"
+            "      --cpus <CPUS>\n"
+            "      --memory <MEMORY>\n"
+            "      --audio [<AUDIO>]\n"
+        )
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_without_capture):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        self.assertNotIn("--capture", cmd)
+        self.assertIn("--cpus", cmd)
+        self.assertIn("--audio", cmd)
+
+    def test_build_upstream_set_cmd_ignores_capture_in_descriptions(self):
+        """A help sentence mentioning capture is not the `--capture` option."""
+        settings = ctl_client.parse_vm_toml_data({"cpus": 4, "memory_mib": 8192})
+        help_text = (
+            "Usage: reims-ctl set [OPTIONS] <NAME>\n"
+            "      --cpus <CPUS>\n"
+            "The display's capture mode is not an option here.\n"
+        )
+        with mock.patch.object(ctl_client, "_set_help_text", return_value=help_text):
+            cmd = ctl_client.build_upstream_set_cmd("/usr/bin/reims-ctl", "Tahoe", settings)
+        self.assertNotIn("--capture", cmd)
+
 
     def test_mock_maintenance_and_passthrough_methods(self):
         client = ReimsCtlClient(mock=True)
@@ -984,6 +1085,113 @@ class TestVMDesktopSuspendIntegration(unittest.TestCase):
             self.assertEqual(run_mock.call_args_list[1].args[0], ["/usr/bin/qemu-img", "resize", str(disk_file), "+50G"])
             updated_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
             self.assertEqual(updated_cfg["disk_size_gb"], 130.0)
+
+
+class TestGoldenGateBackend(unittest.TestCase):
+    """Golden Gate VMs are built and registered by `reims-golden-gate build`."""
+
+    def _bare_client(self) -> ReimsCtlClient:
+        client = ReimsCtlClient.__new__(ReimsCtlClient)
+        client.binary_path = "/usr/bin/reims-ctl"
+        client.mock = False
+        client.backend = "upstream"
+        client._show_cache = {}
+        client._qemu_links_attempt_at = None
+        client._last_create_output = ""
+        return client
+
+    def test_build_golden_gate_create_cmd(self):
+        req = NewVmRequest(
+            name="Golden-Gate",
+            macos_release="golden-gate",
+            cpus=4,
+            memory_mib=8192,
+            disk_size_gb=100,
+            gpu=GpuDevice(
+                name="NVIDIA GeForce RTX 3060 Laptop GPU",
+                vendor_id=0x10DE,
+                device_id=0x2520,
+            ),
+            ipsw="/tmp/UniversalMac_27.2.1_26B131_Restore.ipsw",
+            ssh_port=2222,
+            resolution="1920x1080",
+        )
+        cmd = ctl_client.build_golden_gate_create_cmd("/usr/bin/reims-golden-gate", req)
+        self.assertEqual(
+            cmd[:4],
+            [
+                "/usr/bin/reims-golden-gate",
+                "build",
+                "--ipsw",
+                "/tmp/UniversalMac_27.2.1_26B131_Restore.ipsw",
+            ],
+        )
+        self.assertEqual(cmd[cmd.index("--name") + 1], "Golden-Gate")
+        self.assertEqual(cmd[cmd.index("--cpus") + 1], "4")
+        self.assertEqual(cmd[cmd.index("--memory") + 1], "8G")
+        self.assertEqual(
+            cmd[cmd.index("--gpu") + 1],
+            "NVIDIA GeForce RTX 3060 Laptop GPU",
+        )
+        self.assertEqual(cmd[cmd.index("--resolution") + 1], "1920x1080")
+        self.assertEqual(cmd[cmd.index("--borderless") + 1], "true")
+        out_dir = cmd[cmd.index("--out-dir") + 1]
+        self.assertTrue(out_dir.endswith("reims-ctl/golden-gate/Golden-Gate"), out_dir)
+        self.assertTrue(ctl_client.is_golden_gate_release("golden-gate"))
+        self.assertTrue(ctl_client.is_golden_gate_release("Golden Gate"))
+        self.assertTrue(ctl_client.is_golden_gate_release("27"))
+        self.assertFalse(ctl_client.is_golden_gate_release("tahoe"))
+
+    def test_create_golden_gate_requires_ipsw(self):
+        client = self._bare_client()
+        req = NewVmRequest(
+            name="Golden-Gate",
+            macos_release="golden-gate",
+            cpus=4,
+            memory_mib=8192,
+            disk_size_gb=100,
+            ipsw=None,
+        )
+        self.assertFalse(client.create_vm(req))
+
+    def test_create_golden_gate_invokes_helper_with_long_timeout(self):
+        client = self._bare_client()
+        req = NewVmRequest(
+            name="Golden-Gate",
+            macos_release="golden-gate",
+            cpus=4,
+            memory_mib=8192,
+            disk_size_gb=100,
+            ipsw="/tmp/UniversalMac_27.2.1_26B131_Restore.ipsw",
+        )
+        with mock.patch.object(
+            ReimsCtlClient,
+            "_find_golden_gate_binary",
+            return_value="/usr/bin/reims-golden-gate",
+        ), mock.patch.object(
+            ReimsCtlClient,
+            "_stream_create_command",
+            return_value=(0, "registered in reims-ctl"),
+        ) as stream:
+            self.assertTrue(client.create_vm(req))
+        cmd = stream.call_args.args[0]
+        self.assertEqual(cmd[0], "/usr/bin/reims-golden-gate")
+        self.assertEqual(cmd[1], "build")
+        self.assertIn("--ipsw", cmd)
+        self.assertEqual(stream.call_args.kwargs.get("timeout_sec"), 21600)
+
+    def test_create_golden_gate_missing_helper_fails_cleanly(self):
+        client = self._bare_client()
+        req = NewVmRequest(
+            name="Golden-Gate",
+            macos_release="golden-gate",
+            cpus=4,
+            memory_mib=8192,
+            disk_size_gb=100,
+            ipsw="/tmp/UniversalMac_27.2.1_26B131_Restore.ipsw",
+        )
+        with mock.patch.object(ReimsCtlClient, "_find_golden_gate_binary", return_value=None):
+            self.assertFalse(client.create_vm(req))
 
 
 if __name__ == "__main__":

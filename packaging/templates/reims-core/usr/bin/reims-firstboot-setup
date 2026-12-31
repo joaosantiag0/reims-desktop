@@ -94,6 +94,19 @@ if [ -x /usr/bin/reims-install-kernel ]; then
     fi
 fi
 
+# 1c. Driver NVIDIA proprietario (quando ha GPU NVIDIA): o nouveau/NVK do
+# kernel 7.3.x derruba o canal do QEMU com "gsp: mmu fault queued" e a VM
+# congela. Best-effort: falhar aqui nao impede o resto do setup (o fallback
+# Intel/llvmpipe continua funcionando, e o driver pode ser instalado depois).
+if [ -x /usr/bin/reims-install-nvidia ]; then
+    log "Verificando driver NVIDIA ..."
+    if /usr/bin/reims-install-nvidia; then
+        log "Driver NVIDIA verificado."
+    else
+        log "AVISO: driver NVIDIA nao pode ser instalado; VMs em GPU NVIDIA usarao o Vulkan do sistema (nouveau) ate resolver."
+    fi
+fi
+
 # 2. Download do deb upstream (Release 'latest', asset de nome fixo)
 log "Baixando reims-vgpu (upstream) de ${ASSET_URL} ..."
 if ! curl -fSL --retry 3 --progress-bar -o "${TMP_DEB}" "${ASSET_URL}"; then

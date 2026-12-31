@@ -9,8 +9,12 @@ import React, {
 import {
   FALLBACK_LANGUAGE,
   type LangCode,
+  clearLegacyLanguage,
+  clearStoredLanguage,
   detectLanguage,
   intlLocale,
+  normalizeLanguageTag,
+  readStoredLanguage,
   storeLanguage,
 } from "./language";
 
@@ -27,12 +31,19 @@ type Dictionary = { [key: string]: string | Dictionary };
 
 export type TranslateVars = Record<string, string | number>;
 
+/** Sentinel used by the Settings selector to clear the explicit override. */
+export type SystemLanguageChoice = "system";
+
 export interface I18nContextValue {
   lang: LangCode;
+  /** Host machine language reported by the server. */
+  systemLang: LangCode;
+  /** True while no explicit override is stored (following the host). */
+  followingSystem: boolean;
   /** BCP-47 tag for Intl APIs (numbers, dates). */
   locale: string;
   ready: boolean;
-  setLanguage: (lang: LangCode) => void;
+  setLanguage: (lang: LangCode | SystemLanguageChoice) => void;
   t: (key: string, vars?: TranslateVars) => string;
 }
 
@@ -61,12 +72,54 @@ function format(value: string, vars?: TranslateVars): string {
 const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
-  const [lang, setLangState] = useState<LangCode>(() => detectLanguage());
+  const [lang, setLangState] = useState<LangCode | null>(() => readStoredLanguage());
+  const [systemLang, setSystemLang] = useState<LangCode>(FALLBACK_LANGUAGE);
+  const [followingSystem, setFollowingSystem] = useState<boolean>(
+    () => readStoredLanguage() === null
+  );
   const [dictionary, setDictionary] = useState<Dictionary>({});
   const [fallback, setFallback] = useState<Dictionary>({});
   const [ready, setReady] = useState(false);
 
+  // Resolve the host language once. The Reims host owns the console's default
+  // language; only an explicit choice in Settings overrides it. The browser's
+  // navigator language is used only if the host cannot be reached.
   useEffect(() => {
+    let cancelled = false;
+    const resolve = async () => {
+      clearLegacyLanguage();
+      let host: LangCode | null = null;
+      try {
+        const response = await fetch("/api/i18n");
+        if (response.ok) {
+          const data = (await response.json()) as {
+            system?: string;
+            current?: string;
+          };
+          host = normalizeLanguageTag(data.system ?? data.current);
+        }
+      } catch {
+        host = null;
+      }
+      if (cancelled) return;
+      if (host) setSystemLang(host);
+      const stored = readStoredLanguage();
+      if (stored) {
+        setFollowingSystem(false);
+        setLangState(stored);
+        return;
+      }
+      setFollowingSystem(true);
+      setLangState(host ?? detectLanguage());
+    };
+    resolve();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!lang) return;
     let cancelled = false;
     setReady(false);
     const load = async () => {
@@ -113,13 +166,25 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
   }, [lang]);
 
   useEffect(() => {
-    document.documentElement.lang = intlLocale(lang);
+    if (lang) {
+      document.documentElement.lang = intlLocale(lang);
+    }
   }, [lang]);
 
-  const setLanguage = useCallback((next: LangCode) => {
-    setLangState(next);
-    storeLanguage(next);
-  }, []);
+  const setLanguage = useCallback(
+    (next: LangCode | SystemLanguageChoice) => {
+      if (next === "system") {
+        clearStoredLanguage();
+        setFollowingSystem(true);
+        setLangState(systemLang);
+        return;
+      }
+      storeLanguage(next);
+      setFollowingSystem(false);
+      setLangState(next);
+    },
+    [systemLang]
+  );
 
   const t = useCallback(
     (key: string, vars?: TranslateVars) => {
@@ -129,12 +194,22 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     [dictionary, fallback]
   );
 
+  const activeLang = lang ?? systemLang;
+
   const value = useMemo<I18nContextValue>(
-    () => ({ lang, locale: intlLocale(lang), ready, setLanguage, t }),
-    [lang, ready, setLanguage, t]
+    () => ({
+      lang: activeLang,
+      systemLang,
+      followingSystem,
+      locale: intlLocale(activeLang),
+      ready,
+      setLanguage,
+      t,
+    }),
+    [activeLang, systemLang, followingSystem, ready, setLanguage, t]
   );
 
-  if (!ready) {
+  if (!ready || !lang) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#090A10] text-slate-400">
         <span className="h-6 w-6 animate-spin rounded-full border-2 border-slate-700 border-t-violet-500" />

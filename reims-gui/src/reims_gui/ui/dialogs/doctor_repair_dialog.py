@@ -179,7 +179,7 @@ class DoctorRepairDialog(QDialog):
             self.repaired = True
             # Instalar um kernel só vale depois de reiniciar: avisa em vez de
             # fechar silenciosamente como se tudo já estivesse resolvido.
-            self.reboot_needed = not self.health.kernel_ok
+            self.reboot_needed = not self.health.kernel_ok or not self.health.vulkan_ok
             if hasattr(self.lbl_status, "setText"):
                 if self.reboot_needed:
                     self.lbl_status.setText(t("doctor.fix.reboot_needed"))

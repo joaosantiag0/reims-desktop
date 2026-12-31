@@ -115,12 +115,16 @@ export interface CreateVmPayload {
   graphics?: "reims-vgpu" | "vmware-svga";
   displays?: number;
   resolution?: string;
+  refresh_rate?: string;
   borderless?: boolean;
   audio_enabled?: boolean;
   network_enabled?: boolean;
   ssh_port?: number;
   mac_address?: string;
+  forwards?: string[];
+  prev_lang?: string;
   logs_enabled?: boolean;
+  vgpu_version?: string;
   // Extended wizard fields (stored client-side until backend supports them):
   description?: string;
   storage_type?: "qcow2" | "raw";
@@ -158,6 +162,7 @@ export interface VmSettings {
   gpu_name: string | null;
   displays: number;
   resolution: string;
+  refresh_rate: string;
   borderless: boolean;
   capture: boolean;
   audio_enabled: boolean;
@@ -165,12 +170,64 @@ export interface VmSettings {
   network_enabled: boolean;
   ssh_port: number;
   mac_address: string;
+  forwards: string[];
   disk_controller: "ahci" | "nvme" | "virtio";
   logs_enabled: boolean;
   log_level: string;
   stop_timeout_secs: number;
   extra_args: string;
   extra_env: Record<string, string>;
+}
+
+export interface VgpuCapabilities {
+  version_id: string;
+  binary?: string;
+  backend?: string;
+  commands: string[];
+  flags: {
+    create: string[];
+    set: string[];
+    start: string[];
+    stop: string[];
+    update_opencore: string[];
+  };
+  supports: Record<string, boolean>;
+  probed?: boolean;
+}
+
+export interface VgpuVersion {
+  id: string;
+  label: string;
+  source?: string;
+  created_at?: string;
+  repo?: string;
+  commit?: string;
+  qemu_system_x86_64?: string | null;
+  reims_ctl?: string | null;
+  golden_gate_kit?: string | null;
+  has_qemu_system_x86_64?: boolean;
+  has_reims_ctl?: boolean;
+  capabilities?: VgpuCapabilities;
+}
+
+export interface VgpuTestResult {
+  version: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+  started: boolean;
+  running: boolean;
+  start_rc: number;
+  duration_sec: number;
+  log_tail: string[];
+}
+
+export interface VgpuTestReport {
+  vm: string;
+  results: VgpuTestResult[];
+  winner: string | null;
+  pinned?: string | null;
+  report_path?: string;
 }
 
 export interface UsbDeviceInfo {

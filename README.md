@@ -74,7 +74,9 @@ Release assets.
 
 ### 🎛️ Reims Desktop Control Center (`reims-desktop`)
 - **Live VM dashboard** with per-VM status (running, stopped, error), vCPUs, RAM and assigned vGPU.
-- **New VM wizard:** macOS release selector (26 Tahoe, 15 Sequoia, 14 Sonoma, 13 Ventura), CPU/RAM/disk configuration, GPU picker, and in-app Apple recovery installer downloads.
+- **New VM wizard:** macOS release selector (26 Tahoe, 15 Sequoia, 14 Sonoma, 13 Ventura), real host limits for CPU/RAM/disk (with MB/GB input and one-click maximums), GPU picker, optional USB passthrough, and in-app Apple recovery installer downloads.
+- **Home dashboard:** live VM summary, host health/usage cards, and an integrated USB panel for attaching devices without opening VM settings.
+- **Tabbed VM settings:** organized resources, display/audio, network, devices, advanced and maintenance tabs, including USB/host-disk passthrough and a shared host folder exposed to macOS as a QEMU vvfat USB drive.
 - **Doctor panel** with live host health checks and actionable warnings.
 - **Quick actions:** start (dedicated accelerated window), graceful ACPI shutdown, force stop, and VM configuration edits (including OpenCore updates).
 - **Update dialog** that reads GitHub Releases notes and installs packages in one click, optionally including OS patches.
@@ -428,5 +430,6 @@ See [reims-web/README.md](reims-web/README.md) for the full API surface and the 
 ## 📄 License, Trademarks & Compliance
 
 * **Open-Source Licensing:** Distributed under open-source licenses (GPL/MIT). Refer to individual component packaging control files and license headers for details.
+* **Golden Gate Translator Notice:** The Golden Gate build downloads NullMoth Liberator Beta 12 at build time for noncommercial use under the PolyForm Noncommercial License 1.0.0 (`Required Notice: Copyright (c) 2026 NullMoth Systems (https://nullmothsystems.com)`). The archive is not bundled in this repository, ISO images, or packages; see [scripts/golden-gate/LIBERATOR-NOTICE.md](scripts/golden-gate/LIBERATOR-NOTICE.md).
 * **No Apple Proprietary Code:** This repository, generated `.deb` packages, and ISO builds do **not** host, distribute, or bundle any Apple intellectual property, proprietary macOS binaries, firmware, or recovery files.
 * **Trademarks & Affiliation:** macOS, OS X, and Apple are registered trademarks of Apple Inc. Reims Desktop is an independent open-source community effort and has no affiliation, connection, or endorsement with Apple Inc. or the upstream Reims repository.

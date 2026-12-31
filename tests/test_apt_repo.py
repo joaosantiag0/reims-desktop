@@ -11,7 +11,9 @@ CI for fixtures that generate_apt_repo.py never needed to be real packages.
 from __future__ import annotations
 
 import gzip
+import io
 import sys
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -150,6 +152,50 @@ class TestAptRepoGenerator(unittest.TestCase):
             empty.mkdir()
             with self.assertRaises(FileNotFoundError):
                 generate_apt_repo(empty, Path(tmpdir) / "repo")
+
+    def test_native_packager_uses_gnu_longnames_and_skips_pycache(self):
+        """The fallback .deb must install with dpkg on Linux hosts.
+
+        PAX extended headers ('x') produced for long paths make dpkg reject the
+        archive as a corrupted tarfile; bytecode caches from the dev venv were
+        the source of those long paths and must not be shipped.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "stage"
+            (root / "DEBIAN").mkdir(parents=True)
+            (root / "DEBIAN" / "control").write_text(
+                "Package: demo\nVersion: 0.1.0\nArchitecture: all\n"
+                "Maintainer: Test <t@example.invalid>\nDescription: demo\n",
+                encoding="utf-8",
+            )
+            deep = root / "usr" / "share" / ("longdirectoryname" * 6) / "deep"
+            deep.mkdir(parents=True)
+            (deep / "file.txt").write_text("ok", encoding="utf-8")
+            cache = deep / "__pycache__"
+            cache.mkdir()
+            (cache / "x.cpython-312.pyc").write_bytes(b"bytecode")
+
+            deb = build_deb_native(root, Path(tmpdir) / "demo.deb")
+            raw_ar = deb.read_bytes()
+            pos = 8
+            data_tar = b""
+            while pos + 60 <= len(raw_ar):
+                hdr = raw_ar[pos : pos + 60]
+                name = hdr[:16].decode("ascii").strip()
+                size = int(hdr[48:58].decode("ascii").strip())
+                pos += 60
+                body = raw_ar[pos : pos + size]
+                pos += size + (size % 2)
+                if name.startswith("data.tar"):
+                    data_tar = body
+                    break
+
+            self.assertTrue(data_tar)
+            with tarfile.open(fileobj=io.BytesIO(data_tar), mode="r:gz") as tar:
+                names = tar.getnames()
+            self.assertTrue(any(n.endswith("deep/file.txt") for n in names))
+            self.assertFalse(any("__pycache__" in n or n.endswith(".pyc") for n in names))
+            self.assertNotIn(b"path=", gzip.decompress(data_tar))
 
 
 if __name__ == "__main__":

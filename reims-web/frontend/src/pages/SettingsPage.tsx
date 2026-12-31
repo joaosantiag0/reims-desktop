@@ -4,6 +4,7 @@ import {
   Copy,
   Cpu,
   Download,
+  Info,
   KeyRound,
   Lock,
   PowerOff,
@@ -13,7 +14,7 @@ import {
 } from "lucide-react";
 import { Button, Card, ConfirmModal } from "@/components/ui/Primitives";
 import { useI18n } from "@/i18n";
-import type { LangCode } from "@/i18n";
+import type { LangCode, SystemLanguageChoice } from "@/i18n";
 import * as api from "@/services/api";
 import type {
   DoctorHealth,
@@ -23,6 +24,49 @@ import type {
   ToastMessage,
   WebSecurityStatus,
 } from "@/types/vm";
+
+const ABOUT_CREDITS = [
+  {
+    titleKey: "about.credit.reims_desktop_title",
+    descKey: "about.credit.reims_desktop_desc",
+    url: "https://github.com/joaosantiag0/reims-desktop",
+  },
+  {
+    titleKey: "about.credit.reims_vgpu_title",
+    descKey: "about.credit.reims_vgpu_desc",
+    url: "https://github.com/steelbrain/reims-vgpu",
+  },
+  {
+    titleKey: "about.credit.tqmane_reims_vgpu_title",
+    descKey: "about.credit.tqmane_reims_vgpu_desc",
+    url: "https://github.com/tqmane/reims-vgpu",
+  },
+  {
+    titleKey: "about.credit.qemu_reims_vgpu_title",
+    descKey: "about.credit.qemu_reims_vgpu_desc",
+    url: "https://github.com/tqmane/qemu-reims-vgpu",
+  },
+  {
+    titleKey: "about.credit.reims_golden_gate_title",
+    descKey: "about.credit.reims_golden_gate_desc",
+    url: "https://github.com/tqmane/reims-golden-gate",
+  },
+  {
+    titleKey: "about.credit.liberator_title",
+    descKey: "about.credit.liberator_desc",
+    url: "https://github.com/nullmoth/liberator",
+  },
+  {
+    titleKey: "about.credit.reims_manager_title",
+    descKey: "about.credit.reims_manager_desc",
+    url: "https://github.com/tqmane/reims-manager",
+  },
+  {
+    titleKey: "about.credit.opencore_title",
+    descKey: "about.credit.opencore_desc",
+    url: "https://github.com/acidanthera/OpenCorePkg",
+  },
+];
 
 export function SettingsPage({
   host,
@@ -37,7 +81,7 @@ export function SettingsPage({
   onAuthChanged?: (authRequired: boolean) => void;
   onToast?: (kind: ToastMessage["kind"], title: string, description?: string) => void;
 }) {
-  const { t, lang, setLanguage } = useI18n();
+  const { t, lang, followingSystem, setLanguage } = useI18n();
   const [downloads, setDownloads] = useState<DownloadItem[]>([]);
   const [busyName, setBusyName] = useState<string | null>(null);
 
@@ -196,11 +240,14 @@ export function SettingsPage({
           {t("web.settings.language_label")}
         </div>
         <select
-          value={lang}
-          onChange={(e) => setLanguage(e.target.value as LangCode)}
+          value={followingSystem ? "system" : lang}
+          onChange={(e) =>
+            setLanguage(e.target.value as LangCode | SystemLanguageChoice)
+          }
           aria-label={t("web.settings.language_label")}
           className="rounded-lg border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-white"
         >
+          <option value="system">{t("web.settings.language_system")}</option>
           <option value="en_US">English</option>
           <option value="pt_BR">Português (BR)</option>
           <option value="es_ES">Español</option>
@@ -478,6 +525,41 @@ export function SettingsPage({
             ))}
           </div>
         )}
+      </Card>
+
+      <Card className="p-5 space-y-4">
+        <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <Info className="h-4 w-4 text-violet-400" />
+          {t("about.title")}
+        </div>
+        <div className="space-y-1 text-xs text-slate-400">
+          <div>{t("about.version", { version: "0.1.0" })}</div>
+          <p>{t("about.description")}</p>
+        </div>
+        <div className="rounded-xl border border-[#292A3A] bg-[#090A10] p-4 text-xs text-slate-300">
+          {t("about.disclaimer")}
+        </div>
+        <div className="space-y-1">
+          <div className="text-xs font-semibold text-slate-200">
+            {t("about.credits_heading")}
+          </div>
+          <p className="text-xs text-slate-400">{t("about.credits_note")}</p>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+          {ABOUT_CREDITS.map((credit) => (
+            <a
+              key={credit.url}
+              href={credit.url}
+              target="_blank"
+              rel="noreferrer"
+              className="block rounded-xl border border-[#292A3A] bg-[#090A10] p-3 text-xs transition-colors hover:border-violet-500/40 hover:bg-[#11131D]"
+            >
+              <div className="font-semibold text-violet-300">{t(credit.titleKey)}</div>
+              <div className="mt-0.5 font-mono text-[11px] text-slate-500">{credit.url}</div>
+              <div className="mt-1 text-slate-400">{t(credit.descKey)}</div>
+            </a>
+          ))}
+        </div>
       </Card>
 
       <ConfirmModal

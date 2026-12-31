@@ -113,7 +113,11 @@ def build_repair_script(health: DoctorHealth) -> str:
 
     if not health.vulkan_ok:
         lines += [
-            'echo "-> vulkan: requer instalacao manual de drivers (NVIDIA/Mesa)"',
+            'echo "-> vulkan: instalando driver NVIDIA proprietario, se houver GPU NVIDIA"',
+            "if [ -x /usr/bin/reims-install-nvidia ]; then /usr/bin/reims-install-nvidia || "
+            'echo "AVISO: driver NVIDIA nao instalado (Vulkan NVIDIA/Mesa pode exigir instalacao manual)"; '
+            'else echo "reims-install-nvidia ausente; atualize o pacote reims-core"; fi',
+            'echo "   reinicie depois do reparo para carregar o driver NVIDIA"',
         ]
 
     lines.append('echo "== reparo concluido =="')

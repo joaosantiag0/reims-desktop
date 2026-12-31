@@ -3,8 +3,9 @@ import { Check, ChevronLeft, ChevronRight, Cpu, Globe, Laptop, Monitor, ShieldCh
 import { Button, Card } from "@/components/ui/Primitives";
 import { useI18n } from "@/i18n";
 import * as api from "@/services/api";
-import type { CreationTask, CreateVmPayload, GpuDevice, HostOverview } from "@/types/vm";
+import type { CreationTask, CreateVmPayload, GpuDevice, HostOverview, VgpuCapabilities, VgpuVersion } from "@/types/vm";
 import { formatBytes } from "@/utils/format";
+import { defaultNameForRelease, goldenGateIpswMissing, isGoldenGateRelease } from "@/utils/goldenGate";
 
 interface CreateVmPageProps {
   host: HostOverview | null;
@@ -50,17 +51,40 @@ export function CreateVmPage({
     graphics: "reims-vgpu",
     displays: 1,
     resolution: "1920x1080",
+    refresh_rate: "",
     borderless: false,
     audio_enabled: true,
     network_enabled: true,
     ssh_port: 0,
     mac_address: "",
-    network_mode: "user-nat",
-    ip_mode: "dhcp",
-    static_ip: "",
+    forwards: [],
+    prev_lang: "",
+    logs_enabled: false,
+    vgpu_version: "",
     remote_access: true,
     remote_protocol: "mjpeg-xdotool",
   });
+  const [forwardsText, setForwardsText] = useState("");
+  const [vgpuVersions, setVgpuVersions] = useState<VgpuVersion[]>([]);
+  const [systemCaps, setSystemCaps] = useState<VgpuCapabilities | null>(null);
+  const [vgpuDefault, setVgpuDefault] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.listVgpuVersions(), api.getVgpuDefault()])
+      .then(([versions, def]) => {
+        if (cancelled) return;
+        setSystemCaps(versions.find((v) => v.id === "system")?.capabilities || null);
+        setVgpuVersions(versions.filter((v) => v.id !== "system"));
+        setVgpuDefault(def.version || null);
+      })
+      .catch(() => {
+        // Version catalog is optional on hosts without extra stacks.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const maxCpus = host?.cpu.threads ?? 16;
   const hostRamTotalGb = host?.memory.total_bytes
@@ -79,6 +103,15 @@ export function CreateVmPage({
   const diskExceeds = form.disk_size_gb > availableDiskGb;
   const cpuExceeds = form.cpus > maxCpus;
   const nameValid = /^[A-Za-z0-9._-]+$/.test(form.name.trim());
+  const isGoldenGate = isGoldenGateRelease(form.macos_release);
+  const ggIpswMissing = goldenGateIpswMissing(form.macos_release, form.ipsw);
+  const selectedVersionId = form.vgpu_version || (isGoldenGate ? vgpuDefault || "system" : "system");
+  const activeCaps =
+    selectedVersionId === "system"
+      ? systemCaps
+      : vgpuVersions.find((v) => v.id === selectedVersionId)?.capabilities || null;
+  const canCreate = (key: string) =>
+    activeCaps ? activeCaps.supports?.[key] !== false : true;
 
   useEffect(() => {
     if (!task || task.done) return;
@@ -104,10 +137,14 @@ export function CreateVmPage({
   }, [task, onCreated, onToast, t]);
 
   const handleSubmit = async () => {
-    if (!nameValid || cpuExceeds || ramExceeds || diskExceeds) return;
+    if (!nameValid || cpuExceeds || ramExceeds || diskExceeds || ggIpswMissing) return;
     setSubmitting(true);
     try {
-      const res = await api.createVm(form);
+      const forwards = forwardsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      const res = await api.createVm({ ...form, forwards });
       setTask({
         task_id: res.task_id,
         progress: 5,
@@ -215,13 +252,21 @@ export function CreateVmPage({
                 </label>
                 <select
                   value={form.macos_release}
-                  onChange={(e) => setForm({ ...form, macos_release: e.target.value })}
+                  onChange={(e) => {
+                    const release = e.target.value;
+                    setForm({
+                      ...form,
+                      macos_release: release,
+                      name: defaultNameForRelease(release, form.name),
+                    });
+                  }}
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white focus:border-violet-500 focus:outline-none"
                 >
                   <option value="tahoe">macOS 26 Tahoe (Recovery Apple)</option>
                   <option value="sequoia">macOS 15 Sequoia (Recovery Apple)</option>
                   <option value="sonoma">macOS 14 Sonoma (Recovery Apple)</option>
                   <option value="ventura">macOS 13 Ventura (Recovery Apple)</option>
+                  <option value="golden-gate">{t("web.create.releaseGoldenGate")}</option>
                 </select>
               </div>
             </div>
@@ -238,15 +283,71 @@ export function CreateVmPage({
               />
             </div>
 
-            <label className="flex items-center gap-2.5 rounded-xl border border-[#292A3A] bg-[#090A10] px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(form.offline_installer)}
-                onChange={(e) => setForm({ ...form, offline_installer: e.target.checked })}
-                className="h-4 w-4 accent-violet-500"
-              />
-              <span>{t("web.create.offlineInstaller")}</span>
-            </label>
+            {isGoldenGate && (
+              <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3.5">
+                <label className="mb-1.5 block text-xs font-medium text-slate-200">
+                  {t("web.create.goldenGateIpswLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={form.ipsw || ""}
+                  onChange={(e) => setForm({ ...form, ipsw: e.target.value })}
+                  placeholder={t("web.create.goldenGateIpswPlaceholder")}
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-violet-500 focus:outline-none"
+                />
+                <p className="mt-1.5 text-[11px] text-slate-400">
+                  {t("web.create.goldenGateIpswHint")}
+                </p>
+                {ggIpswMissing && (
+                  <p className="mt-1.5 text-xs text-rose-400">
+                    {t("web.create.goldenGateIpswRequired")}
+                  </p>
+                )}
+                {vgpuVersions.length > 0 && (
+                  <div className="mt-3">
+                    <label className="mb-1.5 block text-xs font-medium text-slate-200">
+                      {t("web.vgpu.versionLabel")}
+                    </label>
+                    <select
+                      value={form.vgpu_version || ""}
+                      onChange={(e) => setForm({ ...form, vgpu_version: e.target.value })}
+                      className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                    >
+                      <option value="">
+                        {t("web.vgpu.defaultOption", {
+                          version: vgpuDefault || t("web.vgpu.system"),
+                        })}
+                      </option>
+                      {vgpuVersions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.label && v.label !== v.id ? `${v.label} (${v.id})` : v.id}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1.5 text-[11px] text-slate-400">{t("web.vgpu.createHint")}</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeCaps && (
+              <p className="rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-[11px] text-slate-400">
+                {t("web.vgpu.capsHint")}
+              </p>
+            )}
+
+            {!isGoldenGate && (
+              <label className="flex items-center gap-2.5 rounded-xl border border-[#292A3A] bg-[#090A10] px-3.5 py-2.5 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.offline_installer)}
+                  disabled={!canCreate("create_offline")}
+                  onChange={(e) => setForm({ ...form, offline_installer: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span>{t("web.create.offlineInstaller")}</span>
+              </label>
+            )}
 
             <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-slate-200 select-none">
@@ -260,6 +361,7 @@ export function CreateVmPage({
                   <input
                     type="text"
                     value={form.custom_installer_path || ""}
+                    disabled={!canCreate("create_installer")}
                     onChange={(e) => setForm({ ...form, custom_installer_path: e.target.value })}
                     placeholder={t("web.create.customInstallerPlaceholder")}
                     className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
@@ -273,12 +375,14 @@ export function CreateVmPage({
                     <input
                       type="text"
                       value={form.existing_disk_path || ""}
+                      disabled={!canCreate("create_disk")}
                       onChange={(e) => setForm({ ...form, existing_disk_path: e.target.value })}
                       placeholder={t("web.create.existingDiskPlaceholder")}
                       className="flex-1 rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
                     />
                     <select
                       value={form.disk_mode || "copy"}
+                      disabled={!canCreate("create_disk_mode")}
                       onChange={(e) => setForm({ ...form, disk_mode: e.target.value as "copy" | "in-place" })}
                       className="rounded-xl border border-[#292A3A] bg-[#141520] px-2.5 py-2 text-xs text-white"
                     >
@@ -286,6 +390,45 @@ export function CreateVmPage({
                       <option value="in-place">in-place</option>
                     </select>
                   </div>
+                </div>
+                {!isGoldenGate && (
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                      {t("web.create.ipswLabel")}
+                    </label>
+                    <input
+                      type="text"
+                      value={form.ipsw || ""}
+                      onChange={(e) => setForm({ ...form, ipsw: e.target.value })}
+                      placeholder={t("web.create.ipswPlaceholder")}
+                      className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    {t("web.create.opencoreLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.opencore_path || ""}
+                    onChange={(e) => setForm({ ...form, opencore_path: e.target.value })}
+                    placeholder={t("web.create.opencorePlaceholder")}
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                    {t("web.create.prevLangLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={form.prev_lang || ""}
+                    disabled={!canCreate("create_prev_lang")}
+                    onChange={(e) => setForm({ ...form, prev_lang: e.target.value })}
+                    placeholder="en-US:0"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white placeholder-slate-500"
+                  />
                 </div>
               </div>
             </details>
@@ -425,13 +568,27 @@ export function CreateVmPage({
                   />
                 </div>
               </div>
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                  {t("web.create.refreshRateLabel")}
+                </label>
+                <input
+                  type="text"
+                  value={form.refresh_rate || ""}
+                  disabled={!canCreate("create_refresh_rate")}
+                  onChange={(e) => setForm({ ...form, refresh_rate: e.target.value })}
+                  placeholder="auto"
+                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                />
+              </div>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
               <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={Boolean(form.borderless)}
+                  disabled={!canCreate("create_borderless")}
                   onChange={(e) => setForm({ ...form, borderless: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -441,6 +598,7 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={form.audio_enabled ?? true}
+                  disabled={!canCreate("create_audio")}
                   onChange={(e) => setForm({ ...form, audio_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
@@ -450,10 +608,21 @@ export function CreateVmPage({
                 <input
                   type="checkbox"
                   checked={form.network_enabled ?? true}
+                  disabled={!canCreate("create_network")}
                   onChange={(e) => setForm({ ...form, network_enabled: e.target.checked })}
                   className="h-4 w-4 accent-violet-500"
                 />
                 <span>{t("web.create.enableNetwork")}</span>
+              </label>
+              <label className="flex items-center gap-2 rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-xs text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.logs_enabled)}
+                  disabled={!canCreate("create_logs")}
+                  onChange={(e) => setForm({ ...form, logs_enabled: e.target.checked })}
+                  className="h-4 w-4 accent-violet-500"
+                />
+                <span>{t("web.vmdetail.settings.logsEnabled")}</span>
               </label>
             </div>
           </div>
@@ -470,31 +639,9 @@ export function CreateVmPage({
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
                   {t("web.create.networkModeLabel")}
                 </label>
-                <select
-                  value={form.network_mode}
-                  onChange={(e) =>
-                    setForm({ ...form, network_mode: e.target.value as "user-nat" | "bridge" })
-                  }
-                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
-                >
-                  <option value="user-nat">{t("web.create.networkUserNat")}</option>
-                  <option value="bridge">{t("web.create.networkBridge")}</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1.5 block text-xs font-medium text-slate-300">
-                  {t("web.create.ipLabel")}
-                </label>
-                <select
-                  value={form.ip_mode}
-                  onChange={(e) =>
-                    setForm({ ...form, ip_mode: e.target.value as "dhcp" | "static" })
-                  }
-                  className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
-                >
-                  <option value="dhcp">{t("web.create.ipDhcp")}</option>
-                  <option value="static">{t("web.create.ipStatic")}</option>
-                </select>
+                <div className="rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-slate-300">
+                  {t("web.create.networkUserNat")}
+                </div>
               </div>
               <div>
                 <label className="mb-1.5 block text-xs font-medium text-slate-300">
@@ -505,10 +652,28 @@ export function CreateVmPage({
                   min={0}
                   max={65535}
                   value={form.ssh_port ?? 0}
+                  disabled={!canCreate("create_ssh_port")}
                   onChange={(e) => setForm({ ...form, ssh_port: Number(e.target.value) })}
                   className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                {t("web.create.forwardsLabel")}
+              </label>
+              <textarea
+                rows={3}
+                value={forwardsText}
+                disabled={!canCreate("create_forward")}
+                onChange={(e) => setForwardsText(e.target.value)}
+                placeholder={"tcp:0.0.0.0:1445-:445\ntcp:127.0.0.1:2222-:22"}
+                className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white placeholder-slate-500"
+              />
+              <p className="mt-1 text-[11px] text-slate-400">
+                {t("web.create.forwardsHelp")}
+              </p>
             </div>
 
             <details className="rounded-xl border border-[#292A3A] bg-[#090A10] p-3.5">
@@ -522,6 +687,7 @@ export function CreateVmPage({
                 <input
                   type="text"
                   value={form.mac_address || ""}
+                  disabled={!canCreate("create_mac")}
                   onChange={(e) => setForm({ ...form, mac_address: e.target.value })}
                   placeholder="52:54:00:12:34:56"
                   className="w-full rounded-xl border border-[#292A3A] bg-[#141520] px-3 py-2 text-sm text-white"
@@ -575,12 +741,15 @@ export function CreateVmPage({
             <h2 className="text-base font-semibold text-white">{t("web.create.s5Heading")}</h2>
             <div className="grid grid-cols-2 gap-3 rounded-xl border border-[#292A3A] bg-[#090A10] p-4 text-xs sm:grid-cols-3">
               <div><span className="text-slate-400">{t("web.create.reviewName")}</span> <strong className="text-white">{form.name}</strong></div>
-              <div><span className="text-slate-400">{t("web.create.reviewMacos")}</span> <strong className="text-white">{form.macos_release}</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewMacos")}</span> <strong className="text-white">{isGoldenGate ? t("web.create.releaseGoldenGate") : form.macos_release}</strong></div>
+              {isGoldenGate && (
+                <div className="sm:col-span-3"><span className="text-slate-400">{t("web.create.reviewIpsw")}</span> <strong className="break-all text-white">{form.ipsw}</strong></div>
+              )}
               <div><span className="text-slate-400">{t("web.create.reviewVcpus")}</span> <strong className="text-white">{form.cpus}</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewMemory")}</span> <strong className="text-white">{requestedRamGb} GB</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewDisk")}</span> <strong className="text-white">{form.disk_size_gb} GB</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewGpu")}</span> <strong className="text-white">{form.gpu_name || t("web.create.gpuAutoShort")}</strong></div>
-              <div><span className="text-slate-400">{t("web.create.reviewNetwork")}</span> <strong className="text-white">{form.network_mode} ({form.ip_mode})</strong></div>
+              <div><span className="text-slate-400">{t("web.create.reviewNetwork")}</span> <strong className="text-white">user-nat{forwardsText.trim() ? ` + ${forwardsText.split(/\r?\n/).filter((l) => l.trim()).length} forward(s)` : ""}</strong></div>
               <div><span className="text-slate-400">{t("web.create.reviewConsole")}</span> <strong className="text-white">{form.remote_access ? form.remote_protocol : t("web.create.disabled")}</strong></div>
             </div>
           </div>
@@ -599,7 +768,7 @@ export function CreateVmPage({
           {step < 5 ? (
             <Button
               variant="primary"
-              disabled={(step === 1 && !nameValid) || (step === 2 && (cpuExceeds || ramExceeds || diskExceeds))}
+              disabled={(step === 1 && (!nameValid || ggIpswMissing)) || (step === 2 && (cpuExceeds || ramExceeds || diskExceeds))}
               onClick={() => setStep((s) => s + 1)}
             >
               {t("web.create.next")}

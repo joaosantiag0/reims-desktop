@@ -3,8 +3,14 @@ export type LangCode = "en_US" | "pt_BR" | "es_ES";
 export const SUPPORTED_LANGUAGES: LangCode[] = ["en_US", "pt_BR", "es_ES"];
 export const FALLBACK_LANGUAGE: LangCode = "en_US";
 
-/** localStorage key used when the user explicitly picks a language. */
-export const LANGUAGE_STORAGE_KEY = "reims_web_lang";
+/** localStorage key used when the user explicitly picks a language.
+ *
+ * v2: the pre-host-language builds stored the browser-detected/pt_BR value
+ * under "reims_web_lang" and could never recover after an update. Start fresh
+ * so existing browsers follow the host language again; a new explicit choice
+ * still persists under this key. */
+export const LANGUAGE_STORAGE_KEY = "reims_web_lang_v2";
+const LEGACY_LANGUAGE_STORAGE_KEY = "reims_web_lang";
 
 /** Maps an OS/browser language tag (``pt-BR``, ``en-GB``, ``es_MX``) to a
  * shipped locale, or ``null`` when the language is not available. Mirrors the
@@ -21,11 +27,12 @@ export function normalizeLanguageTag(tag?: string | null): LangCode | null {
   return null;
 }
 
-/** Language to use at startup: an explicit user choice, otherwise the
- * browser/OS language, falling back to English. */
+/** Language to use at startup: an explicit user choice, otherwise the host
+ * system language, then the browser/document language, falling back to English. */
 export function detectLanguage(
   options: {
     stored?: string | null;
+    system?: string | null;
     languages?: ReadonlyArray<string | undefined>;
     documentLang?: string;
   } = {}
@@ -34,6 +41,9 @@ export function detectLanguage(
     options.stored !== undefined ? options.stored : readStoredLanguage();
   const normalizedStored = normalizeLanguageTag(stored);
   if (normalizedStored) return normalizedStored;
+
+  const normalizedSystem = normalizeLanguageTag(options.system);
+  if (normalizedSystem) return normalizedSystem;
 
   const languages =
     options.languages ??
@@ -51,12 +61,30 @@ export function detectLanguage(
   return FALLBACK_LANGUAGE;
 }
 
-function readStoredLanguage(): string | null {
+/** Explicit user choice remembered in localStorage, if any. */
+export function readStoredLanguage(): LangCode | null {
   try {
-    return window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
+    return normalizeLanguageTag(window.localStorage.getItem(LANGUAGE_STORAGE_KEY));
   } catch {
     /* localStorage may be unavailable (private mode) */
     return null;
+  }
+}
+
+export function clearStoredLanguage(): void {
+  try {
+    window.localStorage.removeItem(LANGUAGE_STORAGE_KEY);
+  } catch {
+    /* ignore storage failures */
+  }
+}
+
+/** Drop the legacy preference key left behind by older builds. */
+export function clearLegacyLanguage(): void {
+  try {
+    window.localStorage.removeItem(LEGACY_LANGUAGE_STORAGE_KEY);
+  } catch {
+    /* ignore storage failures */
   }
 }
 

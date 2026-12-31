@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Manage per-VM reims-vgpu version pins and Golden Gate candidate tests."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+# Installed package path; source checkouts may run this file directly with
+# PYTHONPATH already pointing at reims-gui/src.
+for candidate in (
+    "/usr/lib/python3/dist-packages",
+    str(Path(__file__).resolve().parents[4] / "reims-gui" / "src") if len(Path(__file__).resolve().parents) > 4 else "",
+):
+    if candidate and candidate not in sys.path and Path(candidate).is_dir():
+        sys.path.insert(0, candidate)
+
+from reims_gui.core import vgpu_versions as vv  # noqa: E402
+
+
+def _print_versions(items: list[dict], as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(items, indent=2, ensure_ascii=False))
+        return
+    for item in items:
+        mark = "yes" if item.get("has_qemu_system_x86_64") else "no"
+        print(
+            f"{item['id']}\tqemu={mark}\t"
+            f"ctl={item.get('reims_ctl') or '-'}\t"
+            f"qemu_path={item.get('qemu_system_x86_64') or '-'}"
+        )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="reims-desktop-vgpu",
+        description="Manage per-VM reims-vgpu versions and Golden Gate candidate tests",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("list", help="List installed reims-vgpu versions")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("add", help="Register an existing stack directory")
+    p.add_argument("id")
+    p.add_argument("path", type=Path)
+    p.add_argument("--label", default="")
+    p.add_argument("--repo", default="")
+    p.add_argument("--commit", default="")
+    p.add_argument("--qemu-repo", default="")
+    p.add_argument("--qemu-commit", default="")
+    p.add_argument("--kit", type=Path, default=None)
+    p.add_argument("--copy", action="store_true", help="Copy the stack into the catalog")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("add-archive", help="Install a release archive file or URL")
+    p.add_argument("id")
+    p.add_argument("archive")
+    p.add_argument("--sha256", default=None)
+    p.add_argument("--label", default="")
+    p.add_argument("--repo", default="")
+    p.add_argument("--commit", default="")
+    p.add_argument("--qemu-repo", default="")
+    p.add_argument("--qemu-commit", default="")
+    p.add_argument("--kit", type=Path, default=None)
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("remove", help="Remove a catalog version")
+    p.add_argument("id")
+
+    p = sub.add_parser("pin", help="Show or set the version pinned to a VM")
+    p.add_argument("vm")
+    p.add_argument("version", nargs="?")
+    p.add_argument("--unpin", action="store_true")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("default-golden-gate", help="Show or set the Golden Gate default version")
+    p.add_argument("version", nargs="?")
+    p.add_argument("--unpin", action="store_true")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("which", help="Show the effective version and binaries for a VM")
+    p.add_argument("vm")
+    p.add_argument("--json", action="store_true")
+
+    p = sub.add_parser("test-golden-gate", help="Boot a VM with candidate versions and report")
+    p.add_argument("vm")
+    p.add_argument("--versions", required=True, help="Comma-separated version ids")
+    p.add_argument("--boot-wait", type=float, default=25.0)
+    p.add_argument("--timeout", type=float, default=90.0)
+    p.add_argument("--no-headless", action="store_true")
+    p.add_argument("--pin-best", action="store_true")
+    p.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        if args.command == "list":
+            _print_versions(vv.list_versions(), args.json)
+            return 0
+        if args.command == "add":
+            entry = vv.register_stack(
+                args.id,
+                args.path,
+                label=args.label,
+                repo=args.repo,
+                commit=args.commit,
+                qemu_repo=args.qemu_repo,
+                qemu_commit=args.qemu_commit,
+                golden_gate_kit=args.kit,
+                copy=args.copy,
+            )
+            print(json.dumps(entry, indent=2, ensure_ascii=False) if args.json else f"added {entry['id']}")
+            return 0
+        if args.command == "add-archive":
+            entry = vv.install_archive(
+                args.id,
+                args.archive,
+                sha256=args.sha256,
+                label=args.label,
+                repo=args.repo,
+                commit=args.commit,
+                qemu_repo=args.qemu_repo,
+                qemu_commit=args.qemu_commit,
+                golden_gate_kit=args.kit,
+            )
+            print(json.dumps(entry, indent=2, ensure_ascii=False) if args.json else f"installed {entry['id']}")
+            return 0
+        if args.command == "remove":
+            ok = vv.remove_version(args.id)
+            print("removed" if ok else "not found")
+            return 0 if ok else 1
+        if args.command == "pin":
+            if args.unpin:
+                vv.pin_vm(args.vm, None)
+                print(f"{args.vm}: unpinned")
+            elif args.version:
+                pinned = vv.pin_vm(args.vm, args.version)
+                print(f"{args.vm}: pinned to {pinned}")
+            else:
+                current = vv.read_vm_version(args.vm)
+                if args.json:
+                    print(json.dumps({"vm": args.vm, "version": current}, indent=2))
+                else:
+                    print(current or "system")
+            return 0
+        if args.command == "default-golden-gate":
+            if args.unpin:
+                vv.set_golden_gate_default(None)
+                print("Golden Gate default unpinned")
+            elif args.version:
+                value = vv.set_golden_gate_default(args.version)
+                print(f"Golden Gate default: {value}")
+            else:
+                current = vv.get_golden_gate_default()
+                if args.json:
+                    print(json.dumps({"golden_gate_default": current}, indent=2))
+                else:
+                    print(current or "system")
+            return 0
+        if args.command == "which":
+            binary, env, version_id = vv.vm_launch_context(args.vm)
+            info = {
+                "vm": args.vm,
+                "version": version_id or vv.SYSTEM_VERSION_ID,
+                "reims_ctl": binary,
+                "qemu": env.get("REIMS_CTL_QEMU"),
+            }
+            if args.json:
+                print(json.dumps(info, indent=2))
+            else:
+                for key, value in info.items():
+                    print(f"{key}: {value}")
+            return 0
+        if args.command == "test-golden-gate":
+            versions = [v.strip() for v in args.versions.split(",") if v.strip()]
+            report = vv.test_golden_gate(
+                args.vm,
+                versions,
+                boot_wait=args.boot_wait,
+                start_timeout=args.timeout,
+                headless=not args.no_headless,
+                pin_best=args.pin_best,
+            )
+            if args.json:
+                print(json.dumps(report, indent=2, ensure_ascii=False))
+            else:
+                for result in report["results"]:
+                    status = "OK" if result["ok"] else "FAIL"
+                    print(
+                        f"{result['version']}: {status} - {result['detail']} "
+                        f"({result['duration_sec']}s)"
+                    )
+                print(f"report: {report['report_path']}")
+                if report.get("winner"):
+                    print(f"winner: {report['winner']}")
+            return 0 if report.get("winner") else 1
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

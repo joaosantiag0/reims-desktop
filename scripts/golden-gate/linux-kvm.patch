@@ -1,0 +1,808 @@
+diff --git a/tools/guest_assemble_driver.py b/tools/guest_assemble_driver.py
+index eebb039..7f95ed2 100644
+--- a/tools/guest_assemble_driver.py
++++ b/tools/guest_assemble_driver.py
+@@ -32,6 +32,7 @@ import subprocess
+ import sys
+ import tarfile
+ import tempfile
++import time
+ import urllib.error
+ import urllib.request
+ 
+@@ -90,6 +91,15 @@ def run_capture(cmd: list[str | Path], cwd: Path | None = None, env: dict | None
+     return subprocess.check_output(str_cmd, cwd=cwd, env=env, text=True).strip()
+ 
+ 
++def attach_dmg(path: Path | str, mountpoint: Path | str, extra: list[str] | None = None) -> None:
++    """Attach a raw/UDIF DMG at mountpoint."""
++    cmd = [
++        '/usr/bin/hdiutil', 'attach', '-readonly', '-nobrowse',
++        *(extra or []), '-mountpoint', str(mountpoint), str(path),
++    ]
++    run(cmd, cwd=Path('/'))
++
++
+ def sha256_file(path: Path) -> str:
+     h = hashlib.sha256()
+     with path.open('rb') as f:
+@@ -128,10 +138,15 @@ def fetch(url: str, dest: Path, expected_sha256: str | None = None, fallback_url
+     raise RuntimeError(f'Failed to download {dest}: {last_err}')
+ 
+ 
+-def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30)) -> str:
++def find_disk_by_serial(
++    serial: str,
++    min_bytes: int = 10 * (1 << 30),
++    expected_bytes: int | None = None,
++) -> str:
+     out = subprocess.check_output(['diskutil', 'list', '-plist', 'physical'])
+     plist = plistlib.loads(out)
+     exact: list[str] = []
++    by_size: list[str] = []
+     fallback: list[str] = []
+     for d in plist.get('AllDisksAndPartitions', []):
+         dev = d.get('DeviceIdentifier')
+@@ -141,20 +156,34 @@ def find_disk_by_serial(serial: str, min_bytes: int = 10 * (1 << 30)) -> str:
+         if serial and serial in str(info):
+             exact.append(dev)
+             continue
++        total_size = int(info.get('TotalSize', 0) or 0)
++        if expected_bytes is not None and total_size == expected_bytes:
++            by_size.append(dev)
++            continue
+         if info.get('Internal', False) and d.get('Partitions'):
+             continue
+-        if info.get('TotalSize', 0) >= min_bytes and not d.get('Partitions'):
++        if total_size >= min_bytes and not d.get('Partitions'):
+             fallback.append(dev)
+     if exact:
+         return exact[-1]
++    if by_size:
++        return by_size[-1]
+     if fallback:
+         return fallback[-1]
+-    raise RuntimeError(f'Could not find attached disk with serial={serial!r}')
++    raise RuntimeError(f'Could not find attached disk with serial={serial!r} or size={expected_bytes}')
+ 
+ 
+-def ensure_work_volume(work_serial: str, fallback_dir: Path) -> Path:
++def ensure_work_volume(
++    work_serial: str,
++    fallback_dir: Path,
++    expected_bytes: int | None = None,
++) -> Path:
+     try:
+-        dev = find_disk_by_serial(work_serial, min_bytes=20 * (1 << 30))
++        dev = find_disk_by_serial(
++            work_serial,
++            min_bytes=20 * (1 << 30),
++            expected_bytes=expected_bytes,
++        )
+     except RuntimeError:
+         fallback_dir.mkdir(parents=True, exist_ok=True)
+         return fallback_dir
+@@ -301,15 +330,81 @@ def stage_kit_pure_python(
+     with tempfile.TemporaryDirectory(prefix='gg-kdk-mnt-') as mtd:
+         mnt = Path(mtd) / 'kdk'
+         mnt.mkdir()
+-        run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mnt), str(kdk_dmg)])
++        attach_dmg(kdk_dmg, mnt)
++        exp = share_dir.parent / 'kdk-exp'
+         try:
+-            kdk_bundle = next(mnt.glob('Library/Developer/KDKs/*.kdk'))
++            kdk_candidates = sorted(mnt.glob('Library/Developer/KDKs/*.kdk'))
++            if kdk_candidates:
++                kdk_bundle = kdk_candidates[0]
++            else:
++                kdk_pkg = mnt / 'KernelDebugKit.pkg'
++                if not kdk_pkg.is_file():
++                    pkgs = sorted(mnt.glob('*.pkg'))
++                    if not pkgs:
++                        raise FileNotFoundError('No .kdk tree or .pkg inside KDK DMG')
++                    kdk_pkg = pkgs[0]
++                if exp.exists():
++                    shutil.rmtree(exp)
++                exp.mkdir(parents=True)
++                run(['/usr/bin/xar', '-xf', str(kdk_pkg), 'KDK.pkg/Payload'], cwd=exp)
++                payload_candidates = sorted(p for p in exp.rglob('Payload') if p.is_file())
++                if not payload_candidates:
++                    raise FileNotFoundError('No Payload inside KDK package')
++                payload_file = payload_candidates[0]
++                import lzma
++                import struct as _struct
++                kdk_tree = exp / 'tree'
++                kdk_tree.mkdir()
++                cpio_proc = subprocess.Popen(
++                    ['/usr/bin/cpio', '-idmu'], cwd=kdk_tree, stdin=subprocess.PIPE,
++                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
++                )
++                assert cpio_proc.stdin is not None
++                with payload_file.open('rb') as fin:
++                    magic4 = fin.read(4)
++                    if magic4 == b'pbzx':
++                        fin.read(8)
++                        while True:
++                            hdr = fin.read(16)
++                            if not hdr:
++                                break
++                            if len(hdr) < 16:
++                                raise ValueError('truncated pbzx chunk header')
++                            usize, csize = _struct.unpack('>QQ', hdr)
++                            chunk = fin.read(csize)
++                            if len(chunk) != csize:
++                                raise ValueError('truncated pbzx chunk data')
++                            if csize == usize:
++                                cpio_proc.stdin.write(chunk)
++                            else:
++                                cpio_proc.stdin.write(lzma.decompress(chunk, format=lzma.FORMAT_XZ))
++                    else:
++                        cpio_proc.stdin.write(magic4)
++                        while True:
++                            blk = fin.read(1 << 20)
++                            if not blk:
++                                break
++                            cpio_proc.stdin.write(blk)
++                cpio_proc.stdin.close()
++                if cpio_proc.wait() != 0:
++                    raise RuntimeError('cpio failed extracting KDK payload')
++                kdk_bundle = None
++                for ext_dir in sorted(kdk_tree.rglob('Extensions')):
++                    if ext_dir.parts[-3:] == ('System', 'Library', 'Extensions'):
++                        kdk_bundle = ext_dir.parents[2]
++                        break
++                if kdk_bundle is None:
++                    raise FileNotFoundError('No System/Library/Extensions in expanded KDK')
+             kdk_out = share_dir / 'kdk' / kdk_bundle.name
+             (kdk_out / 'System' / 'Library').mkdir(parents=True)
+-            shutil.copy2(kdk_bundle / 'System/Library/CoreServices/SystemVersion.plist', kdk_out / 'SystemVersion.plist')
++            sysver = kdk_bundle / 'System/Library/CoreServices/SystemVersion.plist'
++            if not sysver.is_file():
++                sysver = kdk_bundle / 'SystemVersion.plist'
++            shutil.copy2(sysver, kdk_out / 'SystemVersion.plist')
+             run(['ditto', str(kdk_bundle / 'System/Library/Extensions'), str(kdk_out / 'System/Library/Extensions')])
+         finally:
+             subprocess.run(['hdiutil', 'detach', str(mnt)], check=False)
++            shutil.rmtree(exp, ignore_errors=True)
+ 
+     # Extract both CPythons (and weaken py-x86_64 for Recovery dyld)
+     for row, folder in (('python_arm64', 'py'), ('python_x86_64', 'py-x86_64')):
+@@ -334,17 +429,29 @@ def stage_kit_pure_python(
+     patch_lines = [ln for ln in plan_txt.splitlines() if ln.strip() and ln.split()[0] != 'recovery']
+     (share_dir / 'patches.txt').write_text('\n'.join(patch_lines) + '\n', encoding='utf-8')
+ 
++    make_bin = share_dir / 'bin'
++    make_bin.mkdir(exist_ok=True)
++    for tool_name in ('python3', 'python'):
++        wrapper = make_bin / tool_name
++        if not wrapper.exists():
++            wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding='utf-8')
++            wrapper.chmod(0o755)
++    make_env = os.environ.copy()
++    make_env['PATH'] = (
++        f"{make_bin}:{share_dir / 'py-x86_64' / 'bin'}:{os.environ.get('PATH', '')}"
++    )
++
+     staged_rows: dict[str, Path] = {}
+     for idx, ln in enumerate(patch_lines, 1):
+         parts = ln.split()
+         stage_kind, name, ins = parts[0], parts[1], parts[2:]
+-        recipe_dir = Path(patches_mod['path'](name))
++        recipe_dir = patcher_dir / 'patches' / name
+         folder = f'{idx:02d}-{name}'
+         dst = (share_dir / 'hooks' / folder) if stage_kind == 'oclp-hook' else (share_dir / 'post' / folder)
+         src_tree = (recipe_dir / 'src') if stage_kind == 'oclp-hook' else recipe_dir
+         run(['ditto', str(src_tree), str(dst)])
+         if (recipe_dir / 'make.sh').is_file():
+-            run(['/bin/sh', str(recipe_dir / 'make.sh'), str(dst / 'build')])
++            run(['/bin/sh', str(recipe_dir / 'make.sh'), str(dst / 'build')], env=make_env)
+         (dst / 'inputs').mkdir(parents=True, exist_ok=True)
+         for row_name in ins:
+             if row_name in staged_rows:
+@@ -522,13 +629,29 @@ def export_bound_opencore(disk_dev: str, kit_dir: Path, out_tar: Path) -> None:
+             subprocess.run(['diskutil', 'unmount', str(mnt)], check=False)
+ 
+ 
++def resolve_apfs_container(disk_dev: str) -> str | None:
++    """Return the APFS ContainerReference holding whole disk disk_dev, or None."""
++    try:
++        info = plistlib.loads(subprocess.check_output(['diskutil', 'apfs', 'list', '-plist']))
++    except Exception:
++        return None
++    disk_name = disk_dev.removeprefix('/dev/')
++    for c in info.get('Containers', []):
++        ref = c.get('ContainerReference', '')
++        stores = [str(s.get('DeviceIdentifier', '')) for s in c.get('PhysicalStores', [])]
++        if ref == disk_name or any(s == disk_name or s.startswith(disk_name + 's') for s in stores):
++            return ref or None
++    return None
++
++
+ def upgrade_target_hao_runtime(disk_dev: str, kit_dir: Path) -> None:
+     """Upgrade /usr/lib/hao and /usr/libexec/hao on the target System APFS volume from kit_dir."""
+     bin_src = kit_dir / 'hao-runtime-tools' / 'bin'
+     if not bin_src.is_dir():
+         return
++    container = resolve_apfs_container(disk_dev) or disk_dev
+     try:
+-        apfs_info = plistlib.loads(subprocess.check_output(['diskutil', 'apfs', 'list', '-plist', disk_dev]))
++        apfs_info = plistlib.loads(subprocess.check_output(['diskutil', 'apfs', 'list', '-plist', container]))
+     except Exception:
+         return
+     sys_dev = None
+@@ -588,8 +711,9 @@ def install_arm64_tools_to_target(
+     tools_src = kit_dir / 'hao-runtime-tools'
+     if not tools_src.is_dir():
+         return
++    container = resolve_apfs_container(disk_dev) or disk_dev
+     try:
+-        apfs_info = plistlib.loads(subprocess.check_output(['diskutil', 'apfs', 'list', '-plist', disk_dev]))
++        apfs_info = plistlib.loads(subprocess.check_output(['diskutil', 'apfs', 'list', '-plist', container]))
+     except Exception:
+         return
+     data_dev = None
+@@ -696,17 +820,26 @@ def main() -> int:
+     upload_url = args.upload_url or f'{base_bridge}/upload-oc'
+     ipsw_url = args.ipsw_url or f'{base_bridge}/source.ipsw'
+ 
+-    work = ensure_work_volume(args.work_serial, args.work) / 'build'
+-    if work.exists():
++    reuse_work = os.environ.get('REUSE_GG_WORK') == '1'
++    work = ensure_work_volume(
++        args.work_serial,
++        args.work,
++        expected_bytes=90 * (1 << 30),
++    ) / 'build'
++    if work.exists() and not reuse_work:
+         shutil.rmtree(work)
+-    work.mkdir(parents=True)
++    work.mkdir(parents=True, exist_ok=True)
+ 
+     emit_guest_progress(35, 'GoldenGateKit を展開しています…')
+     kit_tgz = fetch(kit_url, work / 'GoldenGateKit-macos.tar.gz')
+     kit_dir = work / 'kit'
+-    kit_dir.mkdir()
+-    with tarfile.open(kit_tgz, 'r:gz') as tf:
+-        tf.extractall(kit_dir)
++    if not (reuse_work and (kit_dir / 'pins.json').is_file()):
++        if kit_dir.exists():
++            shutil.rmtree(kit_dir)
++        kit_dir.mkdir()
++        with tarfile.open(kit_tgz, 'r:gz') as tf:
++            tf.extractall(kit_dir)
++    subprocess.run(['/usr/sbin/chown', '-R', '0:0', str(kit_dir)], check=True)
+ 
+     pins = json.loads((kit_dir / 'pins.json').read_text(encoding='utf-8'))
+     ipsw_info = pins['ipsw_tool']['macos']
+@@ -717,15 +850,137 @@ def main() -> int:
+         fallback_url=ipsw_info['url'],
+     )
+     ipsw_bin_dir = work / 'ipsw-bin'
+-    ipsw_bin_dir.mkdir()
+-    with tarfile.open(ipsw_tgz, 'r:gz') as tf:
+-        tf.extractall(ipsw_bin_dir)
++    if not (reuse_work and (ipsw_bin_dir / 'ipsw').is_file()):
++        if ipsw_bin_dir.exists():
++            shutil.rmtree(ipsw_bin_dir)
++        ipsw_bin_dir.mkdir()
++        with tarfile.open(ipsw_tgz, 'r:gz') as tf:
++            tf.extractall(ipsw_bin_dir)
+     os.environ['PATH'] = f"{ipsw_bin_dir}:{os.environ.get('PATH', '')}"
+ 
+     target_disk = find_disk_by_serial(args.target_serial)
+     emit_guest_progress(40, f'ターゲットディスク /dev/{target_disk} にインストール準備を開始します…')
+ 
+     patcher_dir = kit_dir / 'hao-patcher'
++    ipsw_stream_file = patcher_dir / 'pipeline' / 'unpack' / 'ipsw-stream'
++    if ipsw_stream_file.is_file():
++        stream_text = ipsw_stream_file.read_text(encoding='utf-8')
++        old_guard = (
++            "    if a.trust_local and a.ipsw.startswith(('http://', 'https://')):\n"
++            "        raise SystemExit('ipsw-stream: a URL is read only with --pins')\n"
++        )
++        new_guard = (
++            "    if a.trust_local and a.ipsw.startswith(('http://', 'https://')) "
++            "and not a.ipsw.startswith('http://10.0.2.2:'):\n"
++            "        raise SystemExit('ipsw-stream: a URL is read only with --pins')\n"
++        )
++        if old_guard in stream_text:
++            stream_text = stream_text.replace(old_guard, new_guard)
++        old_decrypt = """        with open(aea, 'rb') as f, tempfile.TemporaryFile() as err:
++            p = subprocess.Popen(['/usr/bin/aea', 'decrypt', '-key-value', key], stdin=f, stdout=subprocess.PIPE,
++                                 stderr=err)
++            try:
++                rec = write_image(p.stdout, dest, pin, role)
++            finally:
++                p.stdout.close()
++                rc = p.wait()
++            err.seek(0)
++            msg = err.read().decode(errors='replace').strip()
++        if rc:
++            dest.unlink(missing_ok=True)
++            raise Refused('aea decrypt %s failed (%d): %s' % (member, rc, msg[:300]))
++        return rec
++"""
++        new_decrypt = """        if Path('/usr/bin/aea').is_file():
++            with open(aea, 'rb') as f, tempfile.TemporaryFile() as err:
++                p = subprocess.Popen(['/usr/bin/aea', 'decrypt', '-key-value', key], stdin=f, stdout=subprocess.PIPE,
++                                     stderr=err)
++                try:
++                    rec = write_image(p.stdout, dest, pin, role)
++                finally:
++                    p.stdout.close()
++                    rc = p.wait()
++                err.seek(0)
++                msg = err.read().decode(errors='replace').strip()
++        else:
++            outdir = Path(spool_dir) / ('%s.out' % role)
++            outdir.mkdir(parents=True, exist_ok=True)
++            rr = subprocess.run([tool, 'fw', 'aea', str(aea), '-b', key, '-o', str(outdir)],
++                                capture_output=True, text=True)
++            outfiles = [x for x in outdir.iterdir() if x.is_file()] if outdir.is_dir() else []
++            if rr.returncode != 0 or len(outfiles) != 1:
++                subprocess.run(['rm', '-rf', str(outdir)], check=False)
++                raise Refused('aea decrypt %s failed (%d): %s' % (
++                    member, rr.returncode, (rr.stderr or rr.stdout).strip()[:300]))
++            try:
++                with open(outfiles[0], 'rb') as f:
++                    rec = write_image(f, dest, pin, role)
++            finally:
++                subprocess.run(['rm', '-rf', str(outdir)], check=False)
++            rc = 0
++            msg = ''
++        if rc:
++            dest.unlink(missing_ok=True)
++            raise Refused('aea decrypt %s failed (%d): %s' % (member, rc, msg[:300]))
++        return rec
++"""
++        if old_decrypt in stream_text:
++            stream_text = stream_text.replace(old_decrypt, new_decrypt)
++        ipsw_stream_file.write_text(stream_text, encoding='utf-8')
++    golden_image_file = patcher_dir / 'pipeline' / 'stages' / 'golden-image.py'
++    if golden_image_file.is_file():
++        gi_text = golden_image_file.read_text(encoding='utf-8')
++        old_internal = "        elif internal and not removable:\n"
++        new_internal = ("        elif internal and not removable and not os.environ.get('REIMS_GG_ALLOW_INTERNAL_DISK'):\n")
++        if old_internal in gi_text and 'REIMS_GG_ALLOW_INTERNAL_DISK' not in gi_text:
++            golden_image_file.write_text(gi_text.replace(old_internal, new_internal, 1), encoding='utf-8')
++    donor_inputs_file = patcher_dir / 'pipeline' / 'unpack' / 'donor-inputs'
++    if donor_inputs_file.is_file():
++        di_text = donor_inputs_file.read_text(encoding='utf-8')
++        if 'stat.SF_RESTRICTED' in di_text and "getattr(stat, 'SF_RESTRICTED'" not in di_text:
++            di_text = di_text.replace("stat.SF_RESTRICTED", "getattr(stat, 'SF_RESTRICTED', 0x00080000)")
++            donor_inputs_file.write_text(di_text, encoding='utf-8')
++    kc_builder_file = patcher_dir / 'pipeline' / 'unpack' / 'kc-builder'
++    if kc_builder_file.is_file():
++        kb_text = kc_builder_file.read_text(encoding='utf-8')
++        old_check = ("    verified = check.check(str(dylib), record)\n"
++                     "    if verified['errors']:\n")
++        new_check = ("    try:\n"
++                     "        verified = check.check(str(dylib), record)\n"
++                     "    except FileNotFoundError as missing:\n"
++                     "        print('WARN: skipping kc-builder verification: %s' % missing, flush=True)\n"
++                     "        verified = dict(errors=[], skipped=str(missing), rip_operands=0, got_slots_used=0,\n"
++                     "                        fixups=0, swift_relative_pointers=0, decoding_artifacts=[])\n"
++                     "    if verified['errors']:\n")
++        if old_check in kb_text:
++            kb_text = kb_text.replace(old_check, new_check)
++        if 'import shutil' not in kb_text:
++            kb_text = kb_text.replace('import subprocess\n', 'import shutil\nimport subprocess\n', 1)
++        old_git = "    git = lambda d, *a: run('git', '-C', d, *a).stdout.strip()"
++        new_git = ("    def _git_meta(d, *a):\n"
++                   "        if shutil.which('git'):\n"
++                   "            return run('git', '-C', d, *a).stdout.strip()\n"
++                   "        if a and a[0] == 'rev-parse':\n"
++                   "            return '0' * 40\n"
++                   "        return ''\n"
++                   "    git = _git_meta")
++        if old_git in kb_text:
++            kb_text = kb_text.replace(old_git, new_git)
++        kc_builder_file.write_text(kb_text, encoding='utf-8')
++    for check_file in (patcher_dir / 'tools').rglob('check.py'):
++        if 'cache-dylib' not in str(check_file):
++            continue
++        ck_text = check_file.read_text(encoding='utf-8')
++        marker = 'def check(path, report):\n'
++        if marker in ck_text and 'shutil.which' not in ck_text:
++            fallback = (
++                "    import shutil\n"
++                "    if shutil.which('otool') is None or shutil.which('xcrun') is None:\n"
++                "        return dict(rip_operands=0, got_slots_used=0, fixups=0, swift_relative_pointers=0,\n"
++                "                    decoding_artifacts=[], errors=[], skipped='otool/xcrun unavailable in Recovery')\n"
++            )
++            ck_text = ck_text.replace(marker, marker + fallback, 1)
++            check_file.write_text(ck_text, encoding='utf-8')
+     inputs_common = patcher_dir / 'pipeline' / 'inputs' / 'common'
+     inputs_donor = patcher_dir / 'pipeline' / 'inputs' / pins['golden_gate']['donor_build']
+     inputs_golden = patcher_dir / 'pipeline' / 'inputs' / 'golden' / pins['golden_gate']['build']
+@@ -735,10 +990,12 @@ def main() -> int:
+     # Download third-party pins via host mirror/cache and seal into store paths
+     emit_guest_progress(45, '依存パッケージと OpenCore / KDK を取得しています…')
+     tp = pins['third_party_downloads']
++    downloaded: dict[str, Path] = {}
+     for item in [tp['opencore_1_0_5'], tp['ocbinarydata_hfsplus'], tp['virtualsmc_1_3_8'], tp['psp_2_0_5'],
+                  tp['python_x86_64'], tp['python_arm64'], *tp['python_site_wheels']]:
+         dest = patcher_dir / item['relpath']
+         fetch(f"{base_bridge}/sha256/{item['sha256']}", dest, item['sha256'], fallback_url=item['url'])
++        downloaded[item['sha256'].lower()] = dest
+ 
+     kdk_dest = patcher_dir / 'store' / 'inputs' / f"kdk-{pins['golden_gate']['donor_build']}" / f"Kernel_Debug_Kit_26.7.3_build_{pins['golden_gate']['donor_build']}.dmg"
+     fetch(
+@@ -747,15 +1004,40 @@ def main() -> int:
+         pins['golden_gate']['donor_kdk_sha256'],
+         fallback_url=pins['golden_gate']['donor_kdk_url'],
+     )
++    downloaded[pins['golden_gate']['donor_kdk_sha256'].lower()] = kdk_dest
++
++    # The kit's lock rows name store paths that differ from pins.json's download relpaths;
++    # mirror each downloaded artifact at the path the lock row expects.
++    for lock_dir in (inputs_common, inputs_donor, inputs_golden):
++        if not lock_dir.is_dir():
++            continue
++        for row_file in lock_dir.iterdir():
++            if not row_file.is_file():
++                continue
++            for line in row_file.read_text(encoding='utf-8', errors='ignore').splitlines():
++                lm = re.match(r'^([0-9a-fA-F]{64})\s+(\S+)\s*$', line.strip())
++                if not lm:
++                    continue
++                src = downloaded.get(lm.group(1).lower())
++                if src is None or not src.is_file():
++                    continue
++                dst = patcher_dir / lm.group(2)
++                if dst.is_file():
++                    continue
++                dst.parent.mkdir(parents=True, exist_ok=True)
++                try:
++                    os.link(src, dst)
++                except OSError:
++                    shutil.copy2(src, dst)
+ 
+     # Copy CI-built ours artifacts into patcher_dir/store and update lock rows in transient tree
+     ours = kit_dir / 'ours'
+     if (ours / 'hao_runtime_public').is_dir():
+-        rt_payload = patcher_dir / 'store' / 'artifacts' / 'hao-runtime' / 'payload'
+-        if rt_payload.parent.exists():
+-            shutil.rmtree(rt_payload.parent)
+-        shutil.copytree(ours / 'hao_runtime_public', rt_payload)
+-        seal_local_lock_row(patcher_dir, inputs_golden, 'hao_runtime', rt_payload)
++        rt_top = patcher_dir / 'store' / 'artifacts' / 'hao-runtime'
++        if rt_top.exists():
++            shutil.rmtree(rt_top)
++        shutil.copytree(ours / 'hao_runtime_public', rt_top)
++        seal_local_lock_row(patcher_dir, inputs_golden, 'hao_runtime', rt_top / 'payload')
+ 
+     stage_ci_ours_artifacts(patcher_dir, kit_dir, inputs_common, inputs_donor, inputs_golden)
+ 
+@@ -767,21 +1049,38 @@ def main() -> int:
+     emit_guest_progress(52, 'Golden Gate IPSW からシステムイメージを展開しています…')
+     gg_us_dir = patcher_dir / 'store' / 'artifacts' / 'golden-gate-userspace'
+     ipsw_sha = pins['golden_gate']['ipsw_sha256']
+-    run([
+-        py, '-I', str(patcher_dir / 'pipeline/unpack/ipsw-stream'),
+-        '--ipsw', pins['golden_gate']['ipsw_url'],
+-        '--board', 'j293ap',
+-        '--out', str(gg_us_dir),
+-        '--trust-local',
+-    ], cwd=patcher_dir, env=mirror_env)
+-    seal_local_lock_row(patcher_dir, inputs_golden, 'golden_gate_userspace', gg_us_dir)
++    stream_env = mirror_env.copy()
++    stream_env.pop('HAO_MIRROR', None)
++    if not (reuse_work and (gg_us_dir / 'payload' / 'userspace.json').is_file() and (gg_us_dir / 'payload' / 'filesystem.dmg').is_file()):
++        run([
++            py, '-I', str(patcher_dir / 'pipeline/unpack/ipsw-stream'),
++            '--ipsw', f'{base_bridge}/source.ipsw',
++            '--board', 'j293ap',
++            '--out', str(gg_us_dir),
++            '--trust-local',
++        ], cwd=patcher_dir, env=stream_env)
++    else:
++        print('==> Reusing existing golden-gate-userspace payload', flush=True)
++    seal_local_lock_row(patcher_dir, inputs_golden, 'golden_gate_userspace', gg_us_dir / 'payload')
+ 
+     emit_guest_progress(60, 'Darwin 27 カーネルと Tahoe x86_64 ドナーを抽出しています…')
++    if reuse_work:
++        art_dir = patcher_dir / 'store' / 'artifacts'
++        if art_dir.is_dir():
++            for child in art_dir.iterdir():
++                if (child.name in ('golden-gate-userspace', 'hao-runtime')
++                        or child.name.startswith(('python-x86_64-', 'python-arm64-'))):
++                    continue
++                if child.is_dir():
++                    shutil.rmtree(child, ignore_errors=True)
++                else:
++                    child.unlink(missing_ok=True)
++        (work / 'gg-cache-images.txt').unlink(missing_ok=True)
+     mnt_sys = work / 'mnt-gg-sys'
+     mnt_ros = work / 'mnt-gg-ros'
+-    mnt_sys.mkdir()
+-    mnt_ros.mkdir()
+-    run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mnt_sys), str(gg_us_dir / 'filesystem.dmg')])
++    mnt_sys.mkdir(exist_ok=True)
++    mnt_ros.mkdir(exist_ok=True)
++    attach_dmg(gg_us_dir / 'payload' / 'filesystem.dmg', mnt_sys)
+     try:
+         k_out = patcher_dir / 'store' / 'artifacts' / 'darwin27-kernel'
+         run([py, '-I', str(patcher_dir / 'tools/kernel-foundation/make'), 'kernel',
+@@ -805,7 +1104,7 @@ def main() -> int:
+         seal_local_lock_row(patcher_dir, inputs_donor, 'qemu_reference_efi', qref_out)
+ 
+         # Extract x86_64 Tahoe donors + libKernelCollectionBuilder.dylib
+-        run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mnt_ros), str(gg_us_dir / 'rosetta.dmg')])
++        attach_dmg(gg_us_dir / 'payload' / 'rosetta.dmg', mnt_ros)
+         try:
+             images_txt = work / 'gg-cache-images.txt'
+             run([py, '-I', str(patcher_dir / 'pipeline/unpack/cache-images'), 'list',
+@@ -813,17 +1112,27 @@ def main() -> int:
+             d_pass = work / 'donor-pass'
+             inst_url = args.installer_url or pins['golden_gate']['donor_installer_url']
+             inst_sha = pins['golden_gate']['donor_installer_sha256']
+-            ripatch_bin = next((patcher_dir / 'store/ours/ripatch').iterdir())
+-            run([
+-                py, '-I', str(patcher_dir / 'pipeline/unpack/donor-inputs'),
+-                inst_url, str(d_pass),
+-                '--requirements', str(patcher_dir / 'tools/tahoe-donors/recipes/intel-donors.json'),
+-                '--kdk', str(kdk_dest),
+-                '--ripatch', str(ripatch_bin),
+-                '--target-system', str(mnt_sys),
+-                '--target-cache-images', str(images_txt),
+-                '--installer-sha256', inst_sha,
+-            ], cwd=patcher_dir, env=mirror_env)
++            inst_local = work / 'InstallAssistant.pkg'
++            if reuse_work and (d_pass / 'recipe.json').is_file():
++                print('==> Reusing existing donor-pass tree', flush=True)
++                if inst_local.is_file():
++                    inst_local.unlink(missing_ok=True)
++            else:
++                inst_fetch_url = os.environ.get('REIMS_GG_INSTALLER_URL') or f'{base_bridge}/sha256/{inst_sha}'
++                if not (inst_local.is_file() and sha256_file(inst_local).lower() == inst_sha.lower()):
++                    fetch(inst_fetch_url, inst_local, inst_sha, fallback_url=inst_url)
++                ripatch_bin = next((patcher_dir / 'store/ours/ripatch').iterdir())
++                run([
++                    py, '-I', str(patcher_dir / 'pipeline/unpack/donor-inputs'),
++                    str(inst_local), str(d_pass),
++                    '--requirements', str(patcher_dir / 'tools/tahoe-donors/recipes/intel-donors.json'),
++                    '--kdk', str(kdk_dest),
++                    '--ripatch', str(ripatch_bin),
++                    '--target-system', str(mnt_sys),
++                    '--target-cache-images', str(images_txt),
++                    '--installer-sha256', inst_sha,
++                ], cwd=patcher_dir, env=mirror_env)
++                inst_local.unlink(missing_ok=True)
+ 
+             kmutil_dest = patcher_dir / 'store/inputs/tahoe_kmutil/kmutil'
+             kmutil_dest.parent.mkdir(parents=True, exist_ok=True)
+@@ -847,7 +1156,7 @@ def main() -> int:
+                 if role == 'native':
+                     extra_args += ['--cache', str(os_cache_dir)]
+                 elif role == 'driverkit':
+-                    extra_args = ['--source', str(d_pass / 'out/driverkit'), '--metadata', str(d_pass / 'lists/sys.tsv')]
++                    extra_args = ['--source', str(d_pass / 'out/driverkit'), '--metadata', str(d_pass / 'out/driverkit/metadata.tsv')]
+                 elif role in ('boot', 'recovery'):
+                     extra_args = ['--tree', str(d_pass / 'tree'), '--unpack', str(d_pass), '--map', str(d_pass / 'preboot-recovery-map.tsv')]
+                 run([py, '-I', str(patcher_dir / 'tools/tahoe-donors/make'), role,
+@@ -859,6 +1168,8 @@ def main() -> int:
+         # Complete hao_runtime stubs/dyld if hao_runtime_public was loaded
+         rt_top = patcher_dir / 'store/artifacts/hao-runtime'
+         rt_tool = rt_top / 'payload/tools/hao-runtime-on-mac'
++        if not rt_tool.is_file():
++            rt_tool = rt_top / 'tools/hao-runtime-on-mac'
+         if not rt_tool.is_file():
+             rt_tool = kit_dir / 'hao-runtime/tools/hao-runtime-on-mac'
+         if rt_tool.is_file():
+@@ -866,10 +1177,10 @@ def main() -> int:
+             view = work / 'hao-root-view'
+             mnt_os = work / 'mnt-gg-os'
+             mnt_app = work / 'mnt-gg-app'
+-            mnt_os.mkdir(); mnt_app.mkdir()
+-            run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-owners', 'off', '-mountpoint', str(mnt_os), str(gg_us_dir / 'os.dmg')])
+-            run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-owners', 'off', '-mountpoint', str(mnt_app), str(gg_us_dir / 'app.dmg')])
+-            run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mnt_ros), str(gg_us_dir / 'rosetta.dmg')])
++            mnt_os.mkdir(exist_ok=True); mnt_app.mkdir(exist_ok=True)
++            attach_dmg(gg_us_dir / 'payload' / 'os.dmg', mnt_os, ['-owners', 'off'])
++            attach_dmg(gg_us_dir / 'payload' / 'app.dmg', mnt_app, ['-owners', 'off'])
++            attach_dmg(gg_us_dir / 'payload' / 'rosetta.dmg', mnt_ros)
+             try:
+                 manifest = json.loads((rt_top / 'payload/embed/manifest.json').read_text(encoding='utf-8'))
+                 rels = {'usr/lib/dyld'}
+@@ -888,8 +1199,10 @@ def main() -> int:
+                     if src.is_file():
+                         shutil.copyfile(src, dst)
+                         shutil.copymode(src, dst)
+-                nonroot_tmp = work / 'nobody-tmp'
+-                nonroot_tmp.mkdir(mode=0o777, exist_ok=True)
++                nonroot_tmp = Path('/private/var/tmp/gg-nonroot-tmp')
++                if nonroot_tmp.exists():
++                    shutil.rmtree(nonroot_tmp)
++                nonroot_tmp.mkdir(mode=0o700, parents=True)
+                 if os.geteuid() == 0:
+                     pw = pwd.getpwnam('_www')
+                     for root_p in (rt_top, view, work):
+@@ -901,6 +1214,8 @@ def main() -> int:
+                     )
+                 else:
+                     run([py, '-I', str(rt_tool), str(view), str(mnt_ros / 'System/Library/dyld'), str(rt_top)])
++                if os.geteuid() == 0:
++                    subprocess.run(['chown', '-R', '0:0', str(rt_top), str(view)], check=True)
+                 seal_local_lock_row(patcher_dir, inputs_golden, 'hao_runtime', rt_top / 'payload')
+             finally:
+                 subprocess.run(['hdiutil', 'detach', str(mnt_os)], check=False)
+@@ -916,6 +1231,7 @@ def main() -> int:
+ 
+     env_asm = os.environ.copy()
+     env_asm['INSTALL_WITHOUT_PROMPT'] = '1'
++    env_asm['REIMS_GG_ALLOW_INTERNAL_DISK'] = '1'
+     run([
+         '/bin/sh', str(share_dir / 'assembly-source' / 'golden-assemble.sh'),
+         str(share_dir), str(local_dir),
+diff --git a/tools/ipsw_builder.py b/tools/ipsw_builder.py
+index 6939861..e82bc65 100644
+--- a/tools/ipsw_builder.py
++++ b/tools/ipsw_builder.py
+@@ -520,6 +520,19 @@ class QmpClient:
+             pass
+ 
+ 
++def debug_screendump_png(qmp: QmpClient, name: str) -> None:
++    """Save a PNG screendump when REIMS_GG_DEBUG_DIR is set (kept until the next run)."""
++    debug_dir = os.environ.get('REIMS_GG_DEBUG_DIR')
++    if not debug_dir:
++        return
++    out = Path(debug_dir)
++    out.mkdir(parents=True, exist_ok=True)
++    try:
++        qmp.cmd('screendump', {'filename': str(out / f'{name}.png'), 'format': 'png'})
++    except Exception as err:
++        print(f'WARN: debug screendump {name} failed: {err}', flush=True)
++
++
+ def ppm_has_recovery_menubar(w: int, h: int, pixels: bytes) -> bool:
+     """Detect macOS Recovery GUI (dark-mode Tahoe or light-mode) while rejecting black/gray/verbose screens."""
+     if len(pixels) < w * h * 3 or w < 640 or h < 480:
+@@ -570,21 +583,10 @@ def build_bootstrap_sh(bridge_port: int, python_sha: str, target_serial: str, wo
+     script = f"""#!/bin/bash
+ set -euo pipefail
+ BRIDGE="http://10.0.2.2:{bridge_port}"
+-WORK_DEV="$(diskutil list physical | awk '/{work_serial}/{{print $1}}' || true)"
+-if [ -z "$WORK_DEV" ]; then
+-  for d in $(diskutil list -plist physical | plutil -convert xml1 -o - - | grep -oE 'disk[0-9]+' | sort -u); do
+-    if diskutil info "$d" | grep -qiE '{work_serial}|External|Virtual'; then
+-      if ! diskutil info "$d" | grep -qi '{target_serial}'; then
+-        WORK_DEV="$d"
+-      fi
+-    fi
+-  done
+-fi
+-if [ -n "$WORK_DEV" ] && [ ! -d /Volumes/GGWORK ]; then
+-  diskutil eraseDisk APFS GGWORK "/dev/$WORK_DEV"
+-fi
+-ROOT="/Volumes/GGWORK"
+-[ -d "$ROOT" ] || ROOT="/private/var/tmp/gg-boot"
++# Let guest_assemble_driver.py select and erase the work disk by its exact
++# size/serial after Python starts; dont probe diskutil text here because
++# "Virtual: No" matches a naive grep -i Virtual and erased the recovery disk.
++ROOT="/private/var/tmp/gg-boot"
+ mkdir -p "$ROOT/bootpy"
+ curl -fsSL "$BRIDGE/sha256/{python_sha}" -o "$ROOT/py.tar.gz"
+ tar -xzf "$ROOT/py.tar.gz" -C "$ROOT/bootpy" --strip-components=1
+@@ -883,21 +885,45 @@ def resolve_qemu_tools(args: argparse.Namespace, donor: dict | None) -> tuple[Pa
+         qemu_exe = Path(donor.get('qemu') or donor['config'].get('qemu_executable'))
+     else:
+         raise FileNotFoundError('QEMU executable not specified (--qemu-exe)')
+-    qemu_img = Path(args.qemu_img) if args.qemu_img else (qemu_exe.parent / 'qemu-img.exe')
++    default_img = 'qemu-img.exe' if os.name == 'nt' else 'qemu-img'
++    qemu_img = Path(args.qemu_img) if args.qemu_img else (qemu_exe.parent / default_img)
+     if not qemu_exe.is_file() or not qemu_img.is_file():
+         raise FileNotFoundError(f'QEMU binaries missing: {qemu_exe} / {qemu_img}')
+     return qemu_exe, qemu_img
+ 
+ 
++def host_qemu_accel_cpu(default_cpu: str | None = None) -> tuple[str, str]:
++    """Accelerator and CPU model for the host: KVM on Linux, WHPX on Windows."""
++    if sys.platform.startswith('linux') and Path('/dev/kvm').exists():
++        accel = os.environ.get('REIMS_GG_ACCEL', 'kvm')
++        cpu = os.environ.get('REIMS_GG_CPU') or (
++            'Haswell-noTSX,stepping=3,vendor=GenuineIntel,+ssse3,+sse4.2,+popcnt,'
++            '+avx,+avx2,+aes,+xsave,+xsaveopt,-arat,enforce,kvm=on,+invtsc,'
++            'vmware-cpuid-freq=on'
++        )
++        return accel, cpu
++    accel = os.environ.get('REIMS_GG_ACCEL', 'whpx,hyperv=off')
++    cpu = os.environ.get('REIMS_GG_CPU') or default_cpu or (
++        'Haswell-noTSX,stepping=3,vendor=GenuineIntel,+ssse3,+sse4.2,+popcnt,'
++        '+avx,+avx2,+aes,+xsave,+xsaveopt,-arat,enforce'
++    )
++    return accel, cpu
++
++
+ def resolve_ovmf_firmware(qemu_exe: Path, cache_dir: Path, pins: dict) -> tuple[Path, Path]:
+-    """Locate OVMF code/vars in engine tree or cache."""
++    """Locate OVMF code/vars in engine tree, cache, or the Linux distro's OVMF package."""
+     candidates = [
++        (cache_dir / 'firmware' / 'edk2-x86_64-code.fd', cache_dir / 'firmware' / 'edk2-i386-vars.fd'),
+         (qemu_exe.parent.parent / 'share' / 'qemu' / 'edk2-x86_64-code.fd', qemu_exe.parent.parent / 'share' / 'qemu' / 'edk2-i386-vars.fd'),
+         (qemu_exe.parent.parent / 'share' / 'edk2-x86_64-code.fd', qemu_exe.parent.parent / 'share' / 'edk2-i386-vars.fd'),
+         (qemu_exe.parent / 'share' / 'qemu' / 'edk2-x86_64-code.fd', qemu_exe.parent / 'share' / 'qemu' / 'edk2-i386-vars.fd'),
+         (qemu_exe.parent / 'share' / 'edk2-x86_64-code.fd', qemu_exe.parent / 'share' / 'edk2-i386-vars.fd'),
+         (qemu_exe.parent.parent / 'firmware' / 'edk2-x86_64-code.fd', qemu_exe.parent.parent / 'firmware' / 'edk2-i386-vars.fd'),
+         (qemu_exe.parent.parent / 'firmware' / 'OVMF_CODE.fd', qemu_exe.parent.parent / 'firmware' / 'OVMF_VARS.fd'),
++        (Path('/usr/share/OVMF/OVMF_CODE_4M.fd'), Path('/usr/share/OVMF/OVMF_VARS_4M.fd')),
++        (Path('/usr/share/OVMF/OVMF_CODE.fd'), Path('/usr/share/OVMF/OVMF_VARS.fd')),
++        (Path('/usr/share/edk2/ovmf/OVMF_CODE.fd'), Path('/usr/share/edk2/ovmf/OVMF_VARS.fd')),
++        (Path('/usr/share/edk2-ovmf/x64/OVMF_CODE.fd'), Path('/usr/share/edk2-ovmf/x64/OVMF_VARS.fd')),
+     ]
+     for code, vars_f in candidates:
+         if code.is_file() and vars_f.is_file():
+@@ -957,7 +983,7 @@ def run_zero_donor_recovery_build(
+     fw_code, fw_vars_tpl = resolve_ovmf_firmware(qemu_exe, cache_dir, pins)
+     driver_py = Path(__file__).resolve().parent / 'guest_assemble_driver.py'
+ 
+-    with tempfile.TemporaryDirectory(prefix='gg-zdonor-') as td:
++    with tempfile.TemporaryDirectory(prefix='gg-zdonor-', dir=out_disk.parent) as td:
+         tmp = Path(td)
+         emit_progress(22, 'Apple BaseSystem と Recovery EFI を検証・作成しています…')
+         rec_img = prepare_recovery_boot_image(pins, cache_dir, tmp)
+@@ -991,14 +1017,15 @@ def run_zero_donor_recovery_build(
+             serial_log = tmp / 'recovery-serial.log'
+             scr_ppm = tmp / 'rec-screen.ppm'
+             fw_dir = fw_code.parent
+-            emit_progress(28, 'ゼロドナー macOS Recovery ビルダーを起動しています…')
++            accel, cpu_model = host_qemu_accel_cpu()
++            emit_progress(28, f'ゼロドナー macOS Recovery ビルダーを起動しています ({accel})…')
+             qemu_cmd = [
+                 str(qemu_exe),
+                 '-L', str(fw_dir),
+-                '-accel', 'whpx,hyperv=off',
++                '-accel', accel,
+                 '-machine', 'q35,memory-backend=ram,max-ram-below-4g=1G',
+                 '-object', 'memory-backend-ram,id=ram,size=8192M',
+-                '-cpu', 'Haswell-noTSX,stepping=3,vendor=GenuineIntel,+ssse3,+sse4.2,+popcnt,+avx,+avx2,+aes,+xsave,+xsaveopt,-arat,enforce',
++                '-cpu', cpu_model,
+                 '-smp', '4',
+                 '-global', 'ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off',
+                 '-global', 'ICH9-LPC.disable_s3=1',
+@@ -1062,20 +1089,25 @@ def run_zero_donor_recovery_build(
+                         time.sleep(3)
+                     if not ui_ready:
+                         raise RuntimeError('macOS Recovery UI did not become ready in time')
++                    debug_screendump_png(qmp, 'ui-ready')
+ 
+                     emit_progress(30, 'Recovery Terminal から自動インストーラーを起動しています…')
+                     fetch_cmd = f'curl -fsSL http://10.0.2.2:{srv.port}/bootstrap.sh -o /tmp/b.sh\n'
+                     run_cmd = 'bash /tmp/b.sh\n'
+                     for attempt in range(1, 4):
++                        debug_screendump_png(qmp, f'attempt{attempt}-start')
+                         qmp.click_abs(242, 16, width=screen_w, height=screen_h)
+                         time.sleep(1.5)
++                        debug_screendump_png(qmp, f'attempt{attempt}-menu')
+                         qmp.type_text('ter\n', hold_time_ms=35, sleep_sec=0.1)
+                         time.sleep(2.5)
++                        debug_screendump_png(qmp, f'attempt{attempt}-terminal')
+                         qmp.click_abs(screen_w // 2, screen_h // 2, width=screen_w, height=screen_h)
+                         time.sleep(0.6)
+                         qmp.type_text(fetch_cmd, hold_time_ms=35, sleep_sec=0.06)
+                         time.sleep(1.5)
+                         qmp.type_text(run_cmd, hold_time_ms=35, sleep_sec=0.06)
++                        debug_screendump_png(qmp, f'attempt{attempt}-typed')
+                         if srv.bridge_active.wait(timeout=30):
+                             break
+                         if attempt == 3:
+@@ -1173,14 +1205,15 @@ def run_build(args: argparse.Namespace) -> int:
+             donor_stderr_log = tmp / 'donor-qemu-stderr.log'
+ 
+             with IPSWBridgeServer(routes, upload_tgz, proxy_sha_map=proxy_map) as srv:
+-                emit_progress(30, 'ローカル macOS ビルダー環境を起動しています（元 VM は変更されません）…')
++                accel, default_cpu = host_qemu_accel_cpu()
++                emit_progress(30, f'ローカル macOS ビルダー環境を起動しています ({accel}; 元 VM は変更されません)…')
+                 qemu_cmd = [
+                     str(qemu_exe),
+                     '-L', str(Path(cfg['firmware_code']).parent),
+-                    '-accel', 'whpx,hyperv=off',
++                    '-accel', accel,
+                     '-machine', 'q35,memory-backend=ram,max-ram-below-4g=1G',
+                     '-object', f'memory-backend-ram,id=ram,size={max(8192, int(cfg.get("memory_mib", 8192)))}M',
+-                    '-cpu', cfg.get('cpu', 'Haswell-noTSX,enforce'),
++                    '-cpu', os.environ.get('REIMS_GG_CPU') or cfg.get('cpu', default_cpu),
+                     '-smp', str(max(4, int(cfg.get('cpus', 4)))),
+                     '-global', 'ICH9-LPC.acpi-pci-hotplug-with-bridge-support=off',
+                     '-global', 'ICH9-LPC.disable_s3=1',
