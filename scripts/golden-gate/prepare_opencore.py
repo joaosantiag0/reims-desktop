@@ -72,6 +72,18 @@ def ensure_helpers(helpers_dir: Path) -> Path:
 
 A2X_HOOK_KEXT = "a2x_exec_hook.kext"
 A2X_BOOT_ARGS = ("a2xbootarm=1", "a2x_conlive=1", "amfi=0x80")
+AUTO_BOOT_TIMEOUT = 5
+
+
+def apply_auto_boot(config: dict) -> None:
+    """Skip the built-in text picker and auto-boot the default entry.
+
+    The upstream base.py sets Timeout=0, and Sample.plist enables ShowPicker, so
+    OpenCore waits forever on its text menu instead of starting macOS.
+    """
+    boot = config.setdefault("Misc", {}).setdefault("Boot", {})
+    boot["ShowPicker"] = False
+    boot["Timeout"] = AUTO_BOOT_TIMEOUT
 
 
 def apply_a2x_hook(config: dict) -> None:
@@ -230,6 +242,7 @@ def main() -> int:
     # OpenCore 1.0.8 expects HideVerbose on every UEFI driver entry; the upstream
     # golden-gate-profile.py adds the APFS entry without it.
     cfg = plistlib.loads(plist.read_bytes())
+    apply_auto_boot(cfg)
     if args.a2x_hook_kext:
         apply_a2x_hook(cfg)
     for driver in cfg.get("UEFI", {}).get("Drivers", []):

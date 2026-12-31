@@ -108,6 +108,7 @@ class TestGoldenGateLinuxHelpers(unittest.TestCase):
         self.assertIn("0xEF", prepare_text)
         self.assertIn('f.write(b"\\xef")', prepare_text)
         self.assertIn("def apply_a2x_hook", prepare_text)
+        self.assertIn("def apply_auto_boot", prepare_text)
         res = subprocess.run(
             [sys.executable, "-m", "py_compile", str(HELPERS / "qmp_client.py")],
             capture_output=True,
@@ -182,6 +183,15 @@ class TestGoldenGateLinuxHelpers(unittest.TestCase):
         self.assertEqual(len(added), 1)
         self.assertEqual(added[0]["MinKernel"], "27.0.0")
         self.assertIn("a2xbootarm=1", empty["NVRAM"]["Add"]["7C436110-AB2A-4BBB-A880-FE41995C9F82"]["boot-args"])
+
+    def test_prepare_opencore_disables_text_picker_and_auto_boots(self):
+        module = _load_module("prepare_opencore_boot_tested", HELPERS / "prepare_opencore.py")
+        cfg = {"Misc": {"Boot": {"ShowPicker": True, "Timeout": 0, "PickerMode": "Builtin"}}}
+        module.apply_auto_boot(cfg)
+        self.assertIs(cfg["Misc"]["Boot"]["ShowPicker"], False)
+        self.assertEqual(cfg["Misc"]["Boot"]["Timeout"], module.AUTO_BOOT_TIMEOUT)
+        self.assertGreater(module.AUTO_BOOT_TIMEOUT, 0)
+        self.assertEqual(cfg["Misc"]["Boot"]["PickerMode"], "Builtin")
 
     def test_liberator_versions_and_pin(self):
         self.assertEqual(liberator_system.LIBERATOR_TAG, "v3.0.0-beta.12")
