@@ -56,6 +56,34 @@ MACOS_RELEASE_MAP: Dict[str, str] = {
     "13": "13",
 }
 
+GOLDEN_GATE_RELEASES = {"golden-gate", "goldengate", "golden_gate", "27", "26b131"}
+
+
+def is_golden_gate_release(release: Any) -> bool:
+    value = str(release or "").strip().lower().replace(" ", "-")
+    return value in GOLDEN_GATE_RELEASES or "golden gate" in value
+
+
+def build_golden_gate_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
+    """Map a Golden Gate NewVmRequest onto `reims-golden-gate build` flags."""
+    cmd = [binary_path, "build", "--ipsw", str(req.ipsw or ""), "--name", str(req.name)]
+    cmd += ["--cpus", str(int(req.cpus))]
+    memory_mib = int(req.memory_mib)
+    if memory_mib % 1024 == 0:
+        cmd += ["--memory", f"{memory_mib // 1024}G"]
+    else:
+        cmd += ["--memory", f"{memory_mib}M"]
+    gpu_name = req.gpu.name.strip() if req.gpu and req.gpu.name else "auto"
+    cmd += ["--gpu", gpu_name or "auto"]
+    if req.ssh_port and int(req.ssh_port) > 0:
+        cmd += ["--ssh-port", str(int(req.ssh_port))]
+    if req.resolution:
+        cmd += ["--resolution", str(req.resolution).strip()]
+    cmd += ["--borderless", "true"]
+    out_dir = Path.home() / ".local/share/reims-ctl/golden-gate" / str(req.name)
+    cmd += ["--out-dir", str(out_dir)]
+    return cmd
+
 
 # VM-mode helper (reims-desktop-suspend): pauses/kills the LXQt desktop while a
 # VM runs and restores it afterwards, freeing CPU/RAM for the guest. Best-effort
@@ -234,6 +262,17 @@ def _parse_mib(value: str) -> Optional[int]:
     return int(number)
 
 
+def format_disk_size(value: Any) -> str:
+    """Format a disk size in GB compactly ("100" or "100.5")."""
+    try:
+        disk_gb = float(value)
+    except (TypeError, ValueError):
+        return "100"
+    if abs(disk_gb - round(disk_gb)) < 0.005:
+        return str(int(round(disk_gb)))
+    return f"{disk_gb:g}"
+
+
 def parse_upstream_doctor(output: str) -> Tuple[Dict[str, bool], Dict[str, str]]:
     """Parse upstream `doctor` lines: "ok  <what>: <detail>" / "FAIL <what>: <detail>".
 
@@ -329,6 +368,70 @@ def parse_desktop_gpus(output: str) -> List[GpuDevice]:
             )
         )
     return gpus
+
+
+_USB_LINE_RE = re.compile(
+    r"^\s*\d+\.\s+(?:\[(?P<mark>[^\]]*)\]\s+)?"
+    r"(?P<name>.+?)\s+\[(?P<vendor>[0-9a-fA-F]{4}):(?P<product>[0-9a-fA-F]{4})\]"
+    r"(?:\s+(?P<rest>.*))?$"
+)
+_ATTACHED_MARKERS = frozenset({"x", "✓", "*", "+"})
+_USB_PORT_RE = re.compile(r"^\d+-\d+(?:\.\d+)*$")
+
+
+def parse_usb_devices(output: str) -> List[Dict[str, Any]]:
+    """Parse upstream `reims-ctl usb [VM]` lines.
+
+    Examples:
+      " 1. SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it"
+      " 1. [ ] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it"
+      " 1. [x] SanDisk Cruzer Blade  [0781:5567]  storage, you can't open it"
+    """
+    devices: List[Dict[str, Any]] = []
+    for raw in output.splitlines():
+        m = _USB_LINE_RE.match(raw)
+        if not m:
+            continue
+        mark = (m.group("mark") or "").strip()
+        rest = (m.group("rest") or "").strip()
+        port = ""
+        if rest:
+            first = rest.split(None, 1)[0]
+            if _USB_PORT_RE.match(first):
+                port = first
+        devices.append(
+            {
+                "id": f"{m.group('vendor').lower()}:{m.group('product').lower()}",
+                "name": m.group("name").strip(),
+                "port": port,
+                "attached": bool(mark) and mark.lower() in _ATTACHED_MARKERS,
+            }
+        )
+    return devices
+
+
+_DISK_LINE_RE = re.compile(
+    r"^\s*\d+\.\s+(?:\[(?P<mark>[^\]]*)\]\s+)?"
+    r"(?P<name>.+?)\s+(?P<path>/dev/\S+)(?:\s+\(.*\))?\s*$"
+)
+
+
+def parse_host_disks(output: str) -> List[Dict[str, Any]]:
+    """Parse upstream `reims-ctl disks [VM]` lines."""
+    disks: List[Dict[str, Any]] = []
+    for raw in output.splitlines():
+        m = _DISK_LINE_RE.match(raw)
+        if not m:
+            continue
+        mark = (m.group("mark") or "").strip()
+        disks.append(
+            {
+                "path": m.group("path").strip(),
+                "name": m.group("name").strip(),
+                "attached": bool(mark) and mark.lower() in _ATTACHED_MARKERS,
+            }
+        )
+    return disks
 
 
 def parse_upstream_show(text: str) -> Dict[str, str]:
@@ -430,6 +533,9 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
     else:
         cmd += ["--memory", f"{memory_mib}M"]
 
+    if req.prev_lang and str(req.prev_lang).strip():
+        cmd += ["--prev-lang", str(req.prev_lang).strip()]
+
     if req.ipsw:
         cmd += ["--ipsw", str(req.ipsw)]
     else:
@@ -438,7 +544,7 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
             if req.disk_mode in ("copy", "in-place"):
                 cmd += ["--disk-mode", req.disk_mode]
         else:
-            cmd += ["--disk-size", f"{int(req.disk_size_gb)}G"]
+            cmd += ["--disk-size", f"{format_disk_size(req.disk_size_gb)}G"]
 
         if req.opencore_path:
             cmd += ["--opencore", str(req.opencore_path)]
@@ -458,6 +564,8 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
         cmd += ["--displays", str(int(req.displays))]
     if req.resolution:
         cmd += ["--resolution", str(req.resolution).strip()]
+    if req.refresh_rate and str(req.refresh_rate).strip():
+        cmd += ["--refresh-rate", str(req.refresh_rate).strip()]
     # Sempre tela cheia: a opção de janela foi removida.
     cmd += ["--borderless", "true"]
     if req.audio_enabled is not None:
@@ -468,6 +576,10 @@ def build_upstream_create_cmd(binary_path: str, req: NewVmRequest) -> List[str]:
         cmd += ["--ssh-port", str(int(req.ssh_port))]
     if req.mac_address:
         cmd += ["--mac", str(req.mac_address).strip()]
+    for forward in req.forwards or []:
+        value = str(forward).strip()
+        if value:
+            cmd += ["--forward", value]
     if req.logs_enabled is not None:
         cmd += ["--logs", "true" if req.logs_enabled else "false"]
     if req.gpu and req.gpu.name and req.gpu.name.lower() != "auto":
@@ -492,9 +604,19 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
         cmd += ["--resolution", settings.resolution.strip()]
     # Sempre tela cheia (opção de janela removida).
     cmd += ["--borderless", "true"]
-    # `capture` exists only in some builds; sending it to a CLI that lacks it
+    # Options that exist only in newer builds: sending one to an older CLI
     # makes every settings save fail before any option is applied.
     set_help = _set_help_text(binary_path)
+    if settings.refresh_rate and settings.refresh_rate.strip():
+        if not set_help or re.search(r"(?m)^\s*--refresh-rate\b", set_help):
+            cmd += ["--refresh-rate", settings.refresh_rate.strip()]
+    if not set_help or re.search(r"(?m)^\s*--forward\b", set_help):
+        forwards = [str(f).strip() for f in (settings.forwards or []) if str(f).strip()]
+        if forwards:
+            for forward in forwards:
+                cmd += ["--forward", forward]
+        else:
+            cmd += ["--forward", "none"]
     if not set_help or re.search(r"(?m)^\s*--capture\b", set_help):
         cmd += ["--capture", "true" if settings.capture else "false"]
     cmd += ["--audio", "true" if settings.audio_enabled else "false"]
@@ -510,10 +632,22 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
     if settings.log_level.strip():
         cmd += ["--log-level", settings.log_level.strip()]
     cmd += ["--stop-timeout", str(max(0, int(settings.stop_timeout_secs)))]
-    if settings.extra_args is not None:
+    user_extra = (settings.extra_args or "").strip()
+    extra_tokens: List[str] = []
+    if user_extra:
         # Validate quoting locally before passing to CLI.
-        shlex.split(settings.extra_args)
-        cmd += ["--extra-args", settings.extra_args.strip()]
+        extra_tokens = shlex.split(user_extra)
+    shared_folder = str(getattr(settings, "shared_folder", "") or "").strip()
+    if shared_folder:
+        # Drop a previous generated copy if one came through extra_args.
+        _, extra_tokens = extract_shared_folder_args(extra_tokens)
+        extra_tokens.extend(build_shared_folder_extra_args(shared_folder))
+    if extra_tokens:
+        cmd += ["--extra-args", " ".join(shlex.quote(tok) for tok in extra_tokens)]
+    elif settings.extra_args is not None:
+        # Explicit empty value clears previously saved extra args (and shared
+        # folder args) in the VM config.
+        cmd += ["--extra-args", ""]
     for key, val in settings.extra_env.items():
         k = key.strip()
         if k:
@@ -521,20 +655,133 @@ def build_upstream_set_cmd(binary_path: str, name: str, settings: VmSettings) ->
     return cmd
 
 
+def _format_refresh_rate(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return ""
+    if isinstance(value, (int, float)):
+        if float(value).is_integer():
+            return str(int(value))
+        return format(float(value), "g")
+    return str(value).strip()
+
+
+def _format_forward(raw: Any) -> Optional[str]:
+    """Turn a `[[network.forwards]]` table or string into `--forward` spelling."""
+    if isinstance(raw, str):
+        value = raw.strip()
+        return value or None
+    if not isinstance(raw, dict):
+        return None
+    protocol = str(raw.get("protocol", "tcp") or "tcp").strip().lower()
+    if protocol not in ("tcp", "udp"):
+        protocol = "tcp"
+    bind_raw = str(raw.get("bind", "loopback") or "loopback").strip().lower()
+    if bind_raw in ("all", "0.0.0.0", "any"):
+        bind = "0.0.0.0"
+    elif bind_raw in ("loopback", "127.0.0.1", "localhost"):
+        bind = "127.0.0.1"
+    else:
+        bind = str(raw.get("bind"))
+    host_port = raw.get("host_port")
+    guest_port = raw.get("guest_port")
+    if host_port is None or guest_port is None:
+        return None
+    guest_addr = raw.get("guest_addr")
+    if guest_addr is not None and str(guest_addr).strip():
+        guest = f"{str(guest_addr).strip()}:{guest_port}"
+    else:
+        guest = f":{guest_port}"
+    return f"{protocol}:{bind}:{host_port}-{guest}"
+
+
+SHARED_FOLDER_DRIVE_ID = "reims-shared-folder"
+
+
+def build_shared_folder_extra_args(folder: str) -> List[str]:
+    """Return QEMU args exposing a host folder as a USB FAT drive (vvfat).
+
+    macOS has no virtio-9p/virtiofs driver under QEMU, so a vvfat block drive
+    behind usb-storage is used instead: macOS mounts it natively (read/write)
+    as an external USB volume without installing any guest driver.
+    """
+    folder = str(folder or "").strip()
+    if not folder:
+        return []
+    drive = (
+        f"file=fat:rw:{folder},format=raw,if=none,id={SHARED_FOLDER_DRIVE_ID}"
+    )
+    device = f"usb-storage,drive={SHARED_FOLDER_DRIVE_ID},bus=xhci.0"
+    return ["-drive", drive, "-device", device]
+
+
+def extract_shared_folder_args(tokens: List[str]) -> Tuple[str, List[str]]:
+    """Split generated shared-folder QEMU args out of an extra_args token list."""
+    folder = ""
+    remaining: List[str] = []
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token == "-drive" and i + 1 < len(tokens):
+            value = str(tokens[i + 1])
+            m = re.search(
+                rf"file=fat:rw:(.*?),format=raw,if=none,id={re.escape(SHARED_FOLDER_DRIVE_ID)}(?:,|$)",
+                value,
+            )
+            if m:
+                folder = m.group(1)
+                i += 2
+                if (
+                    i + 1 < len(tokens)
+                    and tokens[i] == "-device"
+                    and f"drive={SHARED_FOLDER_DRIVE_ID}" in str(tokens[i + 1])
+                ):
+                    i += 2
+                continue
+        if (
+            token == "-device"
+            and i + 1 < len(tokens)
+            and f"drive={SHARED_FOLDER_DRIVE_ID}" in str(tokens[i + 1])
+        ):
+            i += 2
+            continue
+        remaining.append(token)
+        i += 1
+    return folder, remaining
+
+
 def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmSettings:
     """Parse a loaded `vm.toml` dictionary into a VmSettings object."""
+    import shlex
+
     display = data.get("display", {})
     gpu = data.get("gpu", {})
     audio = data.get("audio", {})
     network = data.get("network", {})
     logs = data.get("logs", {})
     q35 = data.get("q35", {})
+    raw_forwards = network.get("forwards") or []
+    forwards: List[str] = []
+    if isinstance(raw_forwards, list):
+        for raw_forward in raw_forwards:
+            formatted = _format_forward(raw_forward)
+            if formatted:
+                forwards.append(formatted)
     raw_extra_args = data.get("extra_args") or []
     if isinstance(raw_extra_args, list):
-        import shlex
-        extra_args_str = " ".join(shlex.quote(str(x)) for x in raw_extra_args)
+        tokens = [str(x) for x in raw_extra_args]
     else:
-        extra_args_str = str(raw_extra_args)
+        try:
+            tokens = shlex.split(str(raw_extra_args))
+        except ValueError:
+            tokens = str(raw_extra_args).split()
+    shared_folder, remaining_tokens = extract_shared_folder_args(tokens)
+    extra_args_str = (
+        " ".join(shlex.quote(tok) for tok in remaining_tokens)
+        if remaining_tokens
+        else ""
+    )
     raw_env = data.get("extra_env") or {}
     extra_env = {str(k): str(v) for k, v in raw_env.items()} if isinstance(raw_env, dict) else {}
     return VmSettings(
@@ -544,6 +791,7 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
         gpu_name=gpu.get("name") or None,
         displays=int(display.get("count", 1) or 1),
         resolution=str(display.get("resolution", "1920x1080")),
+        refresh_rate=_format_refresh_rate(display.get("refresh_rate")),
         borderless=True,
         capture=bool(display.get("capture", True)),
         audio_enabled=bool(audio.get("enabled", True)),
@@ -551,11 +799,13 @@ def parse_vm_toml_data(data: Dict[str, Any], vm: Optional[VmInfo] = None) -> VmS
         network_enabled=bool(network.get("enabled", True)),
         ssh_port=int(network.get("ssh_port", 0) or 0),
         mac_address=str(network.get("mac", "")),
+        forwards=forwards,
         disk_controller=str(q35.get("disk_controller", "ahci")),
         logs_enabled=bool(logs.get("enabled", False)),
         log_level=str(logs.get("level", "info")),
         stop_timeout_secs=int(data.get("stop_timeout_secs", 90)),
         extra_args=extra_args_str,
+        shared_folder=shared_folder,
         extra_env=extra_env,
     )
 
@@ -581,6 +831,8 @@ class ReimsCtlClient:
         self.mock = mock or not os.path.exists(self.binary_path)
         self.backend = "mock" if self.mock else detect_ctl_backend(self.binary_path)
         self._show_cache: Dict[str, Dict[str, str]] = {}
+        # Human-readable reason from the last failed start (shown by the GUI).
+        self.last_start_error: str = ""
         # Throttle `reims-ctl-env-setup`: doctor health is refreshed every few
         # seconds, so retrying on every call would spawn a subprocess (up to 5s)
         # repeatedly and freeze the UI when the QEMU links cannot be created.
@@ -639,6 +891,11 @@ class ReimsCtlClient:
         self._mock_downloads: List[Dict[str, Any]] = [
             {"name": "tahoe-26.0", "size": "1.2 GB", "what": "macOS 26 Tahoe Recovery"},
         ]
+        self._mock_snapshots: Dict[str, List[Dict[str, str]]] = {
+            "macOS-Tahoe-Dev": [
+                {"name": "before-update", "taken": "2026-01-10 12:00:00", "space": "1.2 GB"},
+            ],
+        }
 
     def refresh_backend(self) -> None:
         """Re-detect the CLI after the setup window installs the upstream stack.
@@ -661,13 +918,13 @@ class ReimsCtlClient:
         if self.mock:
             return DoctorHealth(
                 kvm_ok=True,
-                kvm_details="/dev/kvm disponível e acessível (grupo kvm)",
+                kvm_details="/dev/kvm available and accessible (kvm group)",
                 udmabuf_ok=True,
-                udmabuf_details="/dev/udmabuf carregado com sucesso",
+                udmabuf_details="/dev/udmabuf loaded successfully",
                 vulkan_ok=True,
-                vulkan_details="Vulkan 1.3 ativo (NVIDIA 550.54 / Mesa 24.0)",
+                vulkan_details="Vulkan 1.3 active (NVIDIA 550.54 / Mesa 24.0)",
                 qemu_ok=True,
-                qemu_details="qemu-reims-vgpu instalado em /usr/lib/reims/",
+                qemu_details="qemu-reims-vgpu installed in /usr/lib/reims/",
                 all_ok=True,
             )
 
@@ -929,6 +1186,7 @@ class ReimsCtlClient:
             logger.debug("Não foi possível forçar fullscreen em %s: %s", vm_toml, e)
 
     def start_vm(self, name: str) -> bool:
+        self.last_start_error = ""
         if self.mock:
             for vm in self._mock_vms:
                 if vm.name == name:
@@ -977,6 +1235,7 @@ class ReimsCtlClient:
                         err_detail = ""
                         if log_path and log_path.is_file():
                             err_detail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-500:]
+                        self.last_start_error = err_detail
                         logger.error("reims-ctl start %s failed (rc=%s): %s", name, code, err_detail)
                 except subprocess.TimeoutExpired:
                     # Still attached: the VM window is running, so this is success.
@@ -1023,6 +1282,15 @@ class ReimsCtlClient:
             logger.info("start_vm output: %s", res.stdout)
             return True
         except Exception as e:
+            detail = (
+                getattr(e, "stderr", "")
+                or getattr(e, "stdout", "")
+                or str(e)
+                or ""
+            )
+            if isinstance(detail, bytes):
+                detail = detail.decode("utf-8", errors="replace")
+            self.last_start_error = str(detail).strip() or type(e).__name__
             logger.error(f"Failed to start VM {name}: {e}")
             # VM mode: the VM did not start, so give the desktop back.
             resume_desktop_after_vm()
@@ -1054,11 +1322,24 @@ class ReimsCtlClient:
             logger.error(f"Failed to stop VM {name}: {e}")
             return False
 
+    def _find_golden_gate_binary(self) -> Optional[str]:
+        override = os.environ.get("REIMS_GOLDEN_GATE_BIN")
+        candidates = [override] if override else []
+        candidates += [
+            shutil.which("reims-golden-gate"),
+            "/usr/bin/reims-golden-gate",
+        ]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+        return None
+
     def _stream_create_command(
         self,
         cmd: List[str],
         req: NewVmRequest,
         progress_callback: Optional[Callable[[int, str, str], None]],
+        timeout_sec: int = 600,
     ) -> Tuple[int, str]:
         """Run a `create` command, streaming its output. Returns (rc, last line).
 
@@ -1085,7 +1366,23 @@ class ReimsCtlClient:
                     output_lines.append(line_str)
                     step_msg = None
                     m = re.search(r"(\d{1,3})%", line_str)
-                    if self.backend == "upstream":
+                    if is_golden_gate_release(req.macos_release):
+                        low = line_str.lower()
+                        if m:
+                            pct = min(max(int(m.group(1)), pct), 99)
+                        elif "verifying ipsw" in low:
+                            pct = max(pct, 15)
+                        elif "download" in low or "using cached" in low:
+                            pct = max(pct, 25)
+                        elif "git clone" in low or "cloning" in low or "fetch" in low:
+                            pct = max(pct, 30)
+                        elif "building golden gate" in low:
+                            pct = max(pct, 45)
+                        elif "preparing opencore" in low or "prepare_opencore" in low:
+                            pct = max(pct, 85)
+                        elif "registered in reims-ctl" in low or "created " in low:
+                            pct = max(pct, 99)
+                    elif self.backend == "upstream":
                         # Upstream streams free-form progress; bucket it by content.
                         low = line_str.lower()
                         if m:
@@ -1103,7 +1400,7 @@ class ReimsCtlClient:
                         step_msg = t("wizard.creation.step_init")
                     elif "[2/4]" in line_str or "[2/5]" in line_str:
                         pct = 50
-                        step_msg = t("wizard.creation.step_disk", size=req.disk_size_gb)
+                        step_msg = t("wizard.creation.step_disk", size=format_disk_size(req.disk_size_gb))
                     elif "[3/4]" in line_str or "[3/5]" in line_str:
                         pct = 75
                         step_msg = t("wizard.creation.step_config")
@@ -1117,7 +1414,7 @@ class ReimsCtlClient:
                     if progress_callback:
                         progress_callback(pct, step_msg, line_str)
 
-            proc.wait(timeout=600)
+            proc.wait(timeout=timeout_sec or None)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -1129,12 +1426,17 @@ class ReimsCtlClient:
         req: NewVmRequest,
         progress_callback: Optional[Callable[[int, str, str], None]] = None,
     ) -> bool:
+        golden_gate = is_golden_gate_release(req.macos_release)
         if self.mock:
             if progress_callback:
-                progress_callback(25, t("wizard.creation.step_init"), f"==> [1/4] Inicializando diretório da VM '{req.name}'...")
-                progress_callback(50, t("wizard.creation.step_disk", size=req.disk_size_gb), f"==> [2/4] Alocando disco virtual QCOW2 ({req.disk_size_gb} GB)...")
-                progress_callback(75, t("wizard.creation.step_config"), f"==> [3/4] Configurando perfil de hardware e bootloader EFI...")
-                progress_callback(100, t("wizard.creation.step_done"), f"==> [4/4] Máquina virtual '{req.name}' criada com sucesso!")
+                step_init = t("wizard.creation.step_init")
+                step_disk = t("wizard.creation.step_disk", size=format_disk_size(req.disk_size_gb))
+                step_config = t("wizard.creation.step_config")
+                step_done = t("wizard.creation.step_done")
+                progress_callback(25, step_init, f"==> [1/4] {step_init} ({req.name})")
+                progress_callback(50, step_disk, f"==> [2/4] {step_disk}")
+                progress_callback(75, step_config, f"==> [3/4] {step_config}")
+                progress_callback(100, step_done, f"==> [4/4] {step_done} ({req.name})")
 
             new_vm = VmInfo(
                 name=req.name,
@@ -1145,12 +1447,29 @@ class ReimsCtlClient:
                 disk_size_gb=float(req.disk_size_gb),
                 graphics=GraphicsType.REIMS_VGPU,
                 gpu_name=req.gpu.name if req.gpu else "Auto",
-                macos_version=f"macOS {req.macos_release.capitalize()}",
+                macos_version="macOS 27 Golden Gate" if golden_gate else f"macOS {req.macos_release.capitalize()}",
             )
             self._mock_vms.append(new_vm)
             return True
 
-        if self.backend == "upstream":
+        timeout_sec = 600
+        if golden_gate:
+            if not req.ipsw:
+                err = t("wizard.creation.err_ipsw_required")
+                self._last_create_output = err
+                if progress_callback:
+                    progress_callback(0, err, err)
+                return False
+            gg_bin = self._find_golden_gate_binary()
+            if not gg_bin:
+                err = t("wizard.creation.err_golden_gate_missing")
+                self._last_create_output = err
+                if progress_callback:
+                    progress_callback(0, err, err)
+                return False
+            cmd = build_golden_gate_create_cmd(gg_bin, req)
+            timeout_sec = 21600
+        elif self.backend == "upstream":
             # `create` chama qemu-img (disco) e o OpenCore; sem os links o
             # upstream aborta com "qemu-img is missing". Refaz antes de criar,
             # em vez de deixar o erro chegar ao usuário.
@@ -1163,7 +1482,7 @@ class ReimsCtlClient:
                 req.name,
                 f"--cpus={req.cpus}",
                 f"--memory-mib={req.memory_mib}",
-                f"--disk-gb={req.disk_size_gb}",
+                f"--disk-gb={format_disk_size(req.disk_size_gb)}",
             ]
             if req.gpu:
                 cmd.append(f"--gpu={req.gpu.name}")
@@ -1174,7 +1493,7 @@ class ReimsCtlClient:
 
         try:
             self._last_create_output = ""
-            rc, last_output = self._stream_create_command(cmd, req, progress_callback)
+            rc, last_output = self._stream_create_command(cmd, req, progress_callback, timeout_sec=timeout_sec)
             # Safety net for any reims-ctl build whose help did not identify the
             # backend: the Rust binary rejects the bash flags ("unexpected
             # argument '--memory-mib'") before creating anything, so retrying
@@ -1185,7 +1504,7 @@ class ReimsCtlClient:
             combined_output = "\n".join(
                 part for part in (getattr(self, "_last_create_output", ""), last_output) if part
             )
-            if rc != 0 and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(combined_output):
+            if rc != 0 and not golden_gate and self.backend != "upstream" and UPSTREAM_REJECTS_DESKTOP_FLAGS.search(combined_output):
                 logger.info(
                     "reims-ctl rejected the fallback flags; switching to the upstream backend and retrying"
                 )
@@ -1330,17 +1649,7 @@ class ReimsCtlClient:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if res.returncode != 0:
             return []
-        devices: List[Dict[str, Any]] = []
-        for raw in res.stdout.splitlines():
-            m = re.match(r"^\s*\d+\.\s+(?:(\[[^\]]+\])\s+)?(.+?)\s+([0-9a-fA-F]{4}:[0-9a-fA-F]{4})(?:\s+(\S+))?", raw)
-            if m:
-                devices.append({
-                    "id": m.group(3),
-                    "name": m.group(2).strip(),
-                    "port": m.group(4) or "",
-                    "attached": bool(m.group(1)),
-                })
-        return devices
+        return parse_usb_devices(res.stdout)
 
     def change_usb_devices(
         self,
@@ -1374,16 +1683,7 @@ class ReimsCtlClient:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
         if res.returncode != 0:
             return []
-        disks: List[Dict[str, Any]] = []
-        for raw in res.stdout.splitlines():
-            m = re.match(r"^\s*\d+\.\s+(?:(\[[^\]]+\])\s+)?(.+?)\s+(/dev/\S+)", raw)
-            if m:
-                disks.append({
-                    "path": m.group(3),
-                    "name": m.group(2).strip(),
-                    "attached": bool(m.group(1)),
-                })
-        return disks
+        return parse_host_disks(res.stdout)
 
     def change_host_disks(
         self,
@@ -1408,6 +1708,101 @@ class ReimsCtlClient:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         if res.returncode != 0:
             raise RuntimeError((res.stderr or res.stdout or "reims-ctl disks failed").strip())
+        return (res.stdout or "").strip()
+
+    def list_snapshots(self, vm_name: str) -> List[Dict[str, str]]:
+        if self.mock:
+            return list(self._mock_snapshots.get(vm_name, []))
+        if self.backend != "upstream":
+            return []
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "list", vm_name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot list failed").strip())
+        snapshots: List[Dict[str, str]] = []
+        for raw in res.stdout.splitlines():
+            line = raw.strip()
+            if (
+                not line
+                or line.startswith("name ")
+                or line.startswith("not in snapshots")
+                or "has no snapshots" in line
+            ):
+                continue
+            parts = re.split(r"\s{2,}", line)
+            if len(parts) >= 2:
+                snapshots.append({
+                    "name": parts[0].strip(),
+                    "taken": parts[1].strip(),
+                    "space": parts[2].strip() if len(parts) > 2 else "",
+                })
+        return snapshots
+
+    def create_snapshot(self, vm_name: str, snapshot_name: Optional[str] = None) -> str:
+        snapshot = (snapshot_name or "").strip()
+        if self.mock:
+            entry = {
+                "name": snapshot or "snapshot",
+                "taken": "2026-01-10 12:00:00",
+                "space": "512 MB",
+            }
+            self._mock_snapshots.setdefault(vm_name, []).insert(0, entry)
+            return f"{vm_name}: took the snapshot {entry['name']!r}"
+        cmd = [self.binary_path, "snapshot", "take", vm_name]
+        if snapshot:
+            cmd.append(snapshot)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot take failed").strip())
+        return (res.stdout or "").strip()
+
+    def restore_snapshot(self, vm_name: str, snapshot_name: str) -> str:
+        if self.mock:
+            return f"{vm_name}: restored {snapshot_name!r}"
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "restore", vm_name, snapshot_name, "--yes"],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot restore failed").strip())
+        self._show_cache.pop(vm_name, None)
+        return (res.stdout or "").strip()
+
+    def delete_snapshot(self, vm_name: str, snapshot_name: str) -> str:
+        if self.mock:
+            snaps = self._mock_snapshots.get(vm_name, [])
+            self._mock_snapshots[vm_name] = [s for s in snaps if s["name"] != snapshot_name]
+            return f"{vm_name}: deleted {snapshot_name!r}"
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "delete", vm_name, snapshot_name, "--yes"],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot delete failed").strip())
+        return (res.stdout or "").strip()
+
+    def rename_snapshot(self, vm_name: str, snapshot_name: str, new_name: str) -> str:
+        if self.mock:
+            for snap in self._mock_snapshots.get(vm_name, []):
+                if snap["name"] == snapshot_name:
+                    snap["name"] = new_name
+            return f"{vm_name}: renamed {snapshot_name!r} to {new_name!r}"
+        res = subprocess.run(
+            [self.binary_path, "snapshot", "rename", vm_name, snapshot_name, new_name],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if res.returncode != 0:
+            raise RuntimeError((res.stderr or res.stdout or "reims-ctl snapshot rename failed").strip())
         return (res.stdout or "").strip()
 
     def list_downloads(self) -> List[Dict[str, str]]:

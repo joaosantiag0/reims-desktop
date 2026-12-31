@@ -69,6 +69,15 @@ class TestReimsBinariesPackaging(unittest.TestCase):
                 self.assertFalse(any(n.rstrip("/").endswith("usr/bin/reims-util") for n in names))
                 self.assertTrue(any("usr/lib/reims/qemu-system-x86_64" in n for n in names))
 
+    def test_build_script_pins_golden_gate_engine(self):
+        text = (self.scripts_dir / "build_reims_binaries.sh").read_text(encoding="utf-8")
+        self.assertIn("tqmane/reims-vgpu", text)
+        self.assertIn("000f4824e0b0d02b5a286965df8892234c9fb89e", text)
+        self.assertIn("tqmane/qemu-reims-vgpu", text)
+        self.assertIn("335289fb4ab646198c869545cb97bc12e47f0ef2", text)
+        self.assertIn("REIMS_INSTALL_SKIP_HOST_CHECKS=1", text)
+        self.assertIn("vendor/qemu/configure", text)
+
     def test_reims_desktop_ctl_cli_operations(self):
         ctl_script = self.repo_root / "packaging" / "templates" / "reims-vgpu" / "usr" / "bin" / "reims-desktop-ctl"
         self.assertTrue(ctl_script.exists())

@@ -83,9 +83,11 @@ export function VmDetailPage({
   const [snapBusy, setSnapBusy] = useState(false);
   const [settings, setSettings] = useState<VmSettings | null>(null);
   const [envText, setEnvText] = useState("");
+  const [forwardsText, setForwardsText] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
   const [serialLogs, setSerialLogs] = useState(false);
   const [installerPath, setInstallerPath] = useState("");
+  const [bootSelection, setBootSelection] = useState(false);
   const [usbDevices, setUsbDevices] = useState<UsbDeviceInfo[]>([]);
   const [hostDisks, setHostDisks] = useState<HostDiskInfo[]>([]);
   const [expandGb, setExpandGb] = useState(50);
@@ -106,6 +108,7 @@ export function VmDetailPage({
       const data = await api.getVmSettings(vm.name);
       setSettings(data);
       setEnvText(formatEnvText(data.extra_env));
+      setForwardsText((data.forwards || []).join("\n"));
     } catch (e) {
       onToast("error", t("web.vmdetail.error.loadSettings"), String(e));
     }
@@ -144,10 +147,15 @@ export function VmDetailPage({
       const payload: VmSettings = {
         ...settings,
         extra_env: parseEnvText(envText),
+        forwards: forwardsText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
       };
       const updated = await api.updateVmSettings(vm.name, payload);
       setSettings(updated);
       setEnvText(formatEnvText(updated.extra_env));
+      setForwardsText((updated.forwards || []).join("\n"));
       onRefresh();
       onToast(
         "success",
@@ -190,7 +198,7 @@ export function VmDetailPage({
   const handleUpdateOpenCore = async () => {
     setMaintBusy(true);
     try {
-      const msg = await api.updateOpenCore(vm.name);
+      const msg = await api.updateOpenCore(vm.name, bootSelection);
       onToast("success", t("web.vmdetail.toast.opencoreUpdated"), msg);
     } catch (err) {
       onToast("error", t("web.vmdetail.toast.opencoreUpdateError"), String(err));
@@ -618,6 +626,19 @@ export function VmDetailPage({
 
                 <div>
                   <label className="mb-1.5 block font-medium text-slate-300">
+                    {t("web.vmdetail.settings.refreshRateLabel")}
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.refresh_rate || ""}
+                    onChange={(e) => setSettings({ ...settings, refresh_rate: e.target.value })}
+                    placeholder="auto"
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 text-sm text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-slate-300">
                     {t("web.vmdetail.settings.audioLabel")}
                   </label>
                   <select
@@ -733,6 +754,21 @@ export function VmDetailPage({
                     className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
                   />
                 </div>
+                <div className="md:col-span-2">
+                  <label className="mb-1.5 block font-medium text-slate-300">
+                    {t("web.vmdetail.settings.forwardsLabel")}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={forwardsText}
+                    onChange={(e) => setForwardsText(e.target.value)}
+                    placeholder={"tcp:0.0.0.0:1445-:445\ntcp:127.0.0.1:2222-:22"}
+                    className="w-full rounded-xl border border-[#292A3A] bg-[#090A10] px-3 py-2 font-mono text-xs text-white"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {t("web.vmdetail.settings.forwardsHelp")}
+                  </p>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -790,6 +826,15 @@ export function VmDetailPage({
                   <Button type="button" variant="secondary" size="sm" disabled={maintBusy} onClick={handleReport}>
                     {t("web.vmdetail.maintenance.generateReport")}
                   </Button>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bootSelection}
+                      onChange={(e) => setBootSelection(e.target.checked)}
+                      className="h-4 w-4 accent-violet-500"
+                    />
+                    {t("vm_settings.boot_selection")}
+                  </label>
                 </div>
 
                 {usbDevices.length > 0 && (

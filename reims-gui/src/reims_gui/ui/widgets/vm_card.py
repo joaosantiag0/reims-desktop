@@ -42,16 +42,18 @@ class VmCard(QFrame):
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(14, 14, 14, 14)
-        main_layout.setSpacing(12)
+        main_layout.setContentsMargins(12, 12, 12, 12)
+        main_layout.setSpacing(10)
 
         # Header Row: Title + Status Badge
         top_row = QHBoxLayout()
         title_box = QVBoxLayout()
         self.lbl_name = QLabel()
         self.lbl_name.setObjectName("vmCardTitle")
+        self.lbl_name.setWordWrap(True)
         self.lbl_meta = QLabel()
         self.lbl_meta.setObjectName("vmCardMeta")
+        self.lbl_meta.setWordWrap(True)
         title_box.addWidget(self.lbl_name)
         title_box.addWidget(self.lbl_meta)
         top_row.addLayout(title_box)
@@ -65,9 +67,9 @@ class VmCard(QFrame):
         spec_box = QFrame()
         spec_box.setObjectName("specGrid")
         grid = QGridLayout(spec_box)
-        grid.setContentsMargins(10, 8, 10, 8)
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(4)
+        grid.setContentsMargins(8, 6, 8, 6)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(3)
 
         self.lbl_cpu_title = QLabel(t("vm.specs.vcpu"))
         self.lbl_cpu_title.setProperty("class", "spec-label")
@@ -100,13 +102,15 @@ class VmCard(QFrame):
 
         main_layout.addWidget(spec_box)
 
-        # Action Buttons Row
-        actions_row = QHBoxLayout()
-        actions_row.setSpacing(8)
-
+        # Primary toggle action gets its own full-width row so the card stays
+        # compact enough for a two-column dashboard next to the USB panel.
         self.btn_toggle = QPushButton()
         self.btn_toggle.clicked.connect(self._handle_toggle)
-        actions_row.addWidget(self.btn_toggle)
+        main_layout.addWidget(self.btn_toggle)
+
+        # Secondary actions row
+        actions_row = QHBoxLayout()
+        actions_row.setSpacing(8)
 
         # Bound methods, não lambdas: o lambda guarda uma referência Python ao
         # card dentro da conexão Qt, mantendo o wrapper vivo após o Qt destruir

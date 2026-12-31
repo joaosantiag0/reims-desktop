@@ -171,19 +171,46 @@ class TestMainWindow(unittest.TestCase):
         if hasattr(dlg, "close"):
             dlg.close()
 
-    def test_new_vm_dialog_advanced_accordion_toggle(self):
+    def test_new_vm_dialog_opens_as_wizard(self):
         from reims_gui.ui.dialogs.new_vm_dialog import NewVmDialog
         _ensure_qapp()
 
         client = ReimsCtlClient(mock=True)
-        dlg = NewVmDialog(available_gpus=client.list_gpus())
-        self.assertFalse(dlg._advanced_open)
-        dlg._toggle_advanced()
-        self.assertTrue(dlg._advanced_open)
-        dlg._toggle_advanced()
-        self.assertFalse(dlg._advanced_open)
+        dlg = NewVmDialog(
+            available_gpus=client.list_gpus(),
+            host_ram_gb=32,
+            host_cpus=16,
+            free_disk_gb=512,
+            client=client,
+        )
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_SYSTEM)
+        dlg._handle_next()
+        self.assertEqual(dlg.current_step, NewVmDialog.STEP_HARDWARE)
+        dlg.go_to_step(NewVmDialog.STEP_REVIEW)
+        self.assertIn("macOS-Tahoe", dlg.lbl_review.text())
         if hasattr(dlg, "close"):
             dlg.close()
+
+    def test_usb_panel_is_available_on_main_screen(self):
+        _ensure_qapp()
+
+        client = ReimsCtlClient(mock=True)
+        window = MainWindow(client=client)
+        self.assertTrue(hasattr(window, "usb_panel"))
+        self.assertGreaterEqual(len(window.usb_panel._devices), 1)
+        self.assertIsNotNone(window.usb_panel._selected_vm)
+
+        device = window.usb_panel._devices[0]
+        window.usb_panel._handle_toggle()
+        refreshed = client.list_usb_devices(window.usb_panel._selected_vm)
+        toggled = next(d for d in refreshed if d["id"] == device["id"])
+        self.assertTrue(toggled["attached"])
+        window.usb_panel._handle_toggle()
+        refreshed = client.list_usb_devices(window.usb_panel._selected_vm)
+        toggled = next(d for d in refreshed if d["id"] == device["id"])
+        self.assertFalse(toggled["attached"])
+        if hasattr(window, "close"):
+            window.close()
 
     def test_doctor_warning_formats_failing_items_and_deduplicates(self):
         from unittest import mock

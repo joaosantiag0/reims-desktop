@@ -33,6 +33,58 @@ class TestTranslator(unittest.TestCase):
             self.assertIn(key, en, f"Missing key in en_US: {key}")
             self.assertIn(key, es, f"Missing key in es_ES: {key}")
 
+    def test_golden_gate_keys_all_languages(self):
+        tr = Translator.get_instance()
+        keys = (
+            "wizard.release.golden_gate",
+            "wizard.field.golden_gate_ipsw",
+            "wizard.creation.err_ipsw_required",
+            "wizard.creation.err_golden_gate_missing",
+            "wizard.review.installer_ipsw",
+            "web.create.releaseGoldenGate",
+            "web.create.goldenGateIpswLabel",
+            "web.create.goldenGateIpswPlaceholder",
+            "web.create.goldenGateIpswHint",
+            "web.create.goldenGateIpswRequired",
+            "web.create.reviewIpsw",
+        )
+        for lang in ("pt_BR", "en_US", "es_ES"):
+            tr.set_language(lang)
+            for key in keys:
+                self.assertNotEqual(t(key), key, f"{key} missing in {lang}")
+
+    def test_about_credits_keys_all_languages(self):
+        tr = Translator.get_instance()
+        keys = (
+            "header.about",
+            "about.tooltip",
+            "settings.dialog.tab_about",
+            "about.title",
+            "about.version",
+            "about.description",
+            "about.disclaimer",
+            "about.credits_heading",
+            "about.credits_note",
+            "about.credit.reims_desktop_title",
+            "about.credit.reims_desktop_desc",
+            "about.credit.reims_vgpu_title",
+            "about.credit.reims_vgpu_desc",
+            "about.credit.tqmane_reims_vgpu_title",
+            "about.credit.tqmane_reims_vgpu_desc",
+            "about.credit.qemu_reims_vgpu_title",
+            "about.credit.qemu_reims_vgpu_desc",
+            "about.credit.reims_golden_gate_title",
+            "about.credit.reims_golden_gate_desc",
+            "about.credit.reims_manager_title",
+            "about.credit.reims_manager_desc",
+            "about.credit.opencore_title",
+            "about.credit.opencore_desc",
+        )
+        for lang in ("pt_BR", "en_US", "es_ES"):
+            tr.set_language(lang)
+            for key in keys:
+                self.assertNotEqual(t(key), key, f"{key} missing in {lang}")
+
     def test_translate_function_and_switch(self):
         tr = Translator.get_instance()
 
@@ -128,6 +180,35 @@ class TestDetectSystemLanguage(unittest.TestCase):
     def test_locale_module_is_used_when_env_is_empty(self):
         self.assertEqual(
             detect_system_language({}, system_locale="es_MX.UTF-8"), "es_ES"
+        )
+
+    def test_message_locale_is_read_not_lc_ctype(self):
+        # Regression: LC_CTYPE=pt_BR on an English desktop (keyboard/session
+        # default) must not turn the UI Portuguese when message locale is en.
+        import locale as _locale
+
+        seen = []
+
+        def fake_getlocale(category=None):
+            seen.append(category)
+            if category == getattr(_locale, "LC_MESSAGES", None):
+                return ("en_US", "UTF-8")
+            return ("pt_BR", "UTF-8")
+
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with mock.patch(
+                "reims_gui.i18n.translator.locale.getlocale",
+                side_effect=fake_getlocale,
+            ):
+                self.assertEqual(detect_system_language(), "en_US")
+        self.assertIn(getattr(_locale, "LC_MESSAGES", None), seen)
+
+    def test_lang_wins_over_lc_ctype(self):
+        self.assertEqual(
+            detect_system_language(
+                {"LANG": "en_US.UTF-8", "LC_CTYPE": "pt_BR.UTF-8"}
+            ),
+            "en_US",
         )
 
     def test_unsupported_language_falls_back_to_english(self):
