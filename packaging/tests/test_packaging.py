@@ -237,6 +237,36 @@ class TestDebianPackaging(unittest.TestCase):
                 control = member.read().decode("utf-8") if member else ""
                 self.assertIn("Version: 0.1.1+test.20261124", control)
 
+    def test_build_gui_stamps_packaged_version_without_mutating_source(self):
+        """build_gui_deb.sh must stamp __version__ in the staged package only."""
+        self.addCleanup(self._remove_test_artifacts)
+        source_init = self.repo_root / "reims-gui" / "src" / "reims_gui" / "__init__.py"
+        original_source = source_init.read_text(encoding="utf-8")
+        override = "0.6.0+build.20261231214500+abcdef123456"
+        env = dict(os.environ, REIMS_VERSION=override)
+        res = subprocess.run(
+            [str(self.scripts_dir / "build_gui_deb.sh")],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(res.returncode, 0, f"build_gui_deb.sh failed: {res.stderr}")
+        self.assertEqual(source_init.read_text(encoding="utf-8"), original_source)
+
+        gui_deb = self.dist_dir / f"reims-gui_{override}_all.deb"
+        self.assertTrue(gui_deb.exists(), "Version-overridden GUI deb was not created")
+        members = self._extract_deb_members(gui_deb)
+        with tempfile.TemporaryDirectory() as tmp:
+            data_tar = Path(tmp) / "data.tar.gz"
+            data_tar.write_bytes(members["data.tar.gz"])
+            with tarfile.open(data_tar, "r:gz") as tar:
+                init_member = next(
+                    m for m in tar.getmembers()
+                    if m.name.endswith("dist-packages/reims_gui/__init__.py")
+                )
+                init_text = tar.extractfile(init_member).read().decode("utf-8")
+                self.assertIn(f'__version__ = "{override}"', init_text)
+
     def test_firstboot_setup_packaging_and_guard(self):
         """First-boot: scripts + autostart no deb; flag guarda re-execução."""
         cmd = [str(self.scripts_dir / "build_core_deb.sh")]

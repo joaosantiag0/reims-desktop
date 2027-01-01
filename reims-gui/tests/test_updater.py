@@ -171,7 +171,8 @@ class TestSystemUpdater(unittest.TestCase):
                 run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
                 ok, _msg = self.updater.install_debs([fake_deb])
             self.assertTrue(ok)
-            cmd = run.call_args.args[0]
+            cmd = run.call_args_list[0].args[0]
+            self.assertEqual(cmd[0], "apt-get")
             self.assertIn("-o", cmd)
             self.assertIn("DPkg::Lock::Timeout=600", cmd)
 
@@ -323,6 +324,186 @@ class TestSystemUpdater(unittest.TestCase):
                 dlg.close()
         finally:
             os.environ.pop("REIMS_MOCK_UPDATER", None)
+
+
+    def test_detect_current_version_prefers_reims_gui_over_reims_core(self):
+        from unittest import mock
+
+        def fake_run(cmd, **_kwargs):
+            pkg = cmd[-1]
+            if pkg == "reims-gui":
+                return mock.Mock(returncode=0, stdout="0.5.0+build.20261201+abc\n")
+            if pkg == "reims-core":
+                return mock.Mock(returncode=0, stdout="0.6.0\n")
+            return mock.Mock(returncode=1, stdout="")
+
+        with mock.patch("reims_gui.core.updater.Path.exists", return_value=False), \
+             mock.patch("reims_gui.core.updater.subprocess.run", side_effect=fake_run):
+            self.assertEqual(SystemUpdater._detect_current_version(), "0.5.0+build.20261201+abc")
+
+    def test_detect_current_version_falls_back_to_reims_core(self):
+        from unittest import mock
+
+        def fake_run(cmd, **_kwargs):
+            pkg = cmd[-1]
+            if pkg == "reims-gui":
+                return mock.Mock(returncode=1, stdout="")
+            if pkg == "reims-core":
+                return mock.Mock(returncode=0, stdout="0.6.0\n")
+            return mock.Mock(returncode=1, stdout="")
+
+        with mock.patch("reims_gui.core.updater.Path.exists", return_value=False), \
+             mock.patch("reims_gui.core.updater.subprocess.run", side_effect=fake_run):
+            self.assertEqual(SystemUpdater._detect_current_version(), "0.6.0")
+
+    def test_refresh_current_version_updates_cached_value(self):
+        from unittest import mock
+
+        with mock.patch.object(SystemUpdater, "_detect_current_version", return_value="0.6.1"):
+            refreshed = self.updater.refresh_current_version()
+        self.assertEqual(refreshed, "0.6.1")
+        self.assertEqual(self.updater.current_version, "0.6.1")
+
+    def test_install_debs_uses_pkexec_when_non_root(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_deb = Path(tmpdir) / "reims-gui_0.6.0_all.deb"
+            fake_deb.write_bytes(b"TEST")
+            with mock.patch("reims_gui.core.updater.subprocess.run") as run, \
+                 mock.patch("reims_gui.core.updater.os.geteuid", return_value=1000), \
+                 mock.patch("reims_gui.core.updater.shutil.which", side_effect=lambda name: "/usr/bin/pkexec" if name == "pkexec" else None), \
+                 mock.patch.object(self.updater, "refresh_current_version", return_value="0.6.0"):
+                run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+                ok, _msg = self.updater.install_debs([fake_deb])
+            self.assertTrue(ok)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[:3], ["/usr/bin/pkexec", "sh", "-c"])
+            self.assertIn("DPkg::Lock::Timeout=600", cmd[3])
+            self.assertIn(str(fake_deb.resolve()), cmd[3])
+
+    def test_install_debs_reports_pkexec_cancel(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_deb = Path(tmpdir) / "reims-gui_0.6.0_all.deb"
+            fake_deb.write_bytes(b"TEST")
+            with mock.patch("reims_gui.core.updater.subprocess.run") as run, \
+                 mock.patch("reims_gui.core.updater.os.geteuid", return_value=1000), \
+                 mock.patch("reims_gui.core.updater.shutil.which", side_effect=lambda name: "/usr/bin/pkexec" if name == "pkexec" else None):
+                run.return_value = mock.Mock(returncode=126, stdout="", stderr="")
+                ok, msg = self.updater.install_debs([fake_deb])
+            self.assertFalse(ok)
+            self.assertIn("cancelled", msg.lower())
+
+    def test_install_debs_falls_back_to_non_interactive_sudo(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_deb = Path(tmpdir) / "reims-gui_0.6.0_all.deb"
+            fake_deb.write_bytes(b"TEST")
+            with mock.patch("reims_gui.core.updater.subprocess.run") as run, \
+                 mock.patch("reims_gui.core.updater.os.geteuid", return_value=1000), \
+                 mock.patch("reims_gui.core.updater.shutil.which", side_effect=lambda name: "/usr/bin/sudo" if name == "sudo" else None):
+                run.return_value = mock.Mock(returncode=1, stdout="", stderr="a password is required")
+                ok, msg = self.updater.install_debs([fake_deb])
+            self.assertFalse(ok)
+            cmd = run.call_args.args[0]
+            self.assertEqual(cmd[:4], ["/usr/bin/sudo", "-n", "sh", "-c"])
+            self.assertIn("password is required", msg)
+
+    def test_upgrade_packages_runs_single_privileged_apt_command(self):
+        from unittest import mock
+
+        with mock.patch("reims_gui.core.updater.subprocess.run") as run, \
+             mock.patch("reims_gui.core.updater.os.geteuid", return_value=1000), \
+             mock.patch("reims_gui.core.updater.shutil.which", side_effect=lambda name: "/usr/bin/pkexec" if name == "pkexec" else None), \
+             mock.patch.object(self.updater, "refresh_current_version", return_value="0.6.0+build.1+abc"):
+            run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+            ok, msg = self.updater.upgrade_packages(["reims-gui", "bogus-pkg"])
+        self.assertTrue(ok, msg)
+        run.assert_called_once()
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[:3], ["/usr/bin/pkexec", "sh", "-c"])
+        self.assertIn("apt-get update", cmd[3])
+        self.assertIn("apt-get install -y", cmd[3])
+        self.assertIn("reims-gui", cmd[3])
+        self.assertNotIn("bogus-pkg", cmd[3])
+
+    def test_upgrade_packages_rejects_unknown_packages(self):
+        ok, _msg = self.updater.upgrade_packages(["not-a-reims-pkg"])
+        self.assertFalse(ok)
+
+    def test_settings_dialog_upgrades_component_updates_on_confirm(self):
+        from unittest import mock
+        from reims_gui.core.updater import ComponentUpdate
+        from reims_gui.qt_compat import QT_BACKEND, QtWidgets
+        from reims_gui.ui.dialogs.settings_dialog import SettingsDialog
+
+        if QT_BACKEND != "MockQt" and hasattr(QtWidgets, "QApplication"):
+            if QtWidgets.QApplication.instance() is None:
+                QtWidgets.QApplication([])
+
+        updater = SystemUpdater(repo="joaosantiag0/reims-desktop", current_version="0.6.0")
+        pending = [
+            ComponentUpdate(
+                package="reims-gui",
+                installed="0.6.0",
+                available="0.6.0+build.20261231214500+abcdef123456",
+                needs_update=True,
+                source="apt",
+            )
+        ]
+        dlg = SettingsDialog(mock=True, updater=updater)
+        try:
+            with mock.patch.object(updater, "check_for_updates", return_value=None), \
+                 mock.patch.object(updater, "check_component_updates", return_value=pending), \
+                 mock.patch.object(updater, "upgrade_packages", return_value=(True, "ok")) as upgrade, \
+                 mock.patch.object(
+                     QtWidgets.QMessageBox,
+                     "question",
+                     return_value=QtWidgets.QMessageBox.StandardButton.Yes,
+                 ), \
+                 mock.patch.object(QtWidgets.QMessageBox, "information") as info:
+                dlg._handle_check_updates()
+            upgrade.assert_called_once_with(["reims-gui"], dry_run=True)
+            info.assert_called_once()
+        finally:
+            dlg.close()
+
+    def test_update_from_git_passes_resolved_version_to_build_all(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_work = Path(tmp) / "reims-git-update"
+            (fake_work / ".git").mkdir(parents=True)
+            build_script = fake_work / "packaging" / "scripts" / "build_all.sh"
+            build_script.parent.mkdir(parents=True)
+            build_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            resolver = fake_work / "scripts" / "resolve_version.py"
+            resolver.parent.mkdir(parents=True)
+            resolver.write_text("print('0.6.0+build.1+abc')\n", encoding="utf-8")
+            dist_dir = fake_work / "dist"
+            dist_dir.mkdir()
+            (dist_dir / "reims-gui_0.6.0+build.1+abc_all.deb").write_bytes(b"DEB")
+
+            captured_build_env = {}
+
+            def fake_run(cmd, **kwargs):
+                if cmd and str(cmd[0]) == "python3" and str(resolver) in str(cmd[1]):
+                    return mock.Mock(returncode=0, stdout="0.6.0+build.1+abc\n", stderr="")
+                if cmd and str(cmd[0]) == str(build_script):
+                    captured_build_env.update(kwargs.get("env") or {})
+                    return mock.Mock(returncode=0, stdout="", stderr="")
+                return mock.Mock(returncode=0, stdout="abc123\n", stderr="")
+
+            with mock.patch("reims_gui.core.updater.Path", side_effect=lambda p: fake_work if p == "/tmp/reims-git-update" else Path(p)), \
+                 mock.patch("reims_gui.core.updater.subprocess.run", side_effect=fake_run), \
+                 mock.patch.object(self.updater, "install_debs", return_value=(True, "ok")) as install:
+                ok, _msg = self.updater.update_from_git(branch="main", dry_run=False)
+            self.assertTrue(ok)
+            self.assertEqual(captured_build_env.get("REIMS_VERSION"), "0.6.0+build.1+abc")
+            install.assert_called_once()
 
 
 if __name__ == "__main__":

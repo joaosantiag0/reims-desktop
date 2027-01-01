@@ -180,7 +180,9 @@ def create_app(
     tasks = CreateTaskRegistry()
     snapshots = snapshot_manager or SnapshotManager(mock=mock)
 
-    app = FastAPI(title="Reims Web", version="0.1.0", docs_url=None, redoc_url=None)
+    from reims_web import __version__ as web_version
+
+    app = FastAPI(title="Reims Web", version=web_version, docs_url=None, redoc_url=None)
 
     def require_auth(request: Request) -> None:
         if not auth.enabled:

@@ -323,7 +323,7 @@ class SettingsDialog(QtWidgets.QDialog):
             logger.debug("Could not open downloads dialog: %s", e)
 
     def _handle_check_updates(self) -> None:
-        logger.info("Verificando atualizações no GitHub...")
+        logger.info("Checking for updates...")
         release = self.updater.check_for_updates()
         components = self.updater.check_component_updates(release)
         pending = [c for c in components if c.needs_update]
@@ -335,6 +335,7 @@ class SettingsDialog(QtWidgets.QDialog):
                 components=pending,
             )
             dlg.exec()
+            self._render_about_tab()
         elif pending:
             lines = "\n".join(
                 t(
@@ -345,11 +346,45 @@ class SettingsDialog(QtWidgets.QDialog):
                 )
                 for c in pending
             )
-            QtWidgets.QMessageBox.information(
-                self,
-                t("update.dialog.components_title"),
-                t("update.dialog.components_available", items=lines),
-            )
+            apt_packages = [c.package for c in pending if c.source == "apt"]
+            if apt_packages:
+                yes_btn = QtWidgets.QMessageBox.StandardButton.Yes
+                no_btn = QtWidgets.QMessageBox.StandardButton.No
+                try:
+                    buttons = yes_btn | no_btn
+                except TypeError:
+                    buttons = yes_btn
+                answer = QtWidgets.QMessageBox.question(
+                    self,
+                    t("update.dialog.components_title"),
+                    t("update.dialog.components_confirm", items=lines),
+                    buttons,
+                    yes_btn,
+                )
+                if answer == yes_btn:
+                    ok, msg = self.updater.upgrade_packages(apt_packages, dry_run=self.mock)
+                    if ok:
+                        self._render_about_tab()
+                        QtWidgets.QMessageBox.information(
+                            self,
+                            t("update.dialog.components_title"),
+                            t(
+                                "update.dialog.components_success",
+                                packages=", ".join(apt_packages),
+                            ),
+                        )
+                    else:
+                        QtWidgets.QMessageBox.warning(
+                            self,
+                            t("update.dialog.components_title"),
+                            t("update.dialog.components_error", err=msg),
+                        )
+            else:
+                QtWidgets.QMessageBox.information(
+                    self,
+                    t("update.dialog.components_title"),
+                    t("update.dialog.components_available", items=lines),
+                )
         else:
             QtWidgets.QMessageBox.information(
                 self,

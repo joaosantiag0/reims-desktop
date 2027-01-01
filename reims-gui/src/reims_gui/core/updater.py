@@ -9,13 +9,14 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -125,8 +126,8 @@ class SystemUpdater:
 
     @staticmethod
     def _detect_current_version() -> str:
-        """Detecta a versão atual do ReimsOS a partir do pacote ou arquivo de versão."""
-        # 1. Tenta ler de /etc/reims-version
+        """Detect the installed Reims Desktop GUI version from disk, dpkg, or package."""
+        # 1. Explicit override file when present
         version_file = Path("/etc/reims-version")
         if version_file.exists():
             try:
@@ -134,27 +135,87 @@ class SystemUpdater:
                 if v:
                     return v
             except Exception as e:
-                logger.debug("Falha ao ler /etc/reims-version: %s", e)
+                logger.debug("Failed to read /etc/reims-version: %s", e)
 
-        # 2. Tenta ler via dpkg se disponível
-        try:
-            res = subprocess.run(
-                ["dpkg-query", "-W", "-f=${Version}", "reims-core"],
-                capture_output=True,
-                text=True,
-                timeout=2,
-            )
-            if res.returncode == 0 and res.stdout.strip():
-                return res.stdout.strip()
-        except Exception:
-            pass
+        # 2. Query dpkg for reims-gui first (so a newer reims-core cannot mask
+        #    an outdated GUI), falling back to reims-core if reims-gui is absent.
+        for pkg in ("reims-gui", "reims-core"):
+            try:
+                res = subprocess.run(
+                    ["dpkg-query", "-W", "-f=${Version}", pkg],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+            except Exception:
+                continue
 
-        # 3. Fallback para __version__ do pacote Python
+        # 3. Fallback to the Python package __version__ (stamped by build_gui_deb.sh)
         try:
             import reims_gui
             return getattr(reims_gui, "__version__", DEFAULT_VERSION)
         except Exception:
             return DEFAULT_VERSION
+
+    def refresh_current_version(self) -> str:
+        """Re-detect the installed version after an upgrade."""
+        self.current_version = self._detect_current_version()
+        return self.current_version
+
+    @staticmethod
+    def _privilege_prefix() -> Optional[List[str]]:
+        """Return the command prefix to run a shell command as root.
+
+        Uses polkit (``pkexec``) when running unprivileged from the desktop so
+        the user gets a password prompt instead of failing inside ``sudo`` with
+        no TTY; falls back to non-interactive ``sudo -n``.
+        """
+        if os.geteuid() == 0:
+            return []
+        pkexec = shutil.which("pkexec")
+        if pkexec:
+            return [pkexec, "sh", "-c"]
+        sudo = shutil.which("sudo")
+        if sudo:
+            return [sudo, "-n", "sh", "-c"]
+        return None
+
+    def _run_privileged(self, cmd: List[str] | str, *, description: str) -> Tuple[bool, str]:
+        """Run a command with root privileges and return ``(ok, detail)``."""
+        prefix = self._privilege_prefix()
+        if prefix is None:
+            logger.error("No privilege elevation tool available for %s", description)
+            return False, "No privilege elevation tool available (pkexec/sudo)."
+
+        if not prefix:
+            exec_cmd: List[str] = ["sh", "-c", cmd] if isinstance(cmd, str) else cmd
+        else:
+            shell_cmd = cmd if isinstance(cmd, str) else shlex.join(cmd)
+            exec_cmd = prefix + [shell_cmd]
+
+        logger.info("Executing privileged %s: %s", description, exec_cmd)
+        try:
+            res = subprocess.run(
+                exec_cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except Exception as e:
+            logger.error("Exception during %s: %s", description, e)
+            return False, str(e)
+
+        if res.returncode == 0:
+            return True, ""
+
+        # pkexec: 126 = authentication dismissed/denied, 127 = not authorized.
+        if prefix and os.path.basename(prefix[0]) == "pkexec" and res.returncode in (126, 127):
+            return False, f"Authentication cancelled or denied (exit {res.returncode})."
+
+        err_msg = (res.stderr or res.stdout or "").strip()
+        return False, err_msg or f"Command exited with status {res.returncode}."
 
     @staticmethod
     def parse_version(v_str: str) -> Tuple[int, ...]:
@@ -442,36 +503,49 @@ class SystemUpdater:
             return True, f"Simulação de instalação bem-sucedida ({file_names})"
 
         file_paths = [str(p.resolve()) for p in deb_files]
-        # `-o DPkg::Lock::Timeout`: o unattended-upgrades costuma estar rodando
-        # logo depois do login e o apt/dpkg falha na hora com "Could not get
-        # lock /var/lib/dpkg/lock-frontend". Era o "erro ao instalar" da GUI.
+        # `-o DPkg::Lock::Timeout`: unattended-upgrades often runs right after
+        # login and apt/dpkg otherwise fails immediately with a lock error.
         cmd = [
             "apt-get", "install", "--reinstall", "-y",
             "-o", "DPkg::Lock::Timeout=600",
         ] + file_paths
 
-        # Se não for root, invoca via sudo
-        if os.geteuid() != 0:
-            cmd = ["sudo", "-E"] + cmd
+        ok, err_msg = self._run_privileged(cmd, description="package installation")
+        if ok:
+            logger.info("Update installed successfully")
+            self.refresh_current_version()
+            return True, "Pacotes instalados com sucesso!"
+        logger.error("Failed to install packages: %s", err_msg)
+        return False, f"Falha na instalação: {err_msg}"
 
-        logger.info("Executando instalação de pacotes: %s", " ".join(cmd))
-        try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res.returncode == 0:
-                logger.info("Atualização instalada com sucesso!")
-                return True, "Pacotes instalados com sucesso!"
-            else:
-                err_msg = res.stderr.strip() or res.stdout.strip()
-                logger.error("Falha ao instalar pacotes: %s", err_msg)
-                return False, f"Falha na instalação: {err_msg}"
-        except Exception as e:
-            logger.error("Exceção ao executar instalação de pacotes: %s", e)
-            return False, str(e)
+    def upgrade_packages(
+        self,
+        packages: List[str],
+        dry_run: bool = False,
+    ) -> Tuple[bool, str]:
+        """Refresh APT lists and upgrade the requested Reims packages in one prompt."""
+        valid = [pkg for pkg in packages if pkg in REIMS_PACKAGES]
+        if not valid:
+            return False, "No valid Reims packages specified for upgrade."
+
+        if dry_run or os.environ.get("REIMS_MOCK_UPDATER") == "1":
+            names = ", ".join(valid)
+            logger.info("[MOCK] Upgrading packages via APT: %s", names)
+            return True, f"Simulated APT upgrade completed ({names})"
+
+        shell_cmd = " && ".join(
+            [
+                shlex.join(["apt-get", "update", "-o", "DPkg::Lock::Timeout=600"]),
+                shlex.join(["apt-get", "install", "-y", "-o", "DPkg::Lock::Timeout=600", *valid]),
+            ]
+        )
+        ok, err_msg = self._run_privileged(shell_cmd, description="APT package upgrade")
+        if ok:
+            logger.info("APT packages upgraded successfully: %s", ", ".join(valid))
+            self.refresh_current_version()
+            return True, f"Packages upgraded successfully: {', '.join(valid)}"
+        logger.error("Failed to upgrade APT packages: %s", err_msg)
+        return False, err_msg
 
     def update_system(
         self,
@@ -482,43 +556,18 @@ class SystemUpdater:
             logger.info("[MODO SIMULAÇÃO] Atualizando pacotes do sistema operacional via apt-get...")
             return True, "Simulação de atualização do sistema operacional concluída com sucesso!"
 
-        update_cmd = ["apt-get", "update", "-o", "DPkg::Lock::Timeout=600"]
-        upgrade_cmd = ["apt-get", "dist-upgrade", "-y", "-o", "DPkg::Lock::Timeout=600"]
-
-        if os.geteuid() != 0:
-            update_cmd = ["sudo", "-E"] + update_cmd
-            upgrade_cmd = ["sudo", "-E"] + upgrade_cmd
-
-        logger.info("Executando atualização de repositórios APT: %s", " ".join(update_cmd))
-        try:
-            res_update = subprocess.run(
-                update_cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res_update.returncode != 0:
-                err_msg = res_update.stderr.strip() or res_update.stdout.strip()
-                logger.error("Falha ao atualizar repositórios APT: %s", err_msg)
-                return False, f"Falha ao atualizar repositórios APT: {err_msg}"
-
-            logger.info("Executando atualização de pacotes da distribuição: %s", " ".join(upgrade_cmd))
-            res_upgrade = subprocess.run(
-                upgrade_cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            if res_upgrade.returncode == 0:
-                logger.info("Sistema operacional atualizado com sucesso!")
-                return True, "Sistema operacional e drivers atualizados com sucesso!"
-            else:
-                err_msg = res_upgrade.stderr.strip() or res_upgrade.stdout.strip()
-                logger.error("Falha ao atualizar pacotes da distribuição: %s", err_msg)
-                return False, f"Falha na atualização do sistema: {err_msg}"
-        except Exception as e:
-            logger.error("Exceção ao executar atualização do sistema: %s", e)
-            return False, str(e)
+        shell_cmd = " && ".join(
+            [
+                shlex.join(["apt-get", "update", "-o", "DPkg::Lock::Timeout=600"]),
+                shlex.join(["apt-get", "dist-upgrade", "-y", "-o", "DPkg::Lock::Timeout=600"]),
+            ]
+        )
+        ok, err_msg = self._run_privileged(shell_cmd, description="OS dist-upgrade")
+        if ok:
+            logger.info("Sistema operacional atualizado com sucesso!")
+            return True, "Sistema operacional e drivers atualizados com sucesso!"
+        logger.error("Falha na atualização do sistema: %s", err_msg)
+        return False, f"Falha na atualização do sistema: {err_msg}"
 
     def update_from_git(
         self,
@@ -592,12 +641,33 @@ class SystemUpdater:
             )
             head_commit = rev_res.stdout.strip() if rev_res.returncode == 0 else target_ref
 
-            # Executa build e empacotamento local se o script estiver presente
+            # Build and install local packages if the build script is present.
+            # Resolve REIMS_VERSION from the repository tags so git-built .debs
+            # never fall back to 0.1.0 and trigger a downgrade error in apt.
             build_script = work_dir / "packaging" / "scripts" / "build_all.sh"
             if build_script.exists():
-                logger.info("Recompilando pacotes do repositório clonado no commit %s...", head_commit)
+                logger.info("Rebuilding packages from cloned commit %s...", head_commit)
+                build_env = os.environ.copy()
+                resolver = work_dir / "scripts" / "resolve_version.py"
+                if resolver.exists():
+                    ver_res = subprocess.run(
+                        ["python3", str(resolver), "--channel", "build", "--repo-root", str(work_dir)],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if ver_res.returncode == 0 and ver_res.stdout.strip():
+                        build_env["REIMS_VERSION"] = ver_res.stdout.strip()
+                        logger.info("Using resolved REIMS_VERSION=%s", build_env["REIMS_VERSION"])
                 os.chmod(build_script, 0o755)
-                subprocess.run([str(build_script)], check=True, cwd=str(work_dir), capture_output=True, text=True)
+                subprocess.run(
+                    [str(build_script)],
+                    check=True,
+                    cwd=str(work_dir),
+                    env=build_env,
+                    capture_output=True,
+                    text=True,
+                )
                 debs = list((work_dir / "dist").glob("*.deb"))
                 if debs:
                     return self.install_debs(debs, dry_run=dry_run)
