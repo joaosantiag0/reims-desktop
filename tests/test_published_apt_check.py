@@ -45,6 +45,8 @@ class TestVersionParsing(unittest.TestCase):
 
     def test_version_commit_extracts_suffix(self):
         self.assertEqual(chk.version_commit("0.1.0+build.20261128184052+abcdef123456"), COMMIT)
+        self.assertEqual(chk.version_commit("0.6.0+build.20261231214500+abcdef123456"), COMMIT)
+        self.assertEqual(chk.version_commit("0.6.0+nightly.20261231214500+abcdef123456"), COMMIT)
 
     def test_version_commit_none_for_legacy_format(self):
         # O pool publicado antes do audit não tinha o commit no sufixo.
@@ -217,10 +219,9 @@ class TestAptWorkflowWiring(unittest.TestCase):
             self.assertIn(pattern, self.text, f"{pattern} missing from apt-repo.yml paths")
 
     def test_publish_version_records_commit(self):
-        self.assertIn("git rev-parse --short=12 HEAD", self.text)
-        # O prefixo depende do canal (build no stable, nightly no nightly),
-        # então o teste verifica a composição, não um literal fixo.
-        self.assertIn('REIMS_VERSION="0.1.0+${prefix}.$(date -u +%Y%m%d%H%M%S)', self.text)
+        self.assertIn("scripts/resolve_version.py --channel", self.text)
+        self.assertIn("fetch-depth: 0", self.text)
+        self.assertIn("REIMS_VERSION=", self.text)
 
     def test_workflow_verifies_published_metadata(self):
         self.assertIn("check_published_apt.py", self.text)

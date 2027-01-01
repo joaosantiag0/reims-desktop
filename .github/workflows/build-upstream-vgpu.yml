@@ -27,10 +27,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve package version
+        run: |
+          set -euo pipefail
+          REIMS_VERSION="$(python3 scripts/resolve_version.py --channel upstream --commit "${GITHUB_SHA}")"
+          echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
+          echo "Building upstream reims-vgpu as ${REIMS_VERSION}"
 
       - name: Build upstream stack and package (.deb)
-        env:
-          REIMS_VERSION: 0.1.0+upstream.${{ github.sha }}
         run: |
           ./packaging/scripts/build_reims_binaries.sh --upstream
           ls -lh dist/

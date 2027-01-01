@@ -42,6 +42,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -66,15 +68,17 @@ jobs:
 
       - name: Build All Reims Debian Packages
         run: |
-          # Versão sempre crescente para o apt considerar upgrade a cada publish.
-          # O canal entra no prefixo (+build no stable, +nightly no nightly) e
-          # o commit no sufixo, para auditar a origem (scripts/check_published_apt.py).
+          # Always derive the base version from the latest vX.Y.Z release tag
+          # so published APT builds stay newer than tagged releases (e.g.
+          # 0.6.0+build.<UTC>+<sha> > 0.6.0). Channel enters the prefix
+          # (+build on stable, +nightly on nightly) and the commit suffix is
+          # audited by scripts/check_published_apt.py.
           if [[ "${IS_NIGHTLY}" == "true" ]]; then
             prefix="nightly"
           else
             prefix="build"
           fi
-          REIMS_VERSION="0.1.0+${prefix}.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"
+          REIMS_VERSION="$(python3 scripts/resolve_version.py --channel "${prefix}")"
           echo "REIMS_VERSION=${REIMS_VERSION}" >> "$GITHUB_ENV"
           echo "Building packages as ${REIMS_VERSION}"
           export REIMS_VERSION
@@ -155,6 +159,8 @@ jobs:
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Compare published Packages with this commit
         env:

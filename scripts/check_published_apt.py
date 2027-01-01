@@ -34,11 +34,10 @@ DEFAULT_BASE_URL = "https://joaosantiag0.github.io/reims-desktop"
 # Pacotes que o repositório publica (reims-vgpu fica de fora: Release asset).
 EXPECTED_PACKAGES = ("reims-core", "reims-gui", "reims-web")
 
-# Aceita o formato antigo (0.1.0+build.<14 dígitos>) sem commit, o de produção
-# (0.1.0+build.<14 dígitos>+<commit>) e o nightly
-# (0.1.0+nightly.<14 dígitos>+<commit>).
+# Accept the legacy format (<ver>+build.<14 digits>) without commit, production
+# (<ver>+build.<14 digits>+<commit>) and nightly (<ver>+nightly.<14 digits>+<commit>).
 VERSION_RE = re.compile(
-    r"^0\.1\.0\+(?:build|nightly)\.(\d{14})(?:\+([0-9a-f]{7,40}))?$"
+    r"^\d+\.\d+\.\d+\+(?:build|nightly)\.(\d{14})(?:\+([0-9a-f]{7,40}))?$"
 )
 
 
@@ -53,13 +52,18 @@ def git_commit(ref: str = "HEAD", repo_root: Path = REPO_ROOT) -> str:
     return res.stdout.strip()
 
 
-def expected_build_version(commit: str, timestamp: str = "19700101000000") -> str:
+def expected_build_version(
+    commit: str,
+    timestamp: str = "19700101000000",
+    base_version: str = "0.1.0",
+) -> str:
     """Version the workflow should have published for ``commit``.
 
-    The workflow uses ``REIMS_VERSION="0.1.0+build.$(date -u +%Y%m%d%H%M%S)+<sha>"``.
+    The workflow derives ``<base>`` from the latest ``vX.Y.Z`` release tag and
+    formats ``<base>+build.<UTC>+<short12>`` (see ``scripts/resolve_version.py``).
     """
     short = commit.strip()[:12]
-    return f"0.1.0+build.{timestamp}+{short}"
+    return f"{base_version}+build.{timestamp}+{short}"
 
 
 def parse_packages(packages_text: str) -> List[Dict[str, str]]:
@@ -134,7 +138,7 @@ def evaluate(
         if commit is None:
             problems.append(
                 f"{package} com versão {version!r} sem o commit "
-                f"(esperado 0.1.0+build|nightly.<timestamp>+<commit>)."
+                f"(expected <version>+build|nightly.<timestamp>+<commit>)."
             )
         elif not is_commit_match(commit, expected_commit):
             problems.append(

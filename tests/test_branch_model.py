@@ -164,11 +164,14 @@ class TestNightlyChannelIsolation(unittest.TestCase):
         self.assertIn("group: apt-repo-publish-${{ github.ref_name }}", self.apt_text)
 
     def test_nightly_version_uses_nightly_prefix(self):
-        # O apt-repo.yml precisa montar 0.1.0+nightly.<ts>+<sha> no canal
-        # nightly (o README e o checker dependem desse prefixo).
+        # apt-repo.yml derives the base version from the latest vX.Y.Z tag and
+        # sets the channel prefix (+build on stable, +nightly on nightly).
         self.assertIn('prefix="nightly"', self.apt_text)
         self.assertIn('prefix="build"', self.apt_text)
-        self.assertIn('REIMS_VERSION="0.1.0+${prefix}.', self.apt_text)
+        self.assertIn(
+            'REIMS_VERSION="$(python3 scripts/resolve_version.py --channel "${prefix}")"',
+            self.apt_text,
+        )
 
     def test_verify_uses_channel_url(self):
         # O verify-publicado aponta para o canal certo: raiz para stable,
@@ -359,31 +362,33 @@ class TestLubuntuIsoWorkflow(unittest.TestCase):
         self.assertIn("verify_iso_commit.sh", text)
 
     def test_iso_packages_are_versioned_above_the_published_apt_repo(self):
-        """O firstboot não pode trocar os pacotes novos do ISO pelos do APT.
+        """First boot must not replace newer ISO packages with older APT ones.
 
-        O workflow empacotava com a versão default 0.1.0; o APT estável tem
-        0.1.0+build.<UTC>+<sha>, então `apt-get install reims-core reims-gui
-        reims-web` no firstboot considerava o APT mais novo e substituía os
-        pacotes do ISO — apagando o reims-install-nvidia recém-criado. O ISO
-        precisa usar o mesmo esquema +build.<timestamp>+<sha> do apt-repo.
+        Both build-iso-lubuntu.yml and apt-repo.yml resolve the latest vX.Y.Z
+        release tag via scripts/resolve_version.py and emit
+        <base>+build.<UTC>+<sha>.
         """
         text = (WORKFLOWS / "build-iso-lubuntu.yml").read_text(encoding="utf-8")
-        version_line = (
-            'REIMS_VERSION="0.1.0+build.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"'
-        )
+        version_line = 'REIMS_VERSION="$(python3 scripts/resolve_version.py --channel build)"'
         self.assertIn(version_line, text)
         self.assertLess(
             text.index(version_line),
             text.index("build_all.sh --mock"),
-            "REIMS_VERSION precisa ser exportado antes de build_all.sh",
+            "REIMS_VERSION must be exported before build_all.sh",
         )
-        # Mesmo formato do apt-repo.yml (prefixo build no canal estável).
         apt = (WORKFLOWS / "apt-repo.yml").read_text(encoding="utf-8")
         self.assertIn('prefix="build"', apt)
         self.assertIn(
-            'REIMS_VERSION="0.1.0+${prefix}.$(date -u +%Y%m%d%H%M%S)+$(git rev-parse --short=12 HEAD)"',
+            'REIMS_VERSION="$(python3 scripts/resolve_version.py --channel "${prefix}")"',
             apt,
         )
+        self.assertIn("fetch-depth: 0", apt)
+        nightly = (WORKFLOWS / "nightly.yml").read_text(encoding="utf-8")
+        self.assertIn('resolve_version.py --channel nightly', nightly)
+        self.assertIn("fetch-depth: 0", nightly)
+        upstream = (WORKFLOWS / "build-upstream-vgpu.yml").read_text(encoding="utf-8")
+        self.assertIn('resolve_version.py --channel upstream', upstream)
+        self.assertIn("fetch-depth: 0", upstream)
 
 
 class TestReleaseWorkflowCompleteness(unittest.TestCase):

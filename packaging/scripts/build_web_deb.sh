@@ -49,6 +49,25 @@ cp -R "${REPO_ROOT}/packaging/templates/reims-web/." "${STAGE_DIR}/"
 PYTHON_DEST="${STAGE_DIR}/usr/lib/python3/dist-packages/reims_web"
 mkdir -p "${PYTHON_DEST}"
 cp -R "${REPO_ROOT}/reims-web/src/reims_web/." "${PYTHON_DEST}/"
+# Stamp the packaged __version__ so the web app reports the built version.
+REIMS_VERSION="${REIMS_VERSION}" INIT_FILE="${PYTHON_DEST}/__init__.py" python3 - <<'PY'
+import os
+import re
+from pathlib import Path
+
+init_path = Path(os.environ["INIT_FILE"])
+version = os.environ["REIMS_VERSION"]
+text = init_path.read_text(encoding="utf-8")
+updated, count = re.subn(
+    r'^__version__\s*=\s*["\'][^"\']*["\']',
+    f'__version__ = "{version}"',
+    text,
+    flags=re.MULTILINE,
+)
+if count == 0:
+    updated = text.rstrip() + f'\n\n__version__ = "{version}"\n'
+init_path.write_text(updated, encoding="utf-8")
+PY
 # Bytecode caches from local test runs are not part of the package.
 find "${PYTHON_DEST}" -type d -name "__pycache__" -prune -exec rm -rf {} +
 find "${PYTHON_DEST}" -type f \( -name "*.pyc" -o -name "*.pyo" \) -delete
